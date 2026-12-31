@@ -473,6 +473,20 @@ async function loadRouteCredentials(unitIds: number[], accounts: RouteChannelCan
   return { units, members, tokenRows, fallbackByAccountId };
 }
 
+/** 只为选路副本补齐来源模型，模型列表仍读取通道的显式配置。 */
+function createRoutingChannelResolver(sources: Iterable<Pick<RouteRow, 'id' | 'modelPattern' | 'modelMapping'>>) {
+  const fallbackByRoute = new Map<number, string>();
+  for (const source of sources) {
+    if (isExactTokenRouteModelPattern(source.modelPattern)) {
+      fallbackByRoute.set(source.id, resolveMappedModel(source.modelPattern.trim(), source.modelMapping));
+    }
+  }
+  return (channel: ChannelRow): ChannelRow => ({
+    ...channel,
+    sourceModel: asTrimmedString(channel.sourceModel) || fallbackByRoute.get(channel.routeId) || null,
+  });
+}
+
 /** 一次读取整个批次的通道、令牌与 OAuth 成员，避免每条路由往返数据库。 */
 async function loadRouteMatches(
   routes: RouteRow[], enabledRoutes: RouteRow[], reloadChannels = false,
@@ -506,12 +520,7 @@ async function loadRouteMatches(
     for (const source of sources) sourceRoutes.set(source.id, source);
   }
 
-  const fallbackSourceModelByRouteId = new Map<number, string>();
-  for (const source of sourceRoutes.values()) {
-    if (isExactTokenRouteModelPattern(source.modelPattern)) {
-      fallbackSourceModelByRouteId.set(source.id, resolveMappedModel(source.modelPattern.trim(), source.modelMapping));
-    }
-  }
+  const resolveChannel = createRoutingChannelResolver(sourceRoutes.values());
   const sourceIds = [...sourceRoutes.keys()];
   const channels: Array<{
     route_channels: typeof schema.routeChannels.$inferSelect;
@@ -536,12 +545,7 @@ async function loadRouteMatches(
   for (const route of pending) {
     const channelRows = (sourcesByRoute.get(route.id) ?? []).flatMap((source) => channelsByRoute.get(source.id) ?? []);
     const mapped = channelRows.map((row) => ({
-      channel: {
-        ...row.route_channels,
-        sourceModel: asTrimmedString(row.route_channels.sourceModel)
-          || fallbackSourceModelByRouteId.get(row.route_channels.routeId)
-          || null,
-      },
+      channel: resolveChannel(row.route_channels),
       account: row.accounts,
       site: { ...row.sites, platform: normalizePlatformAlias(row.sites.platform) },
       token: row.route_channels.tokenId === null ? getAccountFallbackToken(row.accounts, fallbackByAccountId) : row.account_tokens,
@@ -689,6 +693,7 @@ type CandidateEligibilityOptions = {
   bypassSourceModelCheck?: boolean;
   excludeChannelIds?: number[];
   nowIso?: string;
+  nowMs?: number;
   downstreamPolicy?: DownstreamRoutingPolicy;
 };
 
@@ -1185,13 +1190,14 @@ export class TokenRouter {
     );
     const owners = new Map(accountRows.map((row) => [row.accounts.id, row]));
     const tokenById = new Map(tokenRows.map((token) => [token.id, token]));
+    const resolveChannel = createRoutingChannelResolver(route.routeMode === 'explicit_group' ? sourceRoutes : [route]);
     const match: RouteMatch = { route, channels: channels.map((channel) => {
       const owner = owners.get(channel.accountId);
       if (!owner) throw new InvalidRoutePreview(`账号 ${channel.accountId} 不存在`);
       const token = channel.tokenId ? tokenById.get(channel.tokenId) : getAccountFallbackToken(owner.accounts, fallbackByAccountId);
       if (channel.tokenId && token?.accountId !== channel.accountId) throw new InvalidRoutePreview('令牌不存在或不属于当前账号');
       const unitId = channel.oauthRouteUnitId ?? 0;
-      return { channel: { ...channel }, account: owner.accounts, site: owner.sites, token: token ?? null,
+      return { channel: resolveChannel(channel), account: owner.accounts, site: owner.sites, token: token ?? null,
         routeUnit: units.get(unitId) ?? null, routeUnitMembers: members.get(unitId) ?? [] };
     }) };
     // 模拟只在通道和轮转状态的副本上推进，复用每次选路的站点分组。
@@ -1482,8 +1488,8 @@ export class TokenRouter {
     const bypassSourceModelCheck = options.bypassSourceModelCheck || requestedByDisplayName;
     const routeStrategy = resolveRouteStrategy(match.route);
 
-    const nowIso = new Date().toISOString();
     const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     const summary: string[] = [
       `命中路由：${match.route.modelPattern}`,
       routeStrategy === 'round_robin'
@@ -1502,17 +1508,39 @@ export class TokenRouter {
       assert(candidate);
       return candidate;
     }
-    const getSelectedDecision = (selected: RouteChannelCandidate) => {
+    function describeCandidate({ account, site, token }: RouteChannelCandidate) {
+      return {
+        accountId: account.id, username: account.username || `account-${account.id}`,
+        siteName: site.name || 'unknown', tokenName: token?.name || 'default',
+      };
+    }
+    const plan: SelectionPlan = {
+      requestedModel, actualModel: mappedModel, matched: true,
+      routeId: match.route.id, modelPattern: match.route.modelPattern, summary, candidates,
+    };
+    const noSelection = () => {
+      summary.push('本次未选出通道');
+      return plan;
+    };
+    const finishSelection = (selected: RouteChannelCandidate, stableSelection?: StableFirstSelection): SelectionPlan => {
       const decision = getDecisionCandidate(selected.channel.id);
-      if (selected.protocolSupport && isOauthRouteUnitCandidate(selected)) {
+      if (isOauthRouteUnitCandidate(selected)) {
         const member = this.selectRouteUnitMember(selected, requestedModel, downstreamPolicy, nowIso, nowMs, excludeChannelIds);
-        if (member) {
-          decision.accountId = member.account.id;
-          decision.username = member.account.username || `account-${member.account.id}`;
-          decision.siteName = member.site.name || 'unknown';
+        if (!member || !selected.routeUnit) {
+          Object.assign(decision, { eligible: false, probability: 0, reason: '路由池没有剩余可用成员' });
+          return noSelection();
         }
+        Object.assign(decision, describeCandidate(this.buildRouteUnitMemberDispatchCandidate(selected, member)));
       }
-      return decision;
+      const selectedLabel = `${decision.username} @ ${decision.siteName} / ${decision.tokenName}`;
+      const priority = routeStrategy === 'round_robin' ? '' : `（P${decision.priority}）`;
+      const actualModel = modelFor(selected);
+      summary.push(`最终选择：${selectedLabel}${priority}`);
+      if (actualModel !== mappedModel) summary.push(`实际转发模型：${actualModel}`);
+      return {
+        ...plan, actualModel, selectedChannelId: selected.channel.id,
+        selectedAccountId: decision.accountId, selectedLabel, stableSelection,
+      };
     };
 
     for (const row of match.channels) {
@@ -1523,6 +1551,7 @@ export class TokenRouter {
         bypassSourceModelCheck,
         excludeChannelIds,
         nowIso,
+        nowMs,
         downstreamPolicy,
       });
 
@@ -1532,10 +1561,7 @@ export class TokenRouter {
       const eligible = reasonParts.length === 0;
       const candidate: RouteDecisionCandidate = {
         channelId: row.channel.id,
-        accountId: row.account.id,
-        username: row.account.username || `account-${row.account.id}`,
-        siteName: row.site.name || 'unknown',
-        tokenName: row.token?.name || 'default',
+        ...describeCandidate(row),
         sourceModel: actualModel,
         priority: row.channel.priority ?? 0,
         weight: row.channel.weight ?? 10,
@@ -1554,22 +1580,14 @@ export class TokenRouter {
     }
 
     const available = this.selectProtocolTier(eligibleRows, modelFor, {
-      requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
+      requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, nowMs, downstreamPolicy,
       runtimeHealthAtMs: nowMs,
     }, { candidateMap, summary });
     if (available.length === 0) {
       summary.push(downstreamPolicy.protocolRouting?.mode === 'strict'
         ? `没有已确认支持 ${downstreamPolicy.protocolRouting.protocol} 协议的可用通道`
         : '没有可用通道（全部被禁用、站点不可用、冷却或令牌不可用）');
-      return {
-        requestedModel,
-        actualModel: mappedModel,
-        matched: true,
-        routeId: match.route.id,
-        modelPattern: match.route.modelPattern,
-        summary,
-        candidates,
-      };
+      return plan;
     }
 
     if (routeStrategy === 'round_robin') {
@@ -1583,7 +1601,6 @@ export class TokenRouter {
         summary.push(runtimeBreakerSummary(breakerFiltered.avoided));
       }
       const ordered = breakerFiltered.candidates;
-      let selected: RouteChannelCandidate | null = null;
 
       for (let index = 0; index < ordered.length; index += 1) {
         const target = getDecisionCandidate(ordered[index].channel.id);
@@ -1591,45 +1608,11 @@ export class TokenRouter {
         target.reason = index === 0
           ? `轮询命中（全局第 1 / ${ordered.length} 位，忽略优先级）`
           : `轮询排队中（全局第 ${index + 1} / ${ordered.length} 位，忽略优先级）`;
-        if (index === 0) {
-          selected = ordered[index];
-        }
       }
 
-      if (!selected) {
-        summary.push('本次未选出通道');
-        return {
-          requestedModel,
-          actualModel: mappedModel,
-          matched: true,
-          routeId: match.route.id,
-          modelPattern: match.route.modelPattern,
-          summary,
-          candidates,
-        };
-      }
-
-      const selectedChannel = getSelectedDecision(selected);
-      const selectedLabel = `${selectedChannel.username} @ ${selectedChannel.siteName} / ${selectedChannel.tokenName}`;
-      const actualModel = modelFor(selected);
+      if (!ordered.length) return noSelection();
       summary.push(`全局轮询：可用 ${ordered.length}，忽略优先级`);
-      summary.push(`最终选择：${selectedLabel}`);
-      if (actualModel !== mappedModel) {
-        summary.push(`实际转发模型：${actualModel}`);
-      }
-
-      return {
-        requestedModel,
-        actualModel,
-        matched: true,
-        routeId: match.route.id,
-        modelPattern: match.route.modelPattern,
-        selectedChannelId: selected.channel.id,
-        selectedAccountId: selectedChannel.accountId,
-        selectedLabel,
-        summary,
-        candidates,
-      };
+      return finishSelection(ordered[0]);
     }
 
     if (routeStrategy === 'stable_first') {
@@ -1726,18 +1709,7 @@ export class TokenRouter {
       const weighted = useObservationNow
         ? observationWeighted
         : (primaryWeighted.selected ? primaryWeighted : observationWeighted);
-      if (!weighted.selected) {
-        summary.push('本次未选出通道');
-        return {
-          requestedModel,
-          actualModel: mappedModel,
-          matched: true,
-          routeId: match.route.id,
-          modelPattern: match.route.modelPattern,
-          summary,
-          candidates,
-        };
-      }
+      if (!weighted.selected) return noSelection();
 
       const summaryParts = [`稳定优先：可用 ${available.length}`];
       if (poolPlan.primarySiteIds.size > 0) {
@@ -1766,30 +1738,10 @@ export class TokenRouter {
       }
       summary.push(summaryParts.join('，'));
 
-      const selectedChannel = getSelectedDecision(weighted.selected);
-      const selectedLabel = `${selectedChannel.username} @ ${selectedChannel.siteName} / ${selectedChannel.tokenName}`;
-      const actualModel = modelFor(weighted.selected);
-      summary.push(`最终选择：${selectedLabel}（P${weighted.selected.channel.priority ?? 0}）`);
-      if (actualModel !== mappedModel) {
-        summary.push(`实际转发模型：${actualModel}`);
-      }
-
-      return {
-        requestedModel,
-        actualModel,
-        matched: true,
-        routeId: match.route.id,
-        modelPattern: match.route.modelPattern,
-        stableSelection: {
-          rotationKey, selectedSiteId: weighted.selected.site.id, nowMs,
-          usedObservation: poolPlan.observationSiteIds.has(weighted.selected.site.id),
-        },
-        selectedChannelId: weighted.selected.channel.id,
-        selectedAccountId: selectedChannel.accountId,
-        selectedLabel,
-        summary,
-        candidates,
-      };
+      return finishSelection(weighted.selected, {
+        rotationKey, selectedSiteId: weighted.selected.site.id, nowMs,
+        usedObservation: poolPlan.observationSiteIds.has(weighted.selected.site.id),
+      });
     }
 
     const availableByPriority = new Map<number, RouteChannelCandidate[]>();
@@ -1801,11 +1753,7 @@ export class TokenRouter {
     }
 
     const sortedLayers = [...availableByPriority].sort(([a], [b]) => a - b);
-    let selected: RouteChannelCandidate | null = null;
-    let selectedPriority = 0;
-
     for (const [priority, rawLayer] of sortedLayers) {
-
       const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(rawLayer, modelFor, nowMs);
       if (breakerFiltered.avoided.length > 0) {
         for (const item of breakerFiltered.avoided) {
@@ -1842,8 +1790,6 @@ export class TokenRouter {
       }
 
       if (!weighted.selected) continue;
-      selected = weighted.selected;
-      selectedPriority = priority;
       const layerSummaryParts = [`优先级 P${priority}：可用 ${rawLayer.length}`];
       if (breakerFiltered.avoided.length > 0) {
         layerSummaryParts.push(runtimeBreakerSummary(breakerFiltered.avoided));
@@ -1852,42 +1798,10 @@ export class TokenRouter {
         layerSummaryParts.push(`最近失败避让 ${avoided.length}`);
       }
       summary.push(layerSummaryParts.join('，'));
-      break;
+      return finishSelection(weighted.selected);
     }
 
-    if (!selected) {
-      summary.push('本次未选出通道');
-      return {
-        requestedModel,
-        actualModel: mappedModel,
-        matched: true,
-        routeId: match.route.id,
-        modelPattern: match.route.modelPattern,
-        summary,
-        candidates,
-      };
-    }
-
-    const selectedChannel = getSelectedDecision(selected);
-    const selectedLabel = `${selectedChannel.username} @ ${selectedChannel.siteName} / ${selectedChannel.tokenName}`;
-    const actualModel = modelFor(selected);
-    summary.push(`最终选择：${selectedLabel}（P${selectedPriority}）`);
-    if (actualModel !== mappedModel) {
-      summary.push(`实际转发模型：${actualModel}`);
-    }
-
-    return {
-      requestedModel,
-      actualModel,
-      matched: true,
-      routeId: match.route.id,
-      modelPattern: match.route.modelPattern,
-      selectedChannelId: selected.channel.id,
-      selectedAccountId: selectedChannel.accountId,
-      selectedLabel,
-      summary,
-      candidates,
-    };
+    return noSelection();
   }
 
   private async refreshPricingReferenceCostsForMatch(
@@ -2383,10 +2297,8 @@ export class TokenRouter {
   // --- Private methods ---
 
   private getAvailableCandidates(match: RouteMatch, modelFor: RuntimeModelResolver, options: CandidateSelectionOptions) {
-    const { requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy } = options;
     const eligible = match.channels.filter((candidate) => this.getCandidateEligibilityReasons(candidate, {
-      requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
-      actualModel: modelFor(candidate),
+      ...options, actualModel: modelFor(candidate),
     }).length === 0);
     return this.selectProtocolTier(eligible, modelFor, options);
   }
@@ -2406,10 +2318,7 @@ export class TokenRouter {
       const { channel } = candidate;
       const actualModel = modelFor(candidate);
       const pooled = isOauthRouteUnitCandidate(candidate);
-      const members = pooled ? this.getEligibleRouteUnitMembers(candidate, { ...options, actualModel }) : [];
-      const dispatchable = options.excludeChannelIds?.includes(channel.id)
-        ? members.filter(({ member }) => !isChannelRecentlyFailed(member))
-        : members;
+      const dispatchable = pooled ? this.getEligibleRouteUnitMembers(candidate, { ...options, actualModel }) : [];
       if (pooled && !dispatchable.length) {
         const decision = explanations?.candidateMap.get(channel.id);
         if (decision) Object.assign(decision, { eligible: false, reason: '路由池没有剩余可用成员' });
@@ -2469,10 +2378,10 @@ export class TokenRouter {
     const { modelFor, requestedByDisplayName: bypassSourceModelCheck } = resolveRouteModel(requestedModel, match.route);
     const routeStrategy = resolveRouteStrategy(match.route);
 
-    const nowIso = new Date().toISOString();
     const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     const available = this.getAvailableCandidates(match, modelFor, {
-      requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
+      requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, nowMs, downstreamPolicy,
       runtimeHealthAtMs: nowMs,
     });
 
@@ -2578,10 +2487,10 @@ export class TokenRouter {
     const { modelFor, requestedByDisplayName: bypassSourceModelCheck } = resolveRouteModel(requestedModel, match.route);
     const routeStrategy = resolveRouteStrategy(match.route);
 
-    const nowIso = new Date().toISOString();
     const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     const available = this.getAvailableCandidates(candidates, modelFor, {
-      requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
+      requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, nowMs, downstreamPolicy,
     });
 
     const preferred = available.find((candidate) => candidate.channel.id === preferredChannelId);
@@ -2695,8 +2604,11 @@ export class TokenRouter {
     options: CandidateEligibilityOptions,
   ): RouteChannelCandidate['routeUnitMembers'] {
     if (!isOauthRouteUnitCandidate(candidate)) return [];
+    // 重试同一外层通道时只能切换到未在退避的成员。新请求仍可使用唯一可用的成员。
+    const failover = options.excludeChannelIds?.includes(candidate.channel.id);
     return candidate.routeUnitMembers.filter((memberCandidate) => (
-      this.getRouteUnitMemberEligibilityReasons(candidate, memberCandidate, options).length === 0
+      (!failover || !isChannelRecentlyFailed(memberCandidate.member, options.nowMs))
+      && this.getRouteUnitMemberEligibilityReasons(candidate, memberCandidate, options).length === 0
     ));
   }
 
@@ -2749,25 +2661,19 @@ export class TokenRouter {
     const eligibleMembers = this.getEligibleRouteUnitMembers(candidate, {
       requestedModel,
       bypassSourceModelCheck: true,
-      excludeChannelIds: [],
+      excludeChannelIds,
       nowIso,
+      nowMs,
       downstreamPolicy,
     });
     if (eligibleMembers.length === 0) return null;
 
-    const isRouteUnitFailover = excludeChannelIds.includes(candidate.channel.id);
-    const healthyMembers = isRouteUnitFailover
-      ? eligibleMembers.filter((memberCandidate) => !isChannelRecentlyFailed(memberCandidate.member, nowMs))
+    const candidateMembers = excludeChannelIds.includes(candidate.channel.id)
+      ? eligibleMembers
       : filterRecentlyFailedCandidates(
-        eligibleMembers.map((memberCandidate) => ({
-          memberCandidate,
-          channel: memberCandidate.member,
-        })),
+        eligibleMembers.map((memberCandidate) => ({ memberCandidate, channel: memberCandidate.member })),
         nowMs,
       ).map((item) => item.memberCandidate);
-    const candidateMembers = healthyMembers.length > 0
-      ? healthyMembers
-      : (isRouteUnitFailover ? [] : eligibleMembers);
     if (candidate.routeUnit?.strategy === 'stick_until_unavailable') {
       const sticky = this.getStickyPreferredRouteUnitMember(candidateMembers);
       if (sticky) return sticky;
@@ -2881,13 +2787,10 @@ export class TokenRouter {
     if (!candidate.channel.enabled) reasonParts.push('通道禁用');
 
     if (isOauthRouteUnitCandidate(candidate)) {
-      if (excludeChannelIds.includes(candidate.channel.id)) {
-        // Route-unit failover should stay inside the same outer channel and switch members instead of
-        // excluding the entire pool after one member fails.
-      }
-
       if (this.getEligibleRouteUnitMembers(candidate, options).length === 0) {
-        reasonParts.push(`路由池成员不可用（${candidate.routeUnit?.name || getOauthRouteUnitStrategyLabel(candidate.routeUnit?.strategy || 'round_robin')}）`);
+        reasonParts.push(excludeChannelIds.includes(candidate.channel.id)
+          ? '路由池没有剩余可用成员'
+          : `路由池成员不可用（${candidate.routeUnit?.name || getOauthRouteUnitStrategyLabel(candidate.routeUnit?.strategy || 'round_robin')}）`);
       }
       return reasonParts;
     }
