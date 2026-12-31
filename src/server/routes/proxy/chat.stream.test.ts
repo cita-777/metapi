@@ -4113,146 +4113,72 @@ describe('chat proxy stream behavior', () => {
     expect(parts).toContainEqual(expect.objectContaining({ type: 'text', text: 'continue' }));
   });
 
-  it('converts /v1/responses function_call SSE to OpenAI tool_calls on /v1/chat/completions', async () => {
+  async function chatViaResponses(upstream: Response) {
     modelEndpoints.set('upstream-gpt', ['/v1/responses']);
-
-    const encoder = new TextEncoder();
-    const upstreamBody = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(encoder.encode('event: response.created\ndata: {"type":"response.created","response":{"id":"resp_123","model":"upstream-gpt","created_at":1706000000,"status":"in_progress","output":[]}}\n\n'));
-        controller.enqueue(encoder.encode('event: response.output_item.added\ndata: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_abc","name":"Glob"}}\n\n'));
-        controller.enqueue(encoder.encode('event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","output_index":0,"call_id":"call_abc","delta":"{\\"pattern\\":\\"README*\\"}"}\n\n'));
-        controller.enqueue(encoder.encode('event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_123","model":"upstream-gpt","status":"completed","usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}}\n\n'));
-        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
-        controller.close();
-      },
-    });
-
-    fetchMock.mockResolvedValue(new Response(upstreamBody, {
-      status: 200,
-      headers: { 'content-type': 'text/event-stream; charset=utf-8' },
-    }));
-
+    fetchMock.mockResolvedValueOnce(upstream);
     const response = await app.inject({
       method: 'POST',
       url: '/v1/chat/completions',
       payload: {
-        model: 'claude-haiku-4-5-20251001',
-        stream: true,
+        model: 'gpt-5.4',
+        stream: upstream.headers.get('content-type')?.startsWith('text/event-stream') ?? false,
         messages: [{ role: 'user', content: 'find readme' }],
       },
     });
-
     expect(response.statusCode).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(new URL(postedJson().url).pathname).toBe('/v1/responses');
+    return response;
+  }
+
+  function responsesStream(events: Array<{ type: string; [key: string]: unknown }>) {
+    const encoder = new TextEncoder();
+    return new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const event of events) {
+          controller.enqueue(encoder.encode('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n'));
+        }
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
+      },
+    }), { headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
+  }
+
+  it.each([
+    { id: 'resp_123', call: 'call_abc', phases: ['delta'] },
+    { id: 'resp_done_only', call: 'call_done_only', phases: ['done'] },
+    { id: 'resp_delta_done', call: 'call_delta_done', phases: ['delta', 'done'] },
+  ])('Responses 通过 $phases 传递函数参数时，Chat 只收到一份参数', async ({ id, call, phases }) => {
+    const model = 'upstream-gpt';
+    const args = '{"pattern":"README*"}';
+    const response = await chatViaResponses(responsesStream([
+      { type: 'response.created', response: { id, model, created_at: 1706000000, status: 'in_progress', output: [] } },
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'function_call', id: 'fc_1', call_id: call, name: 'Glob' } },
+      ...phases.map((phase) => ({
+        type: 'response.function_call_arguments.' + phase, output_index: 0, call_id: call,
+        ...(phase === 'delta' ? { delta: args } : { arguments: args }),
+      })),
+      { type: 'response.completed', response: { id, model, status: 'completed', usage: { input_tokens: 5, output_tokens: 3, total_tokens: 8 } } },
+    ]));
+
     expect(response.body).toContain('"tool_calls"');
-    expect(response.body).toContain('"id":"call_abc"');
+    expect(response.body).toContain('"id":"' + call + '"');
     expect(response.body).toContain('"name":"Glob"');
-    expect(response.body).toContain('\\"pattern\\":\\"README*\\"');
-  });
-
-  it('uses response.function_call_arguments.done when upstream omits delta on /v1/chat/completions', async () => {
-    modelEndpoints.set('upstream-gpt', ['/v1/responses']);
-
-    const encoder = new TextEncoder();
-    const upstreamBody = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(encoder.encode('event: response.created\ndata: {"type":"response.created","response":{"id":"resp_done_only","model":"upstream-gpt","created_at":1706000000,"status":"in_progress","output":[]}}\n\n'));
-        controller.enqueue(encoder.encode('event: response.output_item.added\ndata: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_done_only","name":"Glob"}}\n\n'));
-        controller.enqueue(encoder.encode('event: response.function_call_arguments.done\ndata: {"type":"response.function_call_arguments.done","output_index":0,"call_id":"call_done_only","arguments":"{\\"pattern\\":\\"README*\\"}"}\n\n'));
-        controller.enqueue(encoder.encode('event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_done_only","model":"upstream-gpt","status":"completed","usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}}\n\n'));
-        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
-        controller.close();
-      },
-    });
-
-    fetchMock.mockResolvedValue(new Response(upstreamBody, {
-      status: 200,
-      headers: { 'content-type': 'text/event-stream; charset=utf-8' },
-    }));
-
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'claude-haiku-4-5-20251001',
-        stream: true,
-        messages: [{ role: 'user', content: 'find readme' }],
-      },
-    });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('"tool_calls"');
-    expect(response.body).toContain('"id":"call_done_only"');
-    expect(response.body).toContain('"name":"Glob"');
-    expect(response.body).toContain('\\"pattern\\":\\"README*\\"');
-  });
-
-  it('does not duplicate tool arguments when upstream sends both delta and done on /v1/chat/completions', async () => {
-    modelEndpoints.set('upstream-gpt', ['/v1/responses']);
-
-    const encoder = new TextEncoder();
-    const upstreamBody = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(encoder.encode('event: response.created\ndata: {"type":"response.created","response":{"id":"resp_delta_done","model":"upstream-gpt","created_at":1706000000,"status":"in_progress","output":[]}}\n\n'));
-        controller.enqueue(encoder.encode('event: response.output_item.added\ndata: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_delta_done","name":"Glob"}}\n\n'));
-        controller.enqueue(encoder.encode('event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","output_index":0,"call_id":"call_delta_done","delta":"{\\"pattern\\":\\"README*\\"}"}\n\n'));
-        controller.enqueue(encoder.encode('event: response.function_call_arguments.done\ndata: {"type":"response.function_call_arguments.done","output_index":0,"call_id":"call_delta_done","arguments":"{\\"pattern\\":\\"README*\\"}"}\n\n'));
-        controller.enqueue(encoder.encode('event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_delta_done","model":"upstream-gpt","status":"completed","usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}}\n\n'));
-        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
-        controller.close();
-      },
-    });
-
-    fetchMock.mockResolvedValue(new Response(upstreamBody, {
-      status: 200,
-      headers: { 'content-type': 'text/event-stream; charset=utf-8' },
-    }));
-
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'claude-haiku-4-5-20251001',
-        stream: true,
-        messages: [{ role: 'user', content: 'find readme' }],
-      },
-    });
-
-    expect(response.statusCode).toBe(200);
-    const matches = response.body.match(/\\"pattern\\":\\"README\*\\"/g) || [];
-    expect(matches.length).toBe(1);
+    expect(response.body.match(/\\"pattern\\":\\"README\*\\"/g)).toHaveLength(1);
   });
 
   it('ends Chat once on response.failed and meters only the reported usage', async () => {
-    modelEndpoints.set('upstream-gpt', ['/v1/responses']);
+    const id = 'resp_fail_1';
+    const model = 'upstream-gpt';
+    const response = await chatViaResponses(responsesStream([
+      { type: 'response.created', response: { id, model, created_at: 1706000000, status: 'in_progress', output: [] } },
+      { type: 'response.failed', response: {
+        id, model, status: 'failed', usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
+        error: { message: 'tool execution failed' },
+      } },
+      { type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 3, output_tokens: 9 } } },
+    ]));
 
-    const encoder = new TextEncoder();
-    const upstreamBody = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(encoder.encode('event: response.created\ndata: {"type":"response.created","response":{"id":"resp_fail_1","model":"upstream-gpt","created_at":1706000000,"status":"in_progress","output":[]}}\n\n'));
-        controller.enqueue(encoder.encode('event: response.failed\ndata: {"type":"response.failed","response":{"id":"resp_fail_1","model":"upstream-gpt","status":"failed","usage":{"input_tokens":3,"output_tokens":1,"total_tokens":4},"error":{"message":"tool execution failed"}}}\n\n'));
-        controller.enqueue(encoder.encode('event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":3,"output_tokens":9}}}\n\n'));
-        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
-        controller.close();
-      },
-    });
-
-    fetchMock.mockResolvedValue(new Response(upstreamBody, {
-      status: 200,
-      headers: { 'content-type': 'text/event-stream; charset=utf-8' },
-    }));
-
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'claude-haiku-4-5-20251001',
-        stream: true,
-        messages: [{ role: 'user', content: 'find readme' }],
-      },
-    });
-
-    expect(response.statusCode).toBe(200);
     expect(response.body).toContain('"finish_reason":"error"');
     expect(response.body).not.toContain('"finish_reason":"stop"');
     expect(response.body.match(/\[DONE\]/g)).toHaveLength(1);
@@ -4263,10 +4189,8 @@ describe('chat proxy stream behavior', () => {
     expect(recordFailureMock).toHaveBeenCalledTimes(1);
   });
 
-  it('preserves non-stream function_call output when /v1/chat/completions falls back to /v1/responses', async () => {
-    modelEndpoints.set('upstream-gpt', ['/v1/responses']);
-
-    fetchMock.mockResolvedValue(new Response(JSON.stringify({
+  it('preserves non-stream function_call output when Chat uses Responses upstream', async () => {
+    const response = await chatViaResponses(Response.json({
       id: 'resp_tool_nonstream',
       object: 'response',
       model: 'upstream-gpt',
@@ -4280,22 +4204,7 @@ describe('chat proxy stream behavior', () => {
       }],
       output_text: '',
       usage: { input_tokens: 3, output_tokens: 2, total_tokens: 5 },
-    }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
     }));
-
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'claude-haiku-4-5-20251001',
-        stream: false,
-        messages: [{ role: 'user', content: 'find readme' }],
-      },
-    });
-
-    expect(response.statusCode).toBe(200);
     const body = response.json();
     expect(body?.choices?.[0]?.message?.tool_calls?.[0]?.id).toBe('call_abc');
     expect(body?.choices?.[0]?.message?.tool_calls?.[0]?.function?.name).toBe('Glob');

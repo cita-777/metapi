@@ -54,6 +54,7 @@ type MessagesStreamContext = StreamTransformContext & {
 };
 type ContentEvent = Pick<AnthropicExtendedStreamEvent, 'anthropic' | 'contentDelta' | 'redactedReasoningContent'>
   & ReasoningEvent & { native?: NativeBlock };
+type QueuedOutput = number | ContentEvent | { index: number | undefined; firstNewIndex: number };
 
 type ExtendedClaudeDownstreamContext = ClaudeDownstreamContext & {
   thinkingBlockIndex?: number | null;
@@ -65,8 +66,8 @@ type ExtendedClaudeDownstreamContext = ClaudeDownstreamContext & {
   pendingSignature?: string | null;
   activeToolSlot?: number | null;
   explicitToolIndex?: number | null;
-  // Set 记住插入顺序。数字是尚未打开的调用槽位，内容片段各自独立，即使它们的文本相同。
-  pendingOutput?: Set<number | ContentEvent>;
+  // 数字是已知的工具槽位，待配对的调用按首次出现的位置排队。相同正文分片各自独立。
+  pendingOutput?: Set<QueuedOutput>;
   toolInputScan?: { offset: number; depth: number; inString: boolean; escaped: boolean; closed: boolean };
 };
 
@@ -420,7 +421,7 @@ function isNativeBlockFrame(stream: MessagesStreamContext, name: string, payload
 function trackNativeFrame(
   stream: MessagesStreamContext,
   frame: NativeFrame,
-  queue?: Set<number | ContentEvent>,
+  queue?: Set<QueuedOutput>,
 ): void {
   const source = normalizeBlockIndex(frame.payload.index) ?? 0;
   const blocks = stream.nativeBlocks ??= new Map<number, NativeBlock>();
@@ -519,8 +520,10 @@ function flushOutput(
   finishing: boolean,
 ): string[] {
   const events: string[] = [];
-  const queue = context.pendingOutput ??= new Set<number | ContentEvent>();
+  const queue = context.pendingOutput ??= new Set<QueuedOutput>();
   const wasWaiting = queue.size > 0;
+  const pending = stream.pendingToolArguments?.latest;
+  if (pending && pending.index === undefined) queue.add(pending);
   const { anthropic, reasoningDelta, reasoningSignature, redactedReasoningContent, contentDelta } = event;
   const start = anthropic?.startBlock;
   const stop = anthropic?.stopBlockIndex;
@@ -558,7 +561,7 @@ function flushOutput(
     if (slot == null) return true;
     if (finishing) {
       const args = stream.toolCalls[slot].arguments;
-      if (args && !stream.responsesCustomTools?.[slot] && !hasClosedFunctionInput(context, args)) return false;
+      if (args && !stream.responsesCustomTools?.[slot] && !ready(slot)) return false;
     } else if (!(toolStop && slot === stop)) {
       if (!queue.size && stream.responsesCustomTools?.[slot] !== 'done') return false;
       if (!ready(slot)) return false;
@@ -566,6 +569,10 @@ function flushOutput(
     events.push(...closeActiveToolBlock(context, stream));
     return true;
   };
+  const head = queue.values();
+  let next = head.next().value;
+  // 未归位的参数仍可能属于当前工具，不能凭它提前关闭当前块。
+  if (next && typeof next !== 'number' && 'index' in next && next.index === undefined) return events;
   if (!release()) return events;
 
   const open = (slot: number) => {
@@ -573,12 +580,31 @@ function flushOutput(
     const sourceIndex = start?.kind === 'tool_use' ? normalizeBlockIndex(start.index) : null;
     events.push(...startToolBlock(stream, context, slot, sourceIndex));
   };
+  const drainTools = () => {
+    while (typeof next === 'number') {
+      open(next);
+      if (!release()) return false;
+      next = head.next().value;
+    }
+    return true;
+  };
   // 思考优先于尚未打开的调用。正文只让排在它前面且已收全的连续调用先行。
-  const head = queue.values();
-  let next = head.next().value;
   let emittedContent = false;
   for (const item of queue) {
     if (typeof item === 'number') continue;
+    if ('index' in item) {
+      const slot = item.index;
+      if (slot === undefined || !stream.toolCalls[slot]) return events;
+      // 已声明的调用已有位置，不能让它的别名提前打开工具，截断连续正文。
+      if (slot >= item.firstNewIndex && !context.toolBlocks[slot]) {
+        if (!drainTools()) return events;
+        queue.delete(item);
+        open(slot);
+        if (!release()) return events;
+      } else queue.delete(item);
+      if (next === item) next = head.next().value;
+      continue;
+    }
     const block = item.native?.frames[0]?.payload.content_block;
     const text = item.contentDelta || (item.native?.index == null && isRecord(block) && block.type === 'text');
     while (text && typeof next === 'number' && ready(next)) {
@@ -597,11 +623,7 @@ function flushOutput(
   }
   // 已经在等待的工具不要分割连续的正文或思考。恢复工具流或正常结束时按声明顺序继续。
   if (!finishing && wasWaiting && emittedContent) return events;
-  while (typeof next === 'number') {
-    open(next);
-    if (!release()) break;
-    next = head.next().value;
-  }
+  drainTools();
   return events;
 }
 
@@ -1092,9 +1114,12 @@ export const anthropicMessagesStream = {
       ? anthropicMessagesStream.serializeEvent(tail, stream, context) : [];
     events.push(...closeActiveToolBlock(context, stream));
     for (const item of context.pendingOutput ?? []) {
-      if (typeof item === 'number') {
+      if (typeof item === 'number' || 'index' in item) {
+        const index = typeof item === 'number' ? item : item.index;
+        if (index === undefined || !stream.toolCalls[index]) break;
+        if (context.toolBlocks[index]) continue;
         context.toolInputScan = undefined;
-        if (!hasCompleteToolInput(stream, context, item)) break;
+        if (!hasCompleteToolInput(stream, context, index)) break;
         continue;
       }
       if (item.native?.tool && item.native.index == null) {

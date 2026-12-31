@@ -8,6 +8,7 @@ import {
 } from '../../shared/values.js';
 import { asFiniteNumber } from '../../shared/numbers.js';
 import { buildClaudeMessageId, ensureClaudeStartEvents, serializeSse } from './streamEvents.js';
+import { responsesToolArguments, stringifyToolArguments, stringifyToolInput } from './toolArguments.js';
 import {
   decodeAnthropicReasoningSignature,
 } from './reasoningTransport.js';
@@ -40,6 +41,45 @@ type ResponsesTextPart = {
   fragments?: Array<{ seq: number; text: string }>;
 };
 
+type ResponsesToolBinding = {
+  index: number;
+  outputIndex?: number;
+  itemId?: string;
+  callId?: string;
+  done?: boolean;
+};
+
+type AnonymousToolSnapshot = { responseId: string; custom: boolean; name: string; arguments: string };
+
+type ToolArgumentKind = 'delta' | 'snapshot' | 'done';
+
+type ToolArgumentParts = {
+  name?: string;
+  fragments: Array<{ seq: number; value: string | Record<string, unknown>; kind: ToolArgumentKind }>;
+};
+
+// 归位后的下标小于 firstNewIndex 时，工具在待定分片之前已有声明，Messages 应保留原排队位置。
+type PendingToolPosition = { index: number | undefined; firstNewIndex: number };
+
+type UnpairedToolArguments = ToolArgumentParts & {
+  positions: PendingToolPosition[];
+  candidate?: ResponsesToolBinding;
+  emptyArguments?: boolean;
+  custom: boolean;
+} & (
+  | { field: 'itemId' | 'callId'; id: string; outputIndex?: number }
+  | { field: 'outputIndex'; outputIndex: number; id?: undefined }
+);
+
+type PendingToolArguments = {
+  byKey: Map<string | number, UnpairedToolArguments>;
+  byOutput: Map<number, UnpairedToolArguments>;
+  byIndex: Map<number, ToolArgumentParts>;
+  names: Map<string, Map<string, number>>;
+  latest?: PendingToolPosition;
+  seq: number;
+};
+
 export type StreamTransformContext = {
   id: string;
   model: string;
@@ -51,8 +91,11 @@ export type StreamTransformContext = {
   messageToolInputs?: Map<number, { index: number; initial?: string }>;
   readMessageToolArguments?: (index: number) => unknown;
   nextMessageToolIndex: number;
-  responsesToolCallIndexByOutputIndex: Record<number, number>;
-  responsesToolCallIndexById: Record<string, number>;
+  responsesToolBindings: Map<number | string, ResponsesToolBinding>;
+  responsesToolsWithId: { itemId: number; callId: number; outputIndex: number };
+  onlyResponsesTool?: ResponsesToolBinding;
+  anonymousToolSnapshots?: Map<number, AnonymousToolSnapshot>;
+  pendingToolArguments?: PendingToolArguments;
   // 自定义工具的完成帧可能没有新参数，仍须通知需要等待完整原文的下游。
   responsesCustomTools?: Record<number, 'open' | 'done'>;
   nextResponsesToolCallIndex: number;
@@ -201,8 +244,8 @@ export function createStreamTransformContext(modelName: string): StreamTransform
     doneSent: false,
     toolCalls: {},
     nextMessageToolIndex: 0,
-    responsesToolCallIndexByOutputIndex: {},
-    responsesToolCallIndexById: {},
+    responsesToolBindings: new Map(),
+    responsesToolsWithId: { itemId: 0, callId: 0, outputIndex: 0 },
     nextResponsesToolCallIndex: 0,
     responsesText: new Map(),
     nextResponsesTextSeq: 0,
@@ -329,16 +372,6 @@ function unwrapTerminalResponsesEnvelope(
   };
 }
 
-export function stringifyToolInput(value: unknown): string | undefined {
-  if (typeof value === 'string') return value;
-  return isNonNullObject(value) ? JSON.stringify(value) : undefined;
-}
-
-function stringifyUnknownValue(value: unknown): string {
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  return stringifyToolInput(value) ?? '';
-}
-
 function collectToolCallsFromOpenAiChoice(choice: unknown): Array<{ id: string; name: string; arguments: string }> {
   if (!isRecord(choice)) return [];
   const message = asRecord(choice.message);
@@ -361,15 +394,10 @@ function collectToolCallsFromOpenAiChoice(choice: unknown): Array<{ id: string; 
         ? fn.name.trim()
         : (typeof rawToolCall.name === 'string' ? rawToolCall.name.trim() : '')
     );
-    const argumentsText = (
-      typeof fn.arguments === 'string'
-        ? fn.arguments
-        : stringifyUnknownValue(fn.arguments ?? rawToolCall.arguments)
-    );
     toolCalls.push({
       id,
       name,
-      arguments: argumentsText,
+      arguments: stringifyToolArguments(fn.arguments ?? rawToolCall.arguments),
     });
   }
 
@@ -448,7 +476,7 @@ function normalizeContentParts(parts: unknown, source: 'messages' | 'gemini', mo
       toolCalls.push({
         id,
         name: asTrimmedString(call.name),
-        arguments: stringifyUnknownValue(source === 'gemini' ? call.args : call.input),
+        arguments: stringifyToolArguments(source === 'gemini' ? call.args : call.input),
       });
     }
     if (start < parts.length) appendText(start ? parts.slice(start) : parts);
@@ -459,44 +487,17 @@ function normalizeContentParts(parts: unknown, source: 'messages' | 'gemini', mo
   return { content, reasoningContent: reasoning, toolCalls, ...(toolCalls.length > 0 && { contentBlocks }) };
 }
 
-function collectToolCallsFromResponsesPayload(payload: Record<string, unknown>): Array<{ id: string; name: string; arguments: string }> {
-  const output = Array.isArray(payload.output) ? payload.output : [];
-  const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];
-
-  for (let index = 0; index < output.length; index += 1) {
-    const item = output[index];
-    if (!isNonNullObject(item)) continue;
-    if (item.type !== 'function_call' && item.type !== 'custom_tool_call') continue;
-
-    const id = (
-      typeof item.call_id === 'string' && item.call_id.trim().length > 0
-        ? item.call_id.trim()
-        : (typeof item.id === 'string' && item.id.trim().length > 0 ? item.id.trim() : `call_${index}`)
-    );
-    const name = typeof item.name === 'string' ? item.name.trim() : '';
-    const argumentsText = (
-      typeof item.arguments === 'string'
-        ? item.arguments
-        : (typeof item.input === 'string'
-          ? item.input
-          : stringifyUnknownValue(item.arguments ?? item.input))
-    );
-    toolCalls.push({
-      id,
-      name,
-      arguments: argumentsText,
-    });
-  }
-
-  return toolCalls;
-}
-
-type IndexedResponsesToolCall = NormalizedFinalResponse['toolCalls'][number] & {
+type IndexedResponsesToolCall = {
+  id: string;
+  anonymous: boolean;
+  name: string;
   outputIndex: number;
-  type: 'function_call' | 'custom_tool_call';
+  item: Record<string, unknown>;
 };
 
-function collectIndexedToolCallsFromResponsesPayload(payload: Record<string, unknown>): IndexedResponsesToolCall[] {
+function collectIndexedToolCallsFromResponsesPayload(
+  payload: Record<string, unknown>, known?: StreamTransformContext['toolCalls'],
+): IndexedResponsesToolCall[] {
   const output = Array.isArray(payload.output) ? payload.output : [];
   const toolCalls: IndexedResponsesToolCall[] = [];
 
@@ -505,28 +506,23 @@ function collectIndexedToolCallsFromResponsesPayload(payload: Record<string, unk
     if (!isNonNullObject(item)) continue;
     if (item.type !== 'function_call' && item.type !== 'custom_tool_call') continue;
 
-    const id = (
-      typeof item.call_id === 'string' && item.call_id.trim().length > 0
-        ? item.call_id.trim()
-        : (typeof item.id === 'string' && item.id.trim().length > 0 ? item.id.trim() : `call_${index}`)
-    );
-    const name = typeof item.name === 'string' ? item.name.trim() : '';
-    const argumentsText = (
-      typeof item.arguments === 'string'
-        ? item.arguments
-        : (typeof item.input === 'string'
-          ? item.input
-          : stringifyUnknownValue(item.arguments ?? item.input))
-    );
+    const id = asTrimmedString(item.call_id) || asTrimmedString(item.id);
     toolCalls.push({
       id,
-      name,
-      arguments: argumentsText,
+      anonymous: !id,
+      name: asTrimmedString(item.name),
       outputIndex: index,
-      type: item.type,
+      item,
     });
   }
 
+  if (toolCalls.some((tool) => tool.anonymous)) {
+    const used = new Set(toolCalls.map((tool) => tool.id));
+    if (known) for (const { id } of Object.values(known)) if (id) used.add(id);
+    for (const tool of toolCalls) {
+      if (tool.anonymous) tool.id = allocateOutputId(used, `call_${tool.outputIndex}`);
+    }
+  }
   return toolCalls;
 }
 
@@ -544,7 +540,11 @@ export function shouldKeepFunctionArguments(current: unknown, snapshot: unknown)
   return (snapshot == null || isEmptyFunctionArguments(snapshot)) && (isNonEmptyString(current) || isRecord(current));
 }
 
-function computeNovelResponsesDelta(existingText: string, incomingText: string, compareObjects = false): string {
+// 只有完整前缀或等价的 JSON 对象能独立证明归属。后缀和占位只用于已有位置的补差。
+function matchResponsesSnapshot(
+  existingText: string, incomingText: string, compareObjects: boolean, requireEvidence = false,
+): string | undefined {
+  if (requireEvidence && (!existingText.trim() || !incomingText.trim())) return;
   if (!incomingText) return '';
   if (!existingText) return incomingText;
   if (incomingText.startsWith(existingText)) {
@@ -552,15 +552,19 @@ function computeNovelResponsesDelta(existingText: string, incomingText: string, 
     if (compareObjects && suffix && !suffix.trim() && existingText.trimEnd().endsWith('}')) return '';
     return suffix;
   }
-  if (existingText.endsWith(incomingText)) return '';
+  if (!requireEvidence && existingText.endsWith(incomingText)) return '';
 
   // 函数参数快照可能重新序列化过。仅在文本匹配失败时比较对象，自定义工具仍按原文处理。
   if (compareObjects) {
-    if (shouldKeepFunctionArguments(existingText, incomingText)) return '';
+    if (!requireEvidence && shouldKeepFunctionArguments(existingText, incomingText)) return '';
     const existing = parseJsonSafe(existingText);
     if (isRecord(existing) && isDeepStrictEqual(existing, parseJsonSafe(incomingText))) return '';
   }
+}
 
+function computeNovelResponsesDelta(existingText: string, incomingText: string, compareObjects = false): string {
+  const matched = matchResponsesSnapshot(existingText, incomingText, compareObjects);
+  if (matched !== undefined) return matched;
   const maxOverlap = Math.min(existingText.length, incomingText.length);
   for (let overlap = maxOverlap; overlap > 0; overlap -= 1) {
     if (existingText.endsWith(incomingText.slice(0, overlap))) {
@@ -842,58 +846,370 @@ function terminalResponsesTextDelta(response: Record<string, unknown>, context: 
   return deltas.join('') + computeNovelResponsesDelta(messages.join(''), text);
 }
 
-function rememberResponsesToolCallIndex(
-  context: StreamTransformContext,
-  canonicalIndex: number,
-  input: {
-    outputIndex: number;
-    itemId?: unknown;
-    callId?: unknown;
-  },
-): void {
-  context.responsesToolCallIndexByOutputIndex[input.outputIndex] = canonicalIndex;
-  const itemId = asTrimmedString(input.itemId);
-  if (itemId) {
-    context.responsesToolCallIndexById[`item:${itemId}`] = canonicalIndex;
-  }
-  const callId = asTrimmedString(input.callId);
-  if (callId) {
-    context.responsesToolCallIndexById[`call:${callId}`] = canonicalIndex;
-  }
+// 只检查缺少的那类 ID，按名称排除不相关的调用，避免每个增量都遍历未配对的工具。
+function countWaitingTool(pending: PendingToolArguments, entry: UnpairedToolArguments, change: 1 | -1) {
+  const key = `${entry.custom}:${entry.field}`;
+  const names = pending.names.get(key) ?? new Map<string, number>();
+  const name = entry.name ?? '';
+  const count = (names.get(name) ?? 0) + change;
+  if (count) names.set(name, count);
+  else names.delete(name);
+  pending.names.set(key, names);
 }
 
-function resolveResponsesToolCallIndex(
+function matchesToolDeclaration(
+  context: StreamTransformContext, tool: ResponsesToolBinding, custom: boolean, name?: string, primaryArguments?: string,
+  requireEvidence = false,
+) {
+  const known = context.toolCalls[tool.index];
+  const declared = known?.name ?? context.pendingToolArguments?.byIndex.get(tool.index)?.name;
+  if (custom !== !!context.responsesCustomTools?.[tool.index] || (name && declared && name !== declared)) return false;
+  const prior = known?.arguments;
+  if (!primaryArguments || !prior || (!custom && !prior.trim())) return !requireEvidence;
+  return matchResponsesSnapshot(prior, primaryArguments, !custom, requireEvidence) !== undefined;
+}
+
+// 仅为新位置的陌生 ID 检查一次。名称和类型用于排除冲突，不能凭它们选定某个调用。
+function hasUnpositionedTool(
+  context: StreamTransformContext, field: UnpairedToolArguments['field'], custom: boolean, name?: string,
+) {
+  if (context.responsesToolsWithId.outputIndex === context.nextResponsesToolCallIndex) return false;
+  for (const tool of context.responsesToolBindings.values()) {
+    if (tool.outputIndex !== undefined || tool[field] !== undefined) continue;
+    if (field === 'outputIndex' && tool.done) continue;
+    if (matchesToolDeclaration(context, tool, custom, name)) return true;
+  }
+  return false;
+}
+
+// 只有条目 ID 的声明和只有调用 ID 的增量可能分属两个工具，等两种 ID 真正配对。
+function unpairedToolArguments(
+  context: StreamTransformContext,
+  input: { outputIndex: number; itemId: string; callId: string; name?: string; custom: boolean },
+  source: 'arguments' | 'added' | 'done' = 'arguments',
+): UnpairedToolArguments | undefined {
+  const { outputIndex, itemId, callId, name, custom } = input;
+  if (itemId && callId) return;
+  const pending = context.pendingToolArguments;
+  const id = callId || itemId;
+  const key = callId ? `call:${callId}` : itemId ? `item:${itemId}` : outputIndex;
+  const atOutput = pending?.byOutput.get(outputIndex);
+  let entry = id ? pending?.byKey.get(key) : atOutput;
+  // 新声明本身就是一次调用，只有迟到且已关联到待定分片的声明才需等待配对。
+  if (source === 'added' && !entry && atOutput?.field !== 'outputIndex') return;
+  if (pending && entry && name && !entry.name) {
+    countWaitingTool(pending, entry, -1);
+    entry.name = name;
+    countWaitingTool(pending, entry, 1);
+  }
+  const candidate = context.onlyResponsesTool;
+  if (!id && (entry || outputIndex < 0 || candidate?.done || (candidate && outputIndex === 0))) return entry;
+  if (outputIndex >= 0 && (candidate?.outputIndex !== undefined || context.responsesToolBindings.has(outputIndex)
+    || (!entry && atOutput && atOutput.field !== 'outputIndex'))) return;
+  const field = callId ? 'callId' : itemId ? 'itemId' : 'outputIndex';
+  // 已经全部具备这一种 ID 时，新 ID 必然属于新调用。按调用计数，别名不重复计入。
+  if (context.responsesToolsWithId[field] === context.nextResponsesToolCallIndex) return;
+  if (id && (context.responsesToolBindings.has(`item:${id}`) || context.responsesToolBindings.has(`call:${id}`))) return;
+  if (candidate) {
+    if (!candidate.itemId && !candidate.callId) return;
+    if (!matchesToolDeclaration(context, candidate, custom, name)) return;
+  } else if (outputIndex >= 0 && !entry && !hasUnpositionedTool(context, field, custom, name)) {
+    return;
+  }
+
+  const waiting: PendingToolArguments = context.pendingToolArguments ??= {
+    byKey: new Map(), byOutput: new Map(), byIndex: new Map(), names: new Map(), seq: 0,
+  };
+  // 后续只有一种陌生 ID 时，已知它与同位置的匿名片段属于同一项，仍需等待与声明配对。
+  if (field !== 'outputIndex' && atOutput?.field === 'outputIndex') {
+    countWaitingTool(waiting, atOutput, -1);
+    waiting.byKey.delete(outputIndex);
+    if (entry) countWaitingTool(waiting, entry, -1);
+    entry = {
+      ...atOutput, field, id, name: name ?? entry?.name ?? atOutput.name,
+      positions: entry ? entry.positions.concat(atOutput.positions) : atOutput.positions,
+      fragments: entry ? entry.fragments.concat(atOutput.fragments) : atOutput.fragments,
+      emptyArguments: entry?.emptyArguments || atOutput.emptyArguments,
+    };
+    waiting.byKey.set(key, entry);
+    countWaitingTool(waiting, entry, 1);
+  } else if (!entry) {
+    // 未配对的完成快照也可能是独立调用。只有先到的参数片段可沿用唯一声明兜底。
+    const position: PendingToolPosition = { index: undefined, firstNewIndex: context.nextResponsesToolCallIndex };
+    waiting.latest = position;
+    entry = {
+      positions: [position], candidate: id && source === 'arguments' && !candidate?.done ? candidate : undefined,
+      custom, name, fragments: [], ...(field === 'outputIndex' ? { field, outputIndex } : { field, id }),
+    };
+    waiting.byKey.set(key, entry);
+    countWaitingTool(waiting, entry, 1);
+  }
+  if (outputIndex >= 0) entry.outputIndex ??= outputIndex;
+  if (entry.outputIndex !== undefined) waiting.byOutput.set(entry.outputIndex, entry);
+  return entry;
+}
+
+function deferToolArguments(
+  context: StreamTransformContext, parts: ToolArgumentParts | undefined, value?: string | Record<string, unknown>,
+  kind: ToolArgumentKind = 'done',
+) {
+  if (!parts || !context.pendingToolArguments) return false;
+  if (value) parts.fragments.push({ seq: context.pendingToolArguments.seq++, value, kind });
+  return true;
+}
+
+function inferredSnapshotDelta(existing: string, incoming: string, custom: boolean) {
+  if (!custom && !existing.trim()) return computeNovelResponsesDelta(existing, incoming, true);
+  if (!custom && shouldKeepFunctionArguments(existing, incoming)) return '';
+  return matchResponsesSnapshot(existing, incoming, !custom, !!existing.trim() && !!incoming.trim());
+}
+
+// 两种 ID 和已知位置的分片可能交替到达，累计快照只在归位后按实际进度补差。
+function joinToolArguments(previous: string, custom: boolean, parts: (ToolArgumentParts | undefined)[]): string;
+function joinToolArguments(previous: string, custom: boolean, parts: (ToolArgumentParts | undefined)[], infer: true): string | undefined;
+function joinToolArguments(previous: string, custom: boolean, parts: (ToolArgumentParts | undefined)[], infer = false) {
+  const fragments = parts.flatMap((part) => part?.fragments ?? []).sort((a, b) => a.seq - b.seq);
+  let deltas: string | undefined;
+  let completion: string | Record<string, unknown> | undefined;
+  let consumed = 0;
+  let text = '';
+  for (const { value, kind } of fragments) {
+    const existing = previous + text;
+    const incoming = typeof value === 'string' ? value : responsesToolArguments(value, existing);
+    if (kind === 'delta') {
+      text += incoming;
+      consumed += incoming.length;
+      if (completion && consumed === deltas?.length) {
+        // 实际增量可能只覆盖完成帧的一部分，在后续快照到来前补齐余下字符。
+        const current = previous + text;
+        const final = typeof completion === 'string' ? completion : responsesToolArguments(completion, current);
+        const tail = infer ? inferredSnapshotDelta(current, final, custom) : matchResponsesSnapshot(current, final, !custom);
+        if (infer && tail === undefined) return;
+        text += tail ?? '';
+      }
+      continue;
+    }
+    const extra = infer ? inferredSnapshotDelta(existing, incoming, custom) : computeNovelResponsesDelta(existing, incoming, !custom);
+    if (extra === undefined) return;
+    // 完成帧可能早于最后的显式增量。中途快照之后重复的字符仍是新内容。
+    if (kind === 'done' && extra) {
+      deltas ??= fragments.filter((part) => part.kind === 'delta').map((part) => part.value).join('');
+      const remaining = deltas.slice(consumed);
+      if (remaining && (extra.startsWith(remaining) || remaining.startsWith(extra))) {
+        completion = value;
+        continue;
+      }
+      if (infer && remaining) return;
+    }
+    text += extra;
+  }
+  return text;
+}
+
+function tryJoinUnpairedArguments(previous: string, entry: UnpairedToolArguments, held?: ToolArgumentParts, final?: string) {
+  const { custom } = entry;
+  if (!previous && !held?.fragments.length) return joinToolArguments('', custom, [entry]);
+  if (custom && held) {
+    // 两边都已给出完整原文时，共同前缀不足以证明是同一调用。
+    const completed = (parts: ToolArgumentParts) => {
+      const value = parts.fragments.find((part) => part.kind === 'done'
+        && (typeof part.value === 'string' || part.value.input != null))?.value;
+      return typeof value === 'string' ? value : stringifyToolArguments(value?.input);
+    };
+    const a = completed(held);
+    const b = final || completed(entry);
+    if (a && b && a !== b) return;
+  }
+  const text = joinToolArguments(previous, custom, [entry, held], true);
+  if (text === undefined) return;
+  if (final && inferredSnapshotDelta(previous + text, final, custom) === undefined) return;
+  // 嵌套对象也可能正好是完整的一段，只有合起来无效而两边各自完整时才拆开。
+  if (!custom && !isRecord(parseJsonSafe(previous + text))
+    && isRecord(parseJsonSafe(joinToolArguments('', custom, [entry])))
+    && isRecord(parseJsonSafe(previous + joinToolArguments(previous, custom, [held])))) return;
+  return text;
+}
+
+function findResponsesToolById(
+  bindings: StreamTransformContext['responsesToolBindings'], callId: string, itemId: string, allowAlias: boolean,
+) {
+  let tool = callId ? bindings.get(`call:${callId}`) : undefined;
+  if (itemId) tool ??= bindings.get(`item:${itemId}`);
+  // 兼容上游可能交替使用两种 ID 字段，但两个不同的调用 ID 不能互为别名。
+  if (allowAlias) tool ??= bindings.get(callId ? `item:${callId}` : `call:${itemId}`);
+  return callId && tool?.callId && tool.callId !== callId ? undefined : tool;
+}
+
+// 压缩终帧不能按位置抢占同帧已由 ID 认领的调用，即使该调用排在后面。
+function reserveNamedTools(context: StreamTransformContext, tools: IndexedResponsesToolCall[]) {
+  if (!context.nextResponsesToolCallIndex || tools.length < 2) return;
+  const reserved = new Set<ResponsesToolBinding>();
+  for (const { item, anonymous } of tools) {
+    if (anonymous) continue;
+    const tool = findResponsesToolById(context.responsesToolBindings, asTrimmedString(item.call_id), asTrimmedString(item.id), true);
+    if (tool) reserved.add(tool);
+  }
+  return reserved;
+}
+
+function resolveResponsesToolCall(
   context: StreamTransformContext,
   input: {
     outputIndex: number;
+    custom: boolean;
     itemId?: unknown;
     callId?: unknown;
+    name?: unknown;
+    done?: boolean;
+    completedIds?: Map<string, ResponsesToolBinding>;
+    reserved?: Set<ResponsesToolBinding>;
+    primaryArguments?: string;
   },
-): number {
-  const outputMatch = context.responsesToolCallIndexByOutputIndex[input.outputIndex];
-  if (outputMatch !== undefined) {
-    rememberResponsesToolCallIndex(context, outputMatch, input);
-    return outputMatch;
+) {
+  const bindings = context.responsesToolBindings;
+  const { completedIds, custom } = input;
+  const name = isNonEmptyString(input.name) ? input.name : undefined;
+  const waiting = context.pendingToolArguments;
+  const atOutput = completedIds ? undefined : waiting?.byOutput.get(input.outputIndex);
+  const itemId = asTrimmedString(input.itemId) || (atOutput?.field === 'itemId' ? atOutput.id : '');
+  const callId = asTrimmedString(input.callId) || (atOutput?.field === 'callId' ? atOutput.id : '');
+  const anonymous = !itemId && !callId;
+  const itemKey = `item:${itemId}`;
+  const callKey = `call:${callId}`;
+  const call = waiting?.byKey.get(callKey);
+  const item = waiting?.byKey.get(itemKey);
+  // 终帧数组可能已经压缩，按 ID 记下的流式下标比数组位置可靠。
+  const streamIndex = !completedIds && input.outputIndex >= 0 ? input.outputIndex : call?.outputIndex ?? item?.outputIndex;
+  const byPosition = streamIndex === undefined ? undefined : waiting?.byKey.get(streamIndex);
+  const outputIndex = streamIndex ?? input.outputIndex;
+  const positioned = bindings.get(outputIndex);
+  let tool = completedIds ? undefined : positioned;
+  if (!tool && !anonymous) {
+    tool = findResponsesToolById(bindings, callId, itemId, !!completedIds || outputIndex < 0);
   }
-
-  const itemId = asTrimmedString(input.itemId);
-  const itemMatch = itemId ? context.responsesToolCallIndexById[`item:${itemId}`] : undefined;
-  if (itemMatch !== undefined) {
-    rememberResponsesToolCallIndex(context, itemMatch, input);
-    return itemMatch;
+  // 终帧可能省略其他调用。仅在 ID、名称和工具类型相容时参考位置。
+  const only = context.onlyResponsesTool;
+  const pending = call ?? item;
+  let inferredPrefix: string | undefined;
+  if (!tool && completedIds && positioned && !input.reserved?.has(positioned)
+    && !(callId && positioned.callId) && !(itemId && positioned.itemId)
+    && (!positioned.done || !pending || pending.candidate === positioned)
+    && matchesToolDeclaration(context, positioned, custom, name, input.primaryArguments)) {
+    if (pending) inferredPrefix = tryJoinUnpairedArguments(
+      context.toolCalls[positioned.index]?.arguments ?? '', pending, waiting?.byIndex.get(positioned.index), input.primaryArguments,
+    );
+    if (!pending || inferredPrefix !== undefined) tool = positioned;
   }
-
-  const callId = asTrimmedString(input.callId);
-  const callMatch = callId ? context.responsesToolCallIndexById[`call:${callId}`] : undefined;
-  if (callMatch !== undefined) {
-    rememberResponsesToolCallIndex(context, callMatch, input);
-    return callMatch;
+  if (outputIndex < 0 && anonymous) tool ??= bindings.get(0);
+  if (!tool && only && !input.reserved?.has(only) && (outputIndex < 0 || only.outputIndex === undefined)) {
+    const unidentified = !only.itemId && !only.callId;
+    if (completedIds) {
+      // 前置正文占据下标 0 时，匿名首项不能仅凭工具顺序认领已有 ID 的调用。
+      const requireEvidence = outputIndex > 0 && !unidentified;
+      if ((anonymous || unidentified)
+        && matchesToolDeclaration(context, only, custom, name, input.primaryArguments, requireEvidence)) tool = only;
+    } else if (anonymous ? outputIndex <= 0 : unidentified) tool = only;
   }
+  tool ??= { index: context.nextResponsesToolCallIndex++ };
+  if (input.done) tool.done = true;
+  // 终帧只记真实 ID，不能写回数组位置，也不能让多个工具认领同一份匿名参数。
+  context.onlyResponsesTool = !completedIds && context.nextResponsesToolCallIndex === 1 ? tool : undefined;
+  if (!completedIds && outputIndex >= 0 && tool.outputIndex !== outputIndex) {
+    if (tool.outputIndex === undefined) context.responsesToolsWithId.outputIndex++;
+    tool.outputIndex = outputIndex;
+    bindings.set(outputIndex, tool);
+  }
+  const ids = completedIds ?? bindings;
+  if (itemId && tool.itemId !== itemId) {
+    if (!tool.itemId) context.responsesToolsWithId.itemId++;
+    tool.itemId = itemId;
+    ids.set(itemKey, tool);
+  }
+  if (callId && tool.callId !== callId) {
+    if (!tool.callId) context.responsesToolsWithId.callId++;
+    tool.callId = callId;
+    ids.set(callKey, tool);
+  }
+  const { index } = tool;
+  if (!waiting) return { index, name, prefix: '' };
+  const held = waiting.byIndex.get(index);
+  const parts = [call, item, byPosition].filter((part): part is UnpairedToolArguments => !!part);
+  const toolName = name ?? call?.name ?? item?.name ?? byPosition?.name ?? held?.name;
+  for (const part of parts) {
+    for (const position of part.positions) position.index = index;
+    if (part.emptyArguments) (context.pendingEmptyArguments ??= new Set()).add(index);
+    countWaitingTool(waiting, part, -1);
+    if (part.outputIndex !== undefined) waiting.byOutput.delete(part.outputIndex);
+  }
+  if (call) waiting.byKey.delete(callKey);
+  if (item) waiting.byKey.delete(itemKey);
+  if (byPosition && streamIndex !== undefined) waiting.byKey.delete(streamIndex);
+  // 未配对的片段可能属于该工具。后续已知位置的增量和快照都不能抢先交付。
+  const maySharePosition = tool.outputIndex === undefined || waiting.byOutput.size < waiting.byKey.size;
+  if (waiting.byKey.size && maySharePosition) {
+    const declared = toolName ?? context.toolCalls[index]?.name;
+    const matches = (field: UnpairedToolArguments['field']) => {
+      const names = waiting.names.get(`${custom}:${field}`);
+      return names?.size && (!declared || names.has('') || names.has(declared));
+    };
+    if ((tool.outputIndex === undefined && matches('outputIndex'))
+      || (!!tool.itemId !== !!tool.callId && matches(tool.itemId ? 'callId' : 'itemId'))) {
+      const deferred: ToolArgumentParts = held ?? { fragments: [] };
+      deferred.name ??= toolName;
+      for (const part of parts) deferred.fragments = deferred.fragments.concat(part.fragments);
+      waiting.byIndex.set(index, deferred);
+      return { index, name: toolName, prefix: '', deferred };
+    }
+  }
+  if (!parts.length && !held) return { index, name, prefix: '' };
+  waiting.byIndex.delete(index);
+  const prefix = inferredPrefix ?? joinToolArguments(context.toolCalls[index]?.arguments ?? '', custom, [...parts, held]);
+  if (!waiting.byKey.size && !waiting.byIndex.size) context.pendingToolArguments = undefined;
+  return { index, name: toolName, prefix };
+}
 
-  const canonicalIndex = context.nextResponsesToolCallIndex;
-  context.nextResponsesToolCallIndex += 1;
-  rememberResponsesToolCallIndex(context, canonicalIndex, input);
-  return canonicalIndex;
+// 上游可能没有提供配对帧。仅在仍然唯一且无冲突时沿用声明，否则保留独立调用。
+function flushUnpairedToolArguments(context: StreamTransformContext, event: NormalizedStreamEvent) {
+  const waiting = context.pendingToolArguments;
+  if (!waiting) return;
+  context.pendingToolArguments = undefined;
+  for (const [key, entry] of waiting.byKey) {
+    const { custom, field, id } = entry;
+    const candidate = waiting.byKey.size === 1 && context.nextResponsesToolCallIndex === 1 ? entry.candidate : undefined;
+    const prior = candidate && event.toolCallDeltas?.find((delta) => delta.index === candidate.index);
+    const declared = candidate && (prior?.name ?? context.toolCalls[candidate.index]?.name ?? waiting.byIndex.get(candidate.index)?.name);
+    const distinct = entry.outputIndex !== undefined && candidate?.outputIndex !== undefined && entry.outputIndex !== candidate.outputIndex;
+    const merged = candidate && !distinct && !candidate[field] && !(entry.name && declared && entry.name !== declared)
+      ? tryJoinUnpairedArguments(context.toolCalls[candidate.index]?.arguments ?? '', entry, waiting.byIndex.get(candidate.index))
+      : undefined;
+    const tool: ResponsesToolBinding = candidate && merged !== undefined ? candidate : { index: context.nextResponsesToolCallIndex++ };
+    for (const position of entry.positions) position.index = tool.index;
+    context.responsesToolsWithId[field]++;
+    if (field === 'outputIndex') tool.outputIndex = entry.outputIndex;
+    else tool[field] = id;
+    context.responsesToolBindings.set(key, tool);
+    if (entry.emptyArguments) (context.pendingEmptyArguments ??= new Set()).add(tool.index);
+    if (custom) (context.responsesCustomTools ??= {})[tool.index] = event.finishReason === 'tool_calls' ? 'done' : 'open';
+    const known = context.toolCalls[tool.index];
+    const held = waiting.byIndex.get(tool.index);
+    waiting.byIndex.delete(tool.index);
+    const text = merged ?? joinToolArguments(known?.arguments ?? '', custom, [entry, held]);
+    const name = entry.name ?? held?.name;
+    if (tool === candidate && prior) {
+      if (name && !known?.name) prior.name ??= name;
+      prior.argumentsDelta = text + computeNovelResponsesDelta(text, prior.argumentsDelta ?? '', !custom);
+    } else {
+      (event.toolCallDeltas ??= []).push({
+        index: tool.index, ...(id && !known?.id && { id }), ...(name && !known?.name && { name }), argumentsDelta: text,
+      });
+    }
+  }
+  for (const [index, held] of waiting.byIndex) {
+    const known = context.toolCalls[index];
+    const argumentsDelta = joinToolArguments(known?.arguments ?? '', !!context.responsesCustomTools?.[index], [held]);
+    if (!argumentsDelta && (!held.name || known?.name)) continue;
+    (event.toolCallDeltas ??= []).push({ index, ...(held.name && !known?.name && { name: held.name }), argumentsDelta });
+  }
 }
 
 function buildResponsesToolCallDeltaFromItem(
@@ -905,29 +1221,34 @@ function buildResponsesToolCallDeltaFromItem(
   const itemType = asTrimmedString(item.type).toLowerCase();
   if (itemType !== 'function_call' && itemType !== 'custom_tool_call') return null;
 
-  const toolCallId = (
-    isNonEmptyString(item.call_id) ? item.call_id
-      : (isNonEmptyString(item.id) ? item.id : undefined)
-  );
-  const toolName = isNonEmptyString(item.name) ? item.name : undefined;
-  const rawArguments = itemType === 'custom_tool_call'
-    ? (typeof item.input === 'string' ? item.input : stringifyUnknownValue(item.input))
-    : (typeof item.arguments === 'string' ? item.arguments : stringifyUnknownValue(item.arguments));
-  const canonicalIndex = resolveResponsesToolCallIndex(context, {
-    outputIndex,
-    itemId: item.id,
-    callId: item.call_id,
-  });
+  const input = {
+    outputIndex, done, custom: itemType === 'custom_tool_call',
+    itemId: asTrimmedString(item.id), callId: asTrimmedString(item.call_id),
+    name: isNonEmptyString(item.name) ? item.name : undefined,
+  };
+  // added 只读主字段，空对象是占位。完成快照等待 ID 配对后再按已交付的参数补差。
+  const initial = done ? '' : stringifyToolArguments(input.custom ? item.input : item.arguments);
+  const placeholder = !done && !input.custom && isEmptyFunctionArguments(initial);
+  const snapshot = done ? item : placeholder ? '' : initial;
+  const waiting = unpairedToolArguments(context, input, done ? 'done' : 'added');
+  if (waiting && placeholder && initial.trim()) waiting.emptyArguments = true;
+  const kind = done ? 'done' : 'snapshot';
+  if (deferToolArguments(context, waiting, snapshot, kind)) return {};
+  const toolCallId = isNonEmptyString(item.call_id) ? item.call_id
+    : isNonEmptyString(item.id) ? item.id : context.pendingToolArguments?.byOutput.get(outputIndex)?.id;
+  const { index: canonicalIndex, prefix, name: toolName, deferred } = resolveResponsesToolCall(context, input);
   if (itemType === 'custom_tool_call') {
-    (context.responsesCustomTools ??= {})[canonicalIndex] = done ? 'done' : 'open';
+    (context.responsesCustomTools ??= {})[canonicalIndex] = done && !deferred ? 'done' : 'open';
   }
-  const existingArguments = context.toolCalls[canonicalIndex]?.arguments || '';
-  // added 中的空对象是声明占位，不能在实际增量或完成快照之前写给客户端。
-  const placeholder = !done && itemType === 'function_call' && isEmptyFunctionArguments(rawArguments);
-  if (placeholder && rawArguments.trim() && !existingArguments.trim()) {
+  const existingArguments = (context.toolCalls[canonicalIndex]?.arguments ?? '') + prefix;
+  const rawArguments = done ? responsesToolArguments(item, existingArguments) : initial;
+  if (placeholder && initial.trim() && !existingArguments.trim()) {
     (context.pendingEmptyArguments ??= new Set()).add(canonicalIndex);
   }
-  const argumentsDelta = placeholder ? '' : computeNovelResponsesDelta(existingArguments, rawArguments, itemType === 'function_call');
+  const held = !placeholder && deferToolArguments(context, deferred, snapshot, kind);
+  const argumentsDelta = prefix + (placeholder || held ? '' : computeNovelResponsesDelta(
+    existingArguments, rawArguments, itemType === 'function_call',
+  ));
   if (argumentsDelta.trim()) context.pendingEmptyArguments?.delete(canonicalIndex);
   const knownTool = context.toolCalls[canonicalIndex] || {};
   const shouldBackfillId = !!toolCallId && !knownTool.id;
@@ -1264,7 +1585,7 @@ export function convertClaudeRequestToOpenAiBody(body: Record<string, unknown>):
         const args = (
           typeof rawInput === 'string'
             ? rawInput
-            : stringifyUnknownValue(rawInput) || '{}'
+            : stringifyToolArguments(rawInput) || '{}'
         );
 
         const fn: Record<string, unknown> = { arguments: args };
@@ -1509,7 +1830,8 @@ export function normalizeUpstreamFinalResponse(
 
   if (isNonNullObject(payload) && (payload.object === 'response' || Array.isArray(payload.output)
     || (payload.status === 'incomplete' && isRecord(payload.incomplete_details)))) {
-    const toolCalls = collectToolCallsFromResponsesPayload(payload);
+    const toolCalls = collectIndexedToolCallsFromResponsesPayload(payload)
+      .map(({ id, name, item }) => ({ id, name, arguments: responsesToolArguments(item) }));
     const responsesReasoning = parseResponsesReasoning(payload);
     const blocks = responsesContentBlocks(payload.output);
     const refusal = refusalText(blocks);
@@ -1628,7 +1950,24 @@ export function normalizeUpstreamStreamEvent(
   chatFormat: MessageTextFormat = 'mixed',
 ): NormalizedStreamEvent {
   const event = parseUpstreamStreamEvent(payload, context, fallbackModel, chatFormat);
-  if (event.finishReason || event.done) flushThinkTagDelta(context.thinkTagParser, event);
+  if (event.finishReason || event.done) {
+    flushThinkTagDelta(context.thinkTagParser, event);
+    flushUnpairedToolArguments(context, event);
+    // 归位后仍没有实际参数的函数，才需要把声明中的空对象补给下游。
+    const pending = context.pendingEmptyArguments;
+    if (pending?.size && isNonNullObject(payload) && payload.type === 'response.completed' && isNonNullObject(payload.response)) {
+      const status = payload.response.status ?? payload.status;
+      if (!payload.error && !payload.response.error && (status === undefined || status === 'completed')) {
+        for (const delta of event.toolCallDeltas ?? []) {
+          if (delta.argumentsDelta?.trim()) pending.delete(delta.index);
+        }
+        for (const index of pending) {
+          if (!context.toolCalls[index]?.arguments?.trim()) (event.toolCallDeltas ??= []).push({ index, argumentsDelta: '{}' });
+        }
+        pending.clear();
+      }
+    }
+  }
   return event;
 }
 
@@ -1716,7 +2055,7 @@ function parseUpstreamStreamEvent(
   }
 
   if ((type === 'response.output_item.added' || type === 'response.output_item.done') && isNonNullObject(payload.item)) {
-    const outputIndex = extractResponsesOutputIndex(payload);
+    const outputIndex = extractResponsesOutputIndex(payload, -1);
     const item = payload.item;
     if (item.type === 'reasoning') {
       const state = responsesItemState(context, item.id ?? payload.item_id, payload);
@@ -1729,7 +2068,7 @@ function parseUpstreamStreamEvent(
     if (item.type === 'message') {
       const state = responsesItemState(context, item.id ?? payload.item_id, payload);
       const fullText = extractResponsesItemText(item);
-      const novelDelta = responsesTextDelta(context, fullText, item.id ?? payload.item_id, extractResponsesOutputIndex(payload, -1),
+      const novelDelta = responsesTextDelta(context, fullText, item.id ?? payload.item_id, outputIndex,
         type === 'response.output_item.done' ? 'done' : 'snapshot');
       const parsed = consumeThinkTaggedText(context.thinkTagParser, novelDelta);
       return {
@@ -1745,23 +2084,33 @@ function parseUpstreamStreamEvent(
     type === 'response.function_call_arguments.delta' || type === 'response.function_call_arguments.done'
     || type === 'response.custom_tool_call_input.delta' || type === 'response.custom_tool_call_input.done'
   ) {
-    const canonicalIndex = resolveResponsesToolCallIndex(context, {
-      outputIndex: extractResponsesOutputIndex(payload),
-      itemId: payload.item_id,
-      callId: payload.call_id,
-    });
+    const custom = type.startsWith('response.custom_tool_call_input.');
+    const input = {
+      custom, done: type.endsWith('.done'),
+      outputIndex: extractResponsesOutputIndex(payload, -1),
+      itemId: asTrimmedString(payload.item_id),
+      callId: asTrimmedString(payload.call_id),
+      name: isNonEmptyString(payload.name) ? payload.name : undefined,
+    };
+    // 显式 delta 逐片追加。部分兼容上游在 .delta 事件中仅发送累计快照，按完成快照补差。
+    const explicit = type.endsWith('.delta') && payload.delta != null;
+    const text = explicit
+      ? stringifyToolInput(payload.delta)
+      : stringifyToolArguments(custom ? payload.input : payload.arguments);
+    const kind = explicit ? 'delta' : input.done ? 'done' : 'snapshot';
+    if (deferToolArguments(context, unpairedToolArguments(context, input), text, kind)) return {};
+    const { index: canonicalIndex, prefix, name: toolName, deferred } = resolveResponsesToolCall(context, input);
     const knownTool = context.toolCalls[canonicalIndex] || {};
     const toolCallId = isNonEmptyString(payload.call_id) ? payload.call_id : payload.item_id;
-    const toolName = payload.name;
-    const isFunction = type.startsWith('response.function_call_arguments.');
-    if (!isFunction) {
-      (context.responsesCustomTools ??= {})[canonicalIndex] = type.endsWith('.done') ? 'done' : 'open';
+    if (custom) {
+      (context.responsesCustomTools ??= {})[canonicalIndex] = input.done && !deferred ? 'done' : 'open';
     }
-    const snapshot = isFunction ? payload.arguments : payload.input;
-    // 显式 delta 逐片追加。部分兼容上游在 .delta 事件中仅发送累计快照，按完成快照补差。
-    const argumentsDelta = type.endsWith('.delta') && payload.delta != null
-      ? stringifyToolInput(payload.delta)
-      : computeNovelResponsesDelta(knownTool.arguments || '', stringifyUnknownValue(snapshot), isFunction) || undefined;
+    // 已定位的工具只需等待参数顺序，ID、名称和自定义类型可以立即交付。
+    let argumentsDelta: string | undefined;
+    if (!deferToolArguments(context, deferred, text, kind)) {
+      const next = explicit ? text : computeNovelResponsesDelta((knownTool.arguments ?? '') + prefix, text ?? '', !custom) || undefined;
+      argumentsDelta = prefix ? prefix + (next ?? '') : next;
+    }
     const shouldBackfillId = isNonEmptyString(toolCallId) && !knownTool.id;
     const shouldBackfillName = isNonEmptyString(toolName) && !knownTool.name;
     if (argumentsDelta?.trim()) context.pendingEmptyArguments?.delete(canonicalIndex);
@@ -1786,25 +2135,46 @@ function parseUpstreamStreamEvent(
     const responsesReasoning = parseResponsesReasoning(responsePayload, context);
     const reasoningDelta = responsesReasoning.reasoningContent || reasoning;
     const signature = responsesReasoning.reasoningSignature;
-    const toolCalls = collectIndexedToolCallsFromResponsesPayload(responsePayload);
+    const toolCalls = collectIndexedToolCallsFromResponsesPayload(responsePayload, context.toolCalls);
+    const reserved = reserveNamedTools(context, toolCalls);
+    const previous = context.anonymousToolSnapshots;
+    context.anonymousToolSnapshots = undefined;
     const changedTools = new Set<number>();
+    const completedIds = new Map<string, ResponsesToolBinding>();
     const toolCallDeltas = toolCalls
       .map((toolCall, position) => {
-        // 终帧可省略其他调用，不能用压缩后的数组位置覆盖已知 ID。
-        const canonicalIndex = context.responsesToolCallIndexById[`call:${toolCall.id}`]
-          ?? context.responsesToolCallIndexById[`item:${toolCall.id}`]
-          ?? resolveResponsesToolCallIndex(context, { outputIndex: toolCall.outputIndex, callId: toolCall.id });
-        if (toolCall.type === 'custom_tool_call') {
+        const custom = toolCall.item.type === 'custom_tool_call';
+        const primaryArguments = (custom ? toolCall.item.input : toolCall.item.arguments) != null
+          ? responsesToolArguments(toolCall.item) : undefined;
+        let snapshot: AnonymousToolSnapshot | undefined;
+        if (toolCall.anonymous) {
+          // 仅比较上一终帧原位置的匿名快照，不能把生成的 ID 或压缩数组位置登记为上游标识。
+          snapshot = {
+            responseId: context.id, custom, name: toolCall.name,
+            arguments: primaryArguments ?? responsesToolArguments(toolCall.item),
+          };
+          (context.anonymousToolSnapshots ??= new Map()).set(toolCall.outputIndex, snapshot);
+          if (isDeepStrictEqual(previous?.get(toolCall.outputIndex), snapshot)) return null;
+        }
+        const { index: canonicalIndex, prefix, name, deferred } = resolveResponsesToolCall(context, {
+          custom, primaryArguments, reserved,
+          outputIndex: toolCall.outputIndex, itemId: toolCall.item.id, callId: toolCall.item.call_id, name: toolCall.name, completedIds,
+        });
+        if (custom) {
           (context.responsesCustomTools ??= {})[canonicalIndex] = 'done';
         }
         const knownTool = context.toolCalls[canonicalIndex] || {};
         const pending = context.pendingEmptyArguments;
-        if (toolCall.arguments.trim()) pending?.delete(canonicalIndex);
-        const argumentsDelta = pending?.has(canonicalIndex) ? '' : computeNovelResponsesDelta(
-          knownTool.arguments || '', toolCall.arguments, toolCall.type === 'function_call',
-        );
+        const existingArguments = (knownTool.arguments ?? '') + prefix;
+        const args = primaryArguments ?? (snapshot && !existingArguments
+          ? snapshot.arguments : responsesToolArguments(toolCall.item, existingArguments));
+        if (args.trim() || prefix.trim()) pending?.delete(canonicalIndex);
+        const held = deferToolArguments(context, deferred, toolCall.item);
+        const argumentsDelta = prefix + (pending?.has(canonicalIndex) || held ? '' : computeNovelResponsesDelta(
+          existingArguments, args, toolCall.item.type === 'function_call',
+        ));
         const shouldBackfillId = !!toolCall.id && !knownTool.id;
-        const shouldBackfillName = !!toolCall.name && !knownTool.name;
+        const shouldBackfillName = !!name && !knownTool.name;
         if (!argumentsDelta && !shouldBackfillId && !shouldBackfillName) {
           return null;
         }
@@ -1812,19 +2182,13 @@ function parseUpstreamStreamEvent(
         return {
           index: canonicalIndex,
           ...(shouldBackfillId && toolCall.id ? { id: toolCall.id } : {}),
-          ...(shouldBackfillName && toolCall.name ? { name: toolCall.name } : {}),
+          ...(shouldBackfillName && { name }),
           ...(argumentsDelta ? { argumentsDelta } : {}),
         };
       })
       .filter((item): item is NonNullable<typeof item> => !!item);
-    const pending = context.pendingEmptyArguments;
-    const status = responsePayload.status ?? payload.status;
-    if (pending?.size && !payload.error && !responsePayload.error && (status === undefined || status === 'completed')) {
-      for (const index of pending) {
-        if (!context.toolCalls[index]?.arguments?.trim()) toolCallDeltas.push({ index, argumentsDelta: '{}' });
-      }
-      pending.clear();
-    }
+    // 同帧中不同工具的 ID 可能跨字段重名，等本帧全部定位后再登记，供重复终帧使用。
+    for (const [id, tool] of completedIds) context.responsesToolBindings.set(id, tool);
     const hasKnownToolCalls = toolCalls.length > 0 || context.nextResponsesToolCallIndex > 0;
     return {
       ...snapshotRefusal(context, responsePayload.output, contentDelta, undefined, changedTools),

@@ -1302,6 +1302,7 @@ describe('convertResponsesBodyToOpenAiBody', () => {
             call_id: 'ct_1',
             name: 'browser',
             input: 'open example.com',
+            arguments: '{}',
           },
           {
             type: 'custom_tool_call_output',
@@ -1335,6 +1336,24 @@ describe('convertResponsesBodyToOpenAiBody', () => {
         content: 'done',
       },
     ]);
+  });
+
+  it('Responses 历史保留工具的空输入、结构化参数和仅有兼容字段的旧调用', () => {
+    const input = [
+      { type: 'custom_tool_call', call_id: 'empty', name: 'clear', input: '', arguments: 'stale' },
+      { type: 'function_call', call_id: 'object', name: 'read', arguments: { page: 1 }, input: 'stale' },
+      { type: 'custom_tool_call', call_id: 'custom', name: 'write', arguments: 'legacy' },
+      { type: 'function_call', call_id: 'function', name: 'read', input: { page: 2 } },
+    ];
+    expect(convertResponsesBodyToOpenAiBody({ input }, 'test', false).messages).toMatchObject([{
+      role: 'assistant',
+      tool_calls: [
+        { id: 'empty', function: { arguments: '' } },
+        { id: 'object', function: { arguments: '{"page":1}' } },
+        { id: 'custom', function: { arguments: 'legacy' } },
+        { id: 'function', function: { arguments: '{"page":2}' } },
+      ],
+    }]);
   });
 
   it('converts reasoning items back into assistant content instead of dropping them', () => {
