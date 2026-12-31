@@ -3,14 +3,21 @@ import { api, type MarketplaceModel, type RouteSummary } from '../../../../api';
 import { useDomainResource } from '@/app/domainResources';
 import { useSwitches } from '@/components/shared/useSwitches';
 import { resolveBrand } from '@/lib/modelPresentation';
-import type { Model, Status } from '@/types';
+import type { Status } from '@/types';
+import { modelNamesByRoute } from '../management/modelRoutes';
 import { useI18n } from '../../../../i18n';
 import { connectionNamer, readConnections, type ConnectionNamer } from '../management/connectionNames';
 import { connectionSwitch } from '../management/useConnectionSwitches';
 
 type MarketplaceAccount = MarketplaceModel['accounts'][number];
 
-export type ModelView = Model & { detail: MarketplaceModel };
+export type ModelView = {
+  id: string;
+  provider: string;
+  input: number | null;
+  output: number | null;
+  detail: MarketplaceModel;
+};
 export type ModelConnection = {
   id: string;
   name: string;
@@ -54,28 +61,20 @@ export function projectModels(
     );
     return {
       id: model.name,
-      name: model.name,
       provider: resolveBrand(model.name)?.name ?? '其他',
       input: inputs.length ? Math.min(...inputs) : null,
       output: outputs.length ? Math.min(...outputs) : null,
-      ctx: model.contextLength ? model.contextLength.toLocaleString() : '',
-      tags: model.tags,
       detail: model,
     };
   });
-  const routesByModelId = new Map<string, RouteSummary[]>();
-  for (const model of models) {
-    const ids = new Set(model.detail.routeIds ?? []);
-    routesByModelId.set(
-      model.id,
-      (data?.routes ?? []).filter((route) => ids.has(route.id)),
-    );
+  const modelById = new Map(models.map(model => [model.id, model]));
+  const matches = modelNamesByRoute(Array.from(modelById.values(), model => model.detail));
+  const routesByModelId = new Map<string, RouteSummary[]>(models.map(model => [model.id, []]));
+  // 两个页面分别沿原列表遍历，保持路由和模型各自的展示顺序。
+  for (const route of data?.routes ?? []) {
+    for (const id of matches.get(route.id) ?? []) routesByModelId.get(id)?.push(route);
   }
-  return {
-    models,
-    modelById: new Map(models.map((model) => [model.id, model])),
-    routesByModelId,
-  };
+  return { models, modelById, routesByModelId };
 }
 
 /** 各个模型由哪些连接提供。同一个连接在每个模型里的延迟和令牌不同，启用状态是同一个。 */

@@ -1,68 +1,33 @@
-import { describe, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
+import { routeSummary } from '@/testing/records';
 import { connectionNamer } from '../management/connectionNames';
+import { marketplace, marketplaceAccount, marketplaceModel } from './marketplaceModel.fixture';
 import { accountsOf, projectAccess, projectModels } from './useModelsResources';
 
-describe('known model projection', () => {
-  it('preserves unknown prices, disabled account identity and server route associations', () => {
-    const result = projectModels({
-      marketplace: {
-        models: [
-          {
-            name: 'known-model',
-            accountCount: 1,
-            tokenCount: 0,
-            avgLatency: null,
-            successRate: null,
-            description: null,
-            tags: [],
-            supportedEndpointTypes: [],
-            pricingSources: [],
-            contextLength: null,
-            routeIds: [42],
-            accounts: [
-              {
-                id: 7,
-                site: 'same-name',
-                siteId: 2,
-                username: null,
-                status: 'disabled',
-                siteStatus: 'active',
-                latency: null,
-                balance: null,
-                unitCost: null,
-                tokens: [],
-                available: true,
-              },
-            ],
-          },
-        ],
-      },
-      routes: [
-        {
-          id: 42,
-          modelPattern: '*',
-          displayName: null,
-          displayIcon: null,
-          routeMode: 'pattern',
-          sourceRouteIds: [],
-          modelMapping: null,
-          routingStrategy: 'weighted',
-          enabled: true,
-          channelCount: 2,
-          enabledChannelCount: 2,
-          requestCount: 0,
-          siteNames: [],
-          decisionSnapshot: null,
-          decisionRefreshedAt: null,
-        },
-      ],
-    });
-    expect(result.models[0]).toMatchObject({ input: null, output: null, ctx: '' });
-    const nameOf = connectionNamer([{ id: 7, displayName: '备用站 #2', username: null }]);
-    expect(projectAccess(result.models, accountsOf(result.models), nameOf).get('known-model')).toMatchObject({
-      activeCount: 0,
-      connections: [{ id: '7', name: '备用站 #2', status: 'off', balance: null }],
-    });
-    expect(result.routesByModelId.get('known-model')?.map((route) => route.id)).toEqual([42]);
+it('保留缺失的价格和上下文，停用的连接仍能用编号区分', () => {
+  const account = marketplaceAccount({ id: 7, username: null, status: 'disabled', balance: null });
+  const result = projectModels({
+    marketplace: marketplace([marketplaceModel('known-model', { accounts: [account] })]),
+    routes: [],
   });
+  expect(result.models[0]).toMatchObject({ input: null, output: null, detail: { contextLength: null } });
+  const nameOf = connectionNamer([{ id: 7, displayName: '备用站 #2', username: null }]);
+  expect(projectAccess(result.models, accountsOf(result.models), nameOf).get('known-model')).toMatchObject({
+    activeCount: 0,
+    connections: [{ id: '7', name: '备用站 #2', status: 'off', balance: null }],
+  });
+});
+
+it('只采用服务端关联，按路由列表顺序展示，忽略重复和缺失的编号', () => {
+  const result = projectModels({
+    marketplace: marketplace([
+      marketplaceModel('a', { routeIds: [3, 1, 3, 99] }),
+      marketplaceModel('b', { routeIds: [1] }),
+      marketplaceModel('c', { routeIds: undefined }),
+    ]),
+    routes: [routeSummary(1), routeSummary(2, { modelPattern: '*' }), routeSummary(3)],
+  });
+  expect(result.routesByModelId.get('a')?.map(route => route.id)).toEqual([1, 3]);
+  expect(result.routesByModelId.get('b')?.map(route => route.id)).toEqual([1]);
+  expect(result.routesByModelId.get('c')).toEqual([]);
 });

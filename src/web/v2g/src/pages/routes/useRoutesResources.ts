@@ -17,8 +17,7 @@ import { useI18n } from '../../../../i18n';
 import type { RouteDecision } from '../../../../../shared/tokenRouteContract';
 import { invalidateDomains, useDomainResource } from '@/app/domainResources';
 import { useSwitches } from '@/components/shared/useSwitches';
-import { resolveBrand } from '@/lib/modelPresentation';
-import type { Model } from '@/types';
+import { modelNamesByRoute } from '../management/modelRoutes';
 import { connectionNamer, readConnections, type ConnectionNamer } from '../management/connectionNames';
 import { connectionSwitch } from '../management/useConnectionSwitches';
 import {
@@ -74,6 +73,7 @@ export function projectRoutesResources(
   nameOf: ConnectionNamer,
 ) {
   const models = data?.models ?? [];
+  const matches = modelNamesByRoute(models);
   const accounts = new Map<number, RouteAccount>();
   const accountOf = (id: number, username: string | null, status: string | null | undefined) => {
     const account = accounts.get(id) ?? {
@@ -144,29 +144,14 @@ export function projectRoutesResources(
         0,
       ),
       decision: data?.decisions[String(route.id)],
-      matchedModelIds: models
-        .filter((model) => model.routeIds?.includes(route.id))
-        .map((model) => model.name),
+      matchedModelIds: matches.get(route.id) ?? [],
     };
   });
   return {
     routes,
     accounts: [...accounts.values()],
     connById: connections as ReadonlyMap<string, RouteConnection>,
-    modelById: new Map(
-      models.map((model): [string, Model] => [
-        model.name,
-        {
-          id: model.name,
-          name: model.name,
-          provider: resolveBrand(model.name)?.name ?? '其他',
-          input: null,
-          output: null,
-          ctx: '',
-          tags: model.tags,
-        },
-      ]),
-    ),
+    modelIds: new Set(models.map(model => model.name)),
   };
 }
 
@@ -581,7 +566,7 @@ export function useRoutesResources({ view, inspected }: { view: string; inspecte
     connById,
     /** 读到的那一刻的连接，不带刚拨动的结果，排序和归类用。 */
     readConnById: read.connById,
-    modelById: read.modelById,
+    modelIds: read.modelIds,
     nameOf,
     routeSwitches,
     sync,

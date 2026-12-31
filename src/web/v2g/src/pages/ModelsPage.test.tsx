@@ -6,31 +6,12 @@ import { describe, expect, it } from 'vitest';
 import type { MarketplaceAccount, MarketplaceModel } from '../../../../server/shared/modelsMarketplace';
 import type { RouteSummary } from '../../../../shared/routingManagement';
 import { confirmWith, copied, renderPage, reply, server, setupPageTests, type ServedRequest } from '@/testing/page';
-import { account, accountBatch } from '@/testing/records';
+import { account, accountBatch, routeSummary } from '@/testing/records';
 import { marketplace, marketplaceAccount, marketplaceModel } from './models/marketplaceModel.fixture';
 import './models/ModelInspector';
 import ModelsPage from './ModelsPage';
 
 setupPageTests();
-
-const summary = (id: number, value: Partial<RouteSummary> = {}): RouteSummary => ({
-  id,
-  modelPattern: `model-${id}`,
-  displayName: null,
-  displayIcon: null,
-  routeMode: 'pattern',
-  sourceRouteIds: [],
-  modelMapping: null,
-  routingStrategy: 'weighted',
-  enabled: true,
-  channelCount: 2,
-  requestCount: 0,
-  enabledChannelCount: 2,
-  siteNames: [],
-  decisionSnapshot: null,
-  decisionRefreshedAt: null,
-  ...value,
-});
 
 function serve(models: MarketplaceModel[], routes: RouteSummary[] = []) {
   server.on({
@@ -95,7 +76,7 @@ describe('模型广场', () => {
   ];
 
   it('可以按连接、路由、延迟、价格和名称排列，没有数值的排在最后', async () => {
-    serve(models, [summary(1), summary(2)]);
+    serve(models, [routeSummary(1), routeSummary(2)]);
     renderPage(<ModelsPage />);
     await shown(4);
     expect(names()[0]).toBe('gpt-a');
@@ -120,7 +101,7 @@ describe('模型广场', () => {
   });
 
   it('分段列出没有可用连接和没有路由的模型', async () => {
-    serve([...models, marketplaceModel('other-e', { routeIds: [1] }), marketplaceModel('other-f')], [summary(1), summary(2)]);
+    serve([...models, marketplaceModel('other-e', { routeIds: [1] }), marketplaceModel('other-f')], [routeSummary(1), routeSummary(2)]);
     renderPage(<ModelsPage />);
     await shown(6);
     const views = within(screen.getByRole('group', { name: '模型状态' }));
@@ -137,7 +118,7 @@ describe('模型广场', () => {
     ['状态', /没有连接/, ['catalog-d']],
     ['接口', /Messages/, ['claude-b']],
   ])('按%s筛选 %s', async (group, option, expected) => {
-    serve(models, [summary(1), summary(2)]);
+    serve(models, [routeSummary(1), routeSummary(2)]);
     renderPage(<ModelsPage />);
     await shown(4);
     await openFilter();
@@ -452,7 +433,7 @@ describe('模型详情', () => {
 
   it.each([
     ['没有路由', [], '/routes?create=1&model=gpt-a'],
-    ['只有匹配规则', [summary(1, { modelPattern: 'gpt-*' })], '/routes?create=1&model=gpt-a'],
+    ['只有匹配规则', [routeSummary(1, { modelPattern: 'gpt-*' })], '/routes?create=1&model=gpt-a'],
   ])('%s时可以新建自己的路由', async (_, routes, href) => {
     serve([marketplaceModel('gpt-a', { routeIds: [1] })], routes);
     const { panel } = await open();
@@ -460,7 +441,7 @@ describe('模型详情', () => {
   });
 
   it('已有自己的路由时直接去编辑', async () => {
-    serve([marketplaceModel('gpt-a', { routeIds: [1] })], [summary(1, { modelPattern: 'gpt-a' })]);
+    serve([marketplaceModel('gpt-a', { routeIds: [1] })], [routeSummary(1, { modelPattern: 'gpt-a' })]);
     const { panel } = await open();
     expect(panel.getByRole('link', { name: 'gpt-a' }).getAttribute('href')).toBe('/routes?edit=1');
     expect(panel.getByText('2 条通道')).toBeTruthy();

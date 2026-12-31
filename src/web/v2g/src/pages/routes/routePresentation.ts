@@ -5,7 +5,6 @@ import { createUuid } from '../../../../browser';
 import { siteBeside } from '../../../../domain/connectionLabel';
 import type { LampState } from '@/components/shared/Lamps';
 import type { Status } from '@/types';
-export { STATUS_META } from '@/types';
 export { brandKeyOf, buildBrandFacets } from '@/lib/modelPresentation';
 export type Strategy = 'weighted' | 'round_robin' | 'stable_first';
 export type RouteChannel = {
