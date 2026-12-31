@@ -5,7 +5,7 @@ import chinese from './locales/zh-CN.json';
 import { resolveDocLink } from '../localeLinks';
 
 export type HomeMessageKey = keyof typeof chinese;
-export const homeMessages: Record<'en' | 'zh-CN', Record<HomeMessageKey, string>> = {
+const homeMessages: Record<'en' | 'zh-CN', Record<HomeMessageKey, string>> = {
   en: english,
   'zh-CN': chinese,
 };
