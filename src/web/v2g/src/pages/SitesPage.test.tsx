@@ -1057,9 +1057,13 @@ describe('站点的更多操作', () => {
         models: ['model-a', 'model-b', 'embed-c'].map((name) => ({ name, latencyMs: null, disabled: false, isManual: false })),
       },
     });
-    open('/sites', { dock });
-    await wall();
-    await chooseFromMenu('晨星', '测试模型');
+    const sites = SITES.filter(({ name }) => name === '晨星' || name === '远山');
+    const accounts = ACCOUNTS.filter(({ siteId }) => sites.some(site => site.id === siteId));
+    await openEditor(dock ? '/sites?test=1' : '/sites', { dock, sites, accounts });
+    if (!dock) {
+      await wall();
+      await chooseFromMenu('晨星', '测试模型');
+    }
     const panel = await screen.findByRole('dialog', { name: '测试模型' });
     await within(panel).findByRole('button', { name: '全部 3 个' });
     return within(panel);

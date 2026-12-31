@@ -95,10 +95,12 @@ const many = Array.from({ length: 6 }, (_, index) => log({ id: index + 1, downst
 describe('从图表打开使用日志', () => {
   afterEach(() => vi.unstubAllEnvs());
 
-  it.each([
+  const hours = [
     ['America/New_York', '2026-11-01T05:00:00.000Z', '2026-11-01T06:00:00.000Z'],
     ['Asia/Kolkata', '2026-01-10T04:30:00.000Z', '2026-01-10T05:30:00.000Z'],
-  ])('%s 密钥小时柱从图表到日志请求保留整桶和密钥编号', async (zone, from, to) => {
+  ] as const;
+
+  it.each(hours)('%s 密钥小时柱从图表到日志请求保留整桶和密钥编号', async (zone, from, to) => {
     vi.stubEnv('TZ', zone);
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(Date.parse(to) + 1_800_000);
@@ -124,14 +126,23 @@ describe('从图表打开使用日志', () => {
     const url = new URL(view.address(), 'http://localhost');
     expect(Object.fromEntries(url.searchParams)).toEqual({ keyId: '1', from, to });
     expect(lastQuery()).toMatchObject({ downstreamApiKeyId: '1', from, to });
-    // 原样确认，特别是回拨后的第二个 01:00，不能退回第一个 01:00。
+  });
+
+  it.each(hours)('%s 直接确认图表链接的结束时间，保留原来的绝对时刻', async (zone, from, to) => {
+    vi.stubEnv('TZ', zone);
+    serve(page([log({ createdAt: from })]));
+    const path = `/logs?${new URLSearchParams({ keyId: '1', from, to })}`;
+    const view = renderPage(<LogsPage />, { path });
+    await list();
+    expect(lastQuery()).toMatchObject({ downstreamApiKeyId: '1', from, to });
+    // 回拨后的第二个 01:00 不能退回第一个 01:00。
     fireEvent.click(screen.getByRole('button', { name: '筛选' }));
     const time = within(await filterGroup('时间'));
     fireEvent.click(time.getByRole('button', { name: '结束时间（不含）' }));
     const end = within(await screen.findByRole('dialog', { name: '结束时间（不含）' }));
-    fireEvent.click(end.getByRole('button', { name: '应用' }));
-    expect(view.address()).toBe(url.pathname + url.search);
-    expect(lastQuery()).toMatchObject({ from, to });
+    await act(async () => { fireEvent.click(end.getByRole('button', { name: '应用' })); });
+    expect(view.address()).toBe(path);
+    expect(lastQuery()).toMatchObject({ downstreamApiKeyId: '1', from, to });
   });
 
   it('打开时间选择器显示本地时间，确认修改后只改变编辑过的端点', async () => {
