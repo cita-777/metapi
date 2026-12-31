@@ -1,7 +1,7 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import '../../test-fixtures/undiciMock.js';
 import { resetSnapshots } from '../../test-fixtures/resetSnapshots.js';
-import type { ManagementAccountsResponse } from '../../shared/managementResources.js';
+import type { ManagementAccountsResponse } from '../../../shared/managementResources.js';
 import type { FastifyInstance } from 'fastify';
 import { assert, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
