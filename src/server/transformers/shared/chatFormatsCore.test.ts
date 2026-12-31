@@ -485,6 +485,63 @@ describe('chatFormatsCore inline think parsing', () => {
     )).toEqual(items.map((item, i) => ({ id: item[field], name: 'read', arguments: i ? 'b' : 'a' })));
   });
 
+  it.each([
+    { type: 'function_call', declared: 'id', other: 'call_id', field: 'arguments', delta: '{', value: '{"a":1}' },
+    { type: 'custom_tool_call', declared: 'call_id', other: 'id', field: 'input', delta: 'raw', value: 'raw!' },
+  ] as const)('Responses $type 的单侧 ID 完成快照等待完整配对，不会创建第三次调用', ({
+    type, declared, other, field, delta, value,
+  }) => {
+    const { context, send } = createChatToolStream();
+    const output = ['A', 'B'].map((id) => ({ type, id, call_id: 'call_' + id }));
+    for (const item of output) send({ type: 'response.output_item.added', item: { type, [declared]: item[declared] } });
+    const part = type === 'function_call' ? 'response.function_call_arguments.delta' : 'response.custom_tool_call_input.delta';
+    send({ type: part, output_index: 0, [other === 'id' ? 'item_id' : 'call_id']: output[0][other], delta });
+    const late = type === 'function_call' ? { type, call_id: output[0].call_id, arguments: '{}' } : { type, input: '' };
+    expect(send({ type: 'response.output_item.added', output_index: 0, item: late })).toBeUndefined();
+    for (const [output_index, item] of output.entries()) {
+      expect(send({ type: 'response.output_item.done', output_index, item: {
+        type, ...(output_index || type === 'function_call' ? { [other]: item[other] } : {}), name: 'read', [field]: value,
+      } })).toBeUndefined();
+    }
+    const end = { type: 'response.completed', response: { output } };
+    send(end);
+    expect(send(end)).toBeUndefined();
+    expect(Object.values(context.toolCalls)).toEqual(output.map((item) => ({
+      id: item[declared], name: 'read', arguments: value,
+    })));
+  });
+
+  it.each(['added', 'done'])('Responses 仅凭同名不能把两次独立的 %s 合并为一个调用', (kind) => {
+    const item = { type: 'function_call', name: 'read' };
+    const type = 'response.output_item.' + kind;
+    const a = kind === 'done' ? '{"a":1}' : '';
+    const b = kind === 'done' ? '{"b":2}' : '';
+    expect(streamChatTools(
+      { type, item: { ...item, id: 'A', arguments: a } },
+      { type, output_index: 1, item: { ...item, call_id: 'cb', arguments: b } },
+      { type: 'response.completed', response: { output: [] } },
+    )).toEqual([{ id: 'A', name: 'read', arguments: a }, { id: 'cb', name: 'read', arguments: b }]);
+  });
+
+  it('Responses 已完成的调用不接收其他工具的增量或压缩终帧', () => {
+    const type = 'response.output_item.done';
+    const item = { type: 'function_call', name: 'read' };
+    const a = { ...item, id: 'A', arguments: '{"a":1}' };
+    const b = { ...item, call_id: 'cb', arguments: '{"b":2}' };
+    const expected = [a.arguments, b.arguments];
+    expect(streamChatTools(
+      { type, item: a },
+      { type: 'response.function_call_arguments.delta', output_index: 1, call_id: 'cb', delta: b.arguments },
+      { type, output_index: 1, item: b },
+      { type: 'response.completed', response: { output: [] } },
+    ).map((tool) => tool.arguments)).toEqual(expected);
+    expect(streamChatTools(
+      { type, output_index: 0, item: a },
+      { type, item: b },
+      { type: 'response.completed', response: { output: [b] } },
+    ).map((tool) => tool.arguments)).toEqual(expected);
+  });
+
   it('Responses 后补下标只会延后仍可能属于该位置的工具参数', () => {
     const { send } = createChatToolStream();
     const item = { type: 'custom_tool_call', name: 'read' };
@@ -638,6 +695,12 @@ describe('chatFormatsCore inline think parsing', () => {
       { type: 'response.output_item.done', item: { ...item, id: 'fc_A', call_id: 'call_A', arguments: '{"a":1}' } },
       { type: 'response.completed', response: { output: [] } },
     ).map((tool) => tool.arguments)).toEqual(['{"a":1}', '{"b":2}', '{}']);
+    expect(streamChatTools(
+      { type: 'response.output_item.added', item: { type: item.type, id: 'fc_A' } },
+      { type, output_index: 0, call_id: 'call_A', delta: '' },
+      { type: 'response.output_item.added', output_index: 0, item: { ...item, call_id: 'call_A' } },
+      { type: 'response.completed', response: { output: [{ type: item.type, id: 'fc_A', call_id: 'call_A' }] } },
+    )).toEqual([{ id: 'fc_A', name: 'read', arguments: '{}' }]);
   });
 
   it.each([1, 2])('Responses 终帧省略首个调用时，新工具不会覆盖已交付的 %i 个调用', (count) => {
