@@ -40,9 +40,10 @@ it('检查方言、事件时间、代理记账、响应读取和异步锁', () =
     ].join('\n'),
     'src/server/proxy-core/surfaces/b.ts': 'await response.text()',
     'src/server/routes/proxy/embeddings.ts': 'await insertProxyLog(log);',
-    'scripts/runtime/runtime-state-async.mjs': 'Atomics.wait(view, 0, 0);',
+    'scripts/runtime/runtime-state-async.mjs': 'Atomics\n  .wait(view, 0, 0);\nexecFileSync("node");',
   })).toEqual([
-    'scripts/runtime/runtime-state-async.mjs:1', 'src/server/proxy-core/surfaces/b.ts:1',
+    'scripts/runtime/runtime-state-async.mjs:1', 'scripts/runtime/runtime-state-async.mjs:3',
+    'src/server/proxy-core/surfaces/b.ts:1',
     'src/server/routes/proxy/embeddings.ts:1', 'src/server/services/a.ts:2', 'src/server/services/a.ts:3',
     'src/server/services/a.ts:4', 'src/server/services/a.ts:5',
   ]);
@@ -56,5 +57,6 @@ it('允许测试夹具、数据库适配、注释与无关的同名代码', () =
     'src/server/generated/db.ts': 'query.returning();',
     'src/server/transformers/a.ts': "// import 'fastify'\nclass Clock { sleep() {} }",
     'src/server/proxy-core/surfaces/b.ts': "const example = 'await response.text()';",
+    'scripts/runtime/runtime-state-async.mjs': 'Atomics.waitAsync(view, 0, 0); lock.wait();',
   })).toEqual([]);
 });

@@ -2,7 +2,7 @@
 
 `All required checks pass`（`required`）在 CI 的其他 job 结束后始终运行。
 所有结果均为 `success` 或 `skipped` 才通过。失败、取消、未知状态和空输入都会使门禁失败。
-因此按条件跳过的文档构建或镜像发布不会阻塞 PR，`Repo Drift Check`、`QA Guards` 和 `E2E Proxy` 的失败都会阻塞。
+按条件跳过的文档构建或镜像发布不会阻塞 PR。`QA Guards`（包含仓库边界检查）和 `E2E Proxy` 任一失败都会阻塞 PR。
 新增 job 时同步更新 `.github/workflows/ci.yml` 的 `required.needs`；`scripts/dev/harness.workflow.test.ts` 会检查遗漏。
 
 ## CI 路由

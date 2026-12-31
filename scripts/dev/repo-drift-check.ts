@@ -64,7 +64,11 @@ function checkCalls(file: string, source: string, report: (pos: number, message:
     }
     if (ts.isCallExpression(node)) {
       const call = node.expression;
-      if (lock && (call.getText() === 'execFileSync' || call.getText() === 'Atomics.wait')) {
+      if (lock && (
+        (ts.isIdentifier(call) && call.text === 'execFileSync')
+        || (ts.isPropertyAccessExpression(call) && call.name.text === 'wait'
+          && ts.isIdentifier(call.expression) && call.expression.text === 'Atomics')
+      )) {
         report(call.getStart(), '异步运行锁不能阻塞事件循环');
       }
       if (ts.isPropertyAccessExpression(call)) {
