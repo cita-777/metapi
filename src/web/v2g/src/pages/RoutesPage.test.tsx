@@ -95,8 +95,11 @@ const pick = (...names: string[]) => {
 const isPicked = (name: string) =>
   screen.getByRole('checkbox', { name: `选择 ${name}` }).getAttribute('aria-checked') === 'true';
 
+// 从地址直达编辑器时，等接口回包和懒加载的抽屉一起渲染完。
+const renderEditor = (path: string, width?: number) => act(async () => renderPage(<RoutesPage />, { path, width }));
+
 async function openEditor(path: string) {
-  const view = renderPage(<RoutesPage />, { path });
+  const view = await renderEditor(path);
   const editor = within(await screen.findByRole('dialog'));
   await editor.findByRole('group', { name: '通道' });
   return { ...view, editor };
@@ -689,10 +692,11 @@ describe('新建路由', () => {
     });
   };
   const createEditor = async (path = '/routes?create=1') => {
-    renderPage(<RoutesPage />, { path });
-    return within(await screen.findByRole('dialog', { name: '新建路由' }));
+    const { address } = await renderEditor(path);
+    const editor = within(await screen.findByRole('dialog', { name: '新建路由' }));
+    return { address, editor };
   };
-  const create = () => fireEvent.click(screen.getByRole('button', { name: '创建路由' }));
+  const create = () => act(async () => { press('创建路由'); });
   const mode = (editor: ReturnType<typeof within>, name: string) =>
     fireEvent.click(editor.getByRole('tab', { name }));
 
@@ -701,7 +705,7 @@ describe('新建路由', () => {
   ])('按服务端返回的 %s 预选调度方式', async (preset, name) => {
     serve([]);
     server.on({ 'GET /api/trpc/routes.defaults': { preset } });
-    const editor = await createEditor('/routes?create=1&model=model-a');
+    const { editor } = await createEditor('/routes?create=1&model=model-a');
     expect(editor.getByRole('tab', { name, selected: true })).toBeTruthy();
   });
 
@@ -749,13 +753,12 @@ describe('新建路由', () => {
     serve(routes, { models: [marketplaceModel('model-a')] });
     acceptCreation(routes, { modelPattern: 'model-a', channels: channels(20, { id: 8 }, { id: 9 }) });
     server.on({ 'POST /api/trpc/routes.update': routeSaved, 'POST /api/trpc/routes.updateChannels': savedChannels });
-    const { address } = renderPage(<RoutesPage />, { path: '/routes?create=1&model=model-a' });
-    const editor = within(await screen.findByRole('dialog', { name: '新建路由' }));
+    const { address, editor } = await createEditor('/routes?create=1&model=model-a');
     expect(editor.getByText('保存后可调整自动匹配的通道')).toBeTruthy();
     expect(editor.getByRole('switch', { name: /^创建后立即启用/, checked: true })).toBeTruthy();
     expect(editor.queryByRole('group', { name: '通道' })).toBeNull();
     expect(server.requests('POST /api/trpc/routes.preview')).toEqual([]);
-    create();
+    await create();
     const saved = within(await screen.findByRole('dialog', { name: 'model-a' }));
     expect(await screen.findByText('路由已创建')).toBeTruthy();
     expect(address()).toBe('/routes?edit=20');
@@ -774,11 +777,11 @@ describe('新建路由', () => {
     serve(routes, { models: [marketplaceModel('model-a')] });
     acceptCreation(routes, { modelPattern: 'model-a', channels: channels(20, { id: 8 }, { id: 9 }) });
     server.on({ 'POST /api/trpc/routes.update': routeSaved, 'POST /api/trpc/routes.updateChannels': savedChannels });
-    renderPage(<RoutesPage />, { path: '/routes?create=1&model=model-a', width: 375 });
+    await renderEditor('/routes?create=1&model=model-a', 375);
     const editor = within(await screen.findByRole('dialog', { name: 'New route' }));
     fireEvent.click(editor.getByRole('switch', { name: /^Enable on creation/, checked: true }));
     expect(changes()).toEqual([]);
-    fireEvent.click(editor.getByRole('button', { name: 'Create route' }));
+    await act(async () => { fireEvent.click(editor.getByRole('button', { name: 'Create route' })); });
     const saved = within(await screen.findByRole('dialog', { name: 'model-a' }));
     expect(saved.queryByRole('switch', { name: /^Enable on creation/ })).toBeNull();
     expect(server.requests('POST /api/trpc/routes.create')[0]!.body).toMatchObject({ modelPattern: 'model-a', enabled: false });
@@ -795,7 +798,7 @@ describe('新建路由', () => {
 
   it('带入已有路由的模型，没改动时可以直接打开已有路由', async () => {
     serve([route({ id: 7, modelPattern: 'model-a' })]);
-    const { address } = renderPage(<RoutesPage />, { path: '/routes?create=1&model=model-a' });
+    const { address } = await renderEditor('/routes?create=1&model=model-a');
     fireEvent.click(await screen.findByRole('link', { name: '打开已有的路由' }));
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(address()).toBe('/routes?edit=7');
@@ -805,8 +808,7 @@ describe('新建路由', () => {
   it('打开已有路由前先确认，可以继续编辑新草稿，也可以放弃后跳转', async () => {
     serve([route({ id: 7, modelPattern: 'model-a' })], { models: [marketplaceModel('model-a')] });
     const path = '/routes?create=1';
-    const { address } = renderPage(<RoutesPage />, { path });
-    const editor = within(await screen.findByRole('dialog', { name: '新建路由' }));
+    const { address, editor } = await createEditor(path);
     await chooseOption('选择目标模型', /model-a/);
     mode(editor, '稳定优先');
     const openExisting = () => fireEvent.click(editor.getByRole('link', { name: '打开已有的路由' }));
@@ -824,13 +826,13 @@ describe('新建路由', () => {
     const routes: ManagedRoute[] = [];
     serve(routes, { models: [marketplaceModel('model-a'), marketplaceModel('model-b')] });
     acceptCreation(routes, { modelPattern: 'model-b' });
-    const editor = await createEditor();
+    const { editor } = await createEditor();
     await chooseOption('选择目标模型', /model-a/);
     await chooseOption('选择目标模型', /model-b/);
     expect(editor.queryByRole('combobox', { name: '添加通道' })).toBeNull();
     expect(editor.queryByRole('switch', { name: /^启用通道/ })).toBeNull();
     expect(server.requests('POST /api/trpc/routes.preview')).toEqual([]);
-    create();
+    await create();
     await screen.findByRole('dialog', { name: 'model-b' });
     expect(server.requests('POST /api/trpc/routes.create')[0]!.body).toMatchObject({ modelPattern: 'model-b', enabled: true });
     expect(changes()).toEqual(['POST /api/trpc/routes.create']);
@@ -840,8 +842,7 @@ describe('新建路由', () => {
     const routes = [route({ id: 7, modelPattern: 'model-a', displayName: '已有路由' })];
     serve(routes, { models: [marketplaceModel('model-a')] });
     acceptCreation(routes, { modelPattern: 'model-a' });
-    const { address } = renderPage(<RoutesPage />, { path: '/routes?create=1' });
-    await screen.findByRole('dialog', { name: '新建路由' });
+    const { address } = await createEditor();
     await chooseOption('选择目标模型', /model-a/);
     fireEvent.click(await screen.findByRole('link', { name: '打开已有的路由' }));
     await confirmWith('保存');
@@ -854,8 +855,7 @@ describe('新建路由', () => {
     const routes: ManagedRoute[] = [];
     serve(routes);
     acceptCreation(routes, { modelPattern: 'model-a' });
-    const { address } = renderPage(<RoutesPage />, { path: '/routes?create=1&model=model-a' });
-    const editor = within(await screen.findByRole('dialog', { name: '新建路由' }));
+    const { address, editor } = await createEditor('/routes?create=1&model=model-a');
     mode(editor, '稳定优先');
     press('关闭新建路由');
     const confirm = within(await screen.findByRole('alertdialog')).getByRole('button', { name: '保存' });
@@ -870,10 +870,9 @@ describe('新建路由', () => {
   it('等待保存时更换登录身份，不用新会话提交原草稿', async () => {
     serve([]);
     const path = '/routes?create=1&model=model-a';
-    const { address } = renderPage(<RoutesPage />, { path });
-    await screen.findByRole('dialog', { name: '新建路由' });
+    const { address } = await createEditor(path);
     await act(async () => {
-      create();
+      press('创建路由');
       persistAuthSession(undefined, 'another-session');
     });
     await screen.findByRole('dialog', { name: '新建路由' });
@@ -893,8 +892,7 @@ describe('新建路由', () => {
       },
     });
     const path = '/routes?create=1&model=model-a';
-    const { address } = renderPage(<RoutesPage />, { path });
-    const editor = within(await screen.findByRole('dialog', { name: '新建路由' }));
+    const { address, editor } = await createEditor(path);
     mode(editor, '稳定优先');
     fireEvent.click(editor.getByRole('link', { name: '打开已有的路由' }));
     await confirmWith('保存');
@@ -922,11 +920,10 @@ describe('新建路由', () => {
     serve([], { models: [marketplaceModel('model-a')] });
     server.on({ 'POST /api/trpc/routes.create': response });
     const path = '/routes?create=1&model=model-a';
-    const { address } = renderPage(<RoutesPage />, { path });
-    const editor = within(await screen.findByRole('dialog', { name: '新建路由' }));
+    const { address, editor } = await createEditor(path);
     mode(editor, '稳定优先');
     fireEvent.click(editor.getByRole('switch', { name: /^创建后立即启用/ }));
-    create();
+    await create();
     expect((await editor.findByRole('alert')).textContent).toContain(reason);
     expect(address()).toBe(path);
     expect(editor.getByRole('tab', { name: '稳定优先', selected: true })).toBeTruthy();
@@ -947,9 +944,9 @@ describe('新建路由', () => {
         return rpc(receipt([updated(20)]));
       },
     });
-    const { address } = renderPage(<RoutesPage />, { path: '/routes?create=1&model=model-a' });
+    const { address } = await renderEditor('/routes?create=1&model=model-a');
     fireEvent.click(await screen.findByRole('switch', { name: /^创建后立即启用/ }));
-    create();
+    await create();
     expect(await screen.findByText('路由已创建，列表刷新失败，请刷新后再调整通道')).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '新建路由' })).toBeNull());
     expect(address()).toBe('/routes');
@@ -965,7 +962,7 @@ describe('新建路由', () => {
   it('没有选模型时不提交，并说明缺什么', async () => {
     serve([]);
     await createEditor();
-    create();
+    await create();
     const message = await screen.findByRole('alert');
     expect(message.textContent).toBe('请选择模型，或填写匹配规则');
     expect(changes()).toEqual([]);
@@ -984,9 +981,9 @@ describe('新建路由', () => {
       'POST /api/trpc/routes.matchModels': ({ body }: { body: string }) =>
         rpc(body === 're:^(' ? { matches: [], error: '无效的正则' } : { matches: ['model-a'] }),
     });
-    const editor = await createEditor();
+    const { editor } = await createEditor();
     mode(editor, '正则');
-    create();
+    await create();
     expect((await editor.findByRole('alert')).textContent).toBe('请选择模型，或填写匹配规则');
     const pattern = editor.getByRole('textbox', { name: '正则表达式' });
     expect(document.activeElement).toBe(pattern);
@@ -996,26 +993,26 @@ describe('新建路由', () => {
     expect(message.textContent).toBe('无效的正则');
     expect(pattern.getAttribute('aria-invalid')).toBe('true');
     expect(pattern.getAttribute('aria-describedby')).toBe(message.id);
-    create();
+    await create();
     expect(changes()).toEqual([]);
     fireEvent.change(pattern, { target: { value: '^model-' } });
     await editor.findByText(/匹配到 1 个模型/);
     expect(pattern.getAttribute('aria-invalid')).toBeNull();
-    create();
+    await create();
     await waitFor(() => expect(changes()).toEqual(['POST /api/trpc/routes.create']));
   });
 
   it('合并路由缺少名称或来源时，焦点移到缺的那一项', async () => {
     serve([route({ id: 1, modelPattern: 'model-a' })]);
-    const editor = await createEditor();
+    const { editor } = await createEditor();
     mode(editor, '合并路由');
-    create();
+    await create();
     const name = editor.getByRole('textbox', { name: '对外模型名' });
     expect((await editor.findByRole('alert')).textContent).toBe('请填写对外模型名');
     expect(document.activeElement).toBe(name);
     fireEvent.change(name, { target: { value: 'fast' } });
     expect(editor.queryByRole('alert')).toBeNull();
-    create();
+    await create();
     expect((await editor.findByRole('alert')).textContent).toBe('请至少勾选一条要合并的路由');
     expect(document.activeElement).toBe(editor.getByRole('checkbox', { name: /model-a/ }));
     expect(changes()).toEqual([]);
@@ -1036,12 +1033,12 @@ describe('新建路由', () => {
         matches: body === pattern ? ['model-a', 'model-b'] : [],
       }),
     });
-    const editor = await createEditor();
+    const { editor } = await createEditor();
     mode(editor, name);
     fireEvent.change(await editor.findByRole('textbox', { name: name === '正则' ? '正则表达式' : '通配符' }), { target: { value: text } });
     expect(await editor.findByText(/匹配到 2 个模型/)).toBeTruthy();
     expect(editor.queryByRole('group', { name: '通道' })).toBeNull();
-    create();
+    await create();
     const saved = within(await screen.findByRole('dialog', { name: pattern }));
     expect(saved.getByRole('switch', { name: '启用通道 user-8 model-a' })).toBeTruthy();
     expect(saved.getByRole('switch', { name: '启用通道 user-9 model-b' })).toBeTruthy();
@@ -1056,14 +1053,14 @@ describe('新建路由', () => {
     const routes = [route({ id: 1, modelPattern: 'model-a' }), route({ id: 2, modelPattern: 'model-b' }), route({ id: 3, modelPattern: 'model-*' })];
     serve(routes);
     acceptCreation(routes, { modelPattern: 'fast', displayName: 'fast', routeMode: 'explicit_group', sourceRouteIds: [2], channels: routes[1]!.channels });
-    const editor = await createEditor();
+    const { editor } = await createEditor();
     mode(editor, '合并路由');
     const names = editor.getAllByRole('checkbox');
     // 匹配规则不能作为来源。
     expect(names).toHaveLength(2);
     fireEvent.click(editor.getByRole('checkbox', { name: /model-b/ }));
     fireEvent.change(editor.getByRole('textbox', { name: '对外模型名' }), { target: { value: 'fast' } });
-    create();
+    await create();
     const saved = within(await screen.findByRole('dialog', { name: 'fast' }));
     expect(saved.queryByRole('combobox', { name: '添加通道' })).toBeNull();
     expect(server.requests('POST /api/trpc/routes.create')[0]?.body).toMatchObject({ routeMode: 'explicit_group', displayName: 'fast', sourceRouteIds: [2], enabled: true });

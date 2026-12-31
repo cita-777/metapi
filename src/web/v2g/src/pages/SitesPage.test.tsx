@@ -87,6 +87,8 @@ function open(path = '/sites', { sites = SITES, accounts = ACCOUNTS, width, dock
   });
   return renderPage(dock ? <DockProvider><SitesPage /></DockProvider> : <SitesPage />, { path, width });
 }
+// 等待直达地址触发的接口请求和抽屉渲染。
+const openEditor = (...args: Parameters<typeof open>) => act(async () => open(...args));
 const wall = () => screen.findByRole('list', { name: '站点' });
 const names = async () =>
   within(await wall())
@@ -162,7 +164,7 @@ describe('从地址打开', () => {
     ['/sites?connection=21', '编辑连接', '连接名称', '远山账号'],
   ])('%s 打开“%s”，关闭后移除参数', async (path, title, field, value) => {
     server.on({ 'GET /api/checkin-presets': [], 'GET /api/trpc/sites.disabledModels': { siteId: 1, models: [] } });
-    const page = open(path);
+    const page = await openEditor(path);
     const editor = await screen.findByRole('dialog', { name: title });
     expect(within(editor).getByLabelText<HTMLInputElement>(field).value).toBe(value);
     fireEvent.click(within(editor).getByRole('button', { name: '关闭' + title }));
@@ -170,7 +172,7 @@ describe('从地址打开', () => {
   });
 
   it('?connect=站点 打开添加连接并选好站点', async () => {
-    open('/sites?connect=3');
+    await openEditor('/sites?connect=3');
     const editor = await screen.findByRole('dialog', { name: '添加连接' });
     expect(within(editor).getByRole('combobox', { name: '所属站点' }).textContent).toContain('空站');
   });
@@ -235,7 +237,7 @@ it('站点添加好后接着填写它的凭据', async () => {
 });
 
 it('从仪表盘引导进入添加站点和连接，成功后回到仪表盘', async () => {
-  const page = open('/sites?create=1&from=dashboard', { sites: [], accounts: [] });
+  const page = await openEditor('/sites?create=1&from=dashboard', { sites: [], accounts: [] });
   fireEvent.change(await screen.findByLabelText(/^站点地址/), { target: { value: 'relay.example.test' } });
   server.on({
     'POST /api/sites': () => {
@@ -331,7 +333,7 @@ describe('普通接入和订阅授权分开管理', () => {
   });
 
   it('没有普通连接的授权宿主不占站点数量，仍能直接为同址站点添加 API Key', async () => {
-    const page = open('/sites?connect=8', {
+    const page = await openEditor('/sites?connect=8', {
       sites: [SITES[4]!, { ...host, accountCount: 1 }], accounts: [subscription],
     });
     const dialog = within(await screen.findByRole('dialog', { name: '添加连接' }));
@@ -376,7 +378,7 @@ describe('普通接入和订阅授权分开管理', () => {
 
   it('普通连接切换到 Key 站点后不带入其他站点的会话或账号密码', async () => {
     const other = site({ id: 9, name: '自建 Codex', platform: 'codex', connectionModes: ['apikey'] });
-    open('/sites?connect=2', { sites: [SITES[1]!, other, SITES[4]!], accounts: [] });
+    await openEditor('/sites?connect=2', { sites: [SITES[1]!, other, SITES[4]!], accounts: [] });
     const dialog = within(await screen.findByRole('dialog', { name: '添加连接' }));
     expect(dialog.queryByRole('button', { name: 'OAuth' })).toBeNull();
     fireEvent.click(dialog.getByRole('button', { name: '账号密码' }));
@@ -392,14 +394,14 @@ describe('普通接入和订阅授权分开管理', () => {
   });
 
   it('站点仅允许一种面板凭据时直接显示对应输入框', async () => {
-    open('/sites?connect=1', { sites: [{ ...SITES[0]!, connectionModes: ['session'] }], accounts: [] });
+    await openEditor('/sites?connect=1', { sites: [{ ...SITES[0]!, connectionModes: ['session'] }], accounts: [] });
     const dialog = within(await screen.findByRole('dialog', { name: '添加连接' }));
     expect(dialog.getByLabelText('站点级访问令牌')).toBeTruthy();
     expect(dialog.queryByLabelText(/^API Key/)).toBeNull();
   });
 
   it('服务端限制的连接方式优先于平台的默认选项', async () => {
-    open('/sites?connect=1', { sites: [{ ...SITES[0]!, connectionModes: ['session', 'apikey'] }], accounts: [] });
+    await openEditor('/sites?connect=1', { sites: [{ ...SITES[0]!, connectionModes: ['session', 'apikey'] }], accounts: [] });
     const dialog = within(await screen.findByRole('dialog', { name: '添加连接' }));
     expect(dialog.getByRole('button', { name: '站点级访问令牌' })).toBeTruthy();
     expect(dialog.queryByRole('button', { name: '账号密码' })).toBeNull();
@@ -1024,7 +1026,7 @@ describe('站点的更多操作', () => {
       'GET /api/trpc/sites.disabledModels': { siteId: 1, models: [] },
       'PATCH /api/sites/:id': { status: 'active', id: 1 },
     });
-    open('/sites?edit=1', { sites: [site({ id: 1, externalCheckinUrl })] });
+    await openEditor('/sites?edit=1', { sites: [site({ id: 1, externalCheckinUrl })] });
     const editor = within(await screen.findByRole('dialog', { name: '编辑站点' }));
     fireEvent.change(editor.getByLabelText('站点名称'), { target: { value: '更名' } });
     fireEvent.click(editor.getByRole('button', { name: '保存更改' }));
