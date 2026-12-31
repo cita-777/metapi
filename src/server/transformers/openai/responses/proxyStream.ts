@@ -5,7 +5,7 @@ import { type ParsedSseEvent } from '../../shared/normalized.js';
 import { completeResponsesStream, createOpenAiResponsesAggregateState, failResponsesStream, flushPendingResponsesText, getResponsesStreamFailureMessage, serializeConvertedResponsesEvents } from './aggregator.js';
 import {
   hasMeaningfulResponsesOutputItem,
-  hasMeaningfulResponsesPayloadOutput,
+  isEmptyResponsesCompletion,
   openAiResponsesStream,
   preserveMeaningfulResponsesTerminalPayload,
   serializeResponsesUpstreamFinalAsStream,
@@ -44,30 +44,6 @@ type ResponsesProxyStreamSessionInput = {
   writeRaw: (chunk: string) => void;
 };
 
-function hasMeaningfulAggregateOutput(state: ReturnType<typeof createOpenAiResponsesAggregateState>): boolean {
-  return state.outputItems.some((item) => hasMeaningfulResponsesOutputItem(item));
-}
-
-export function shouldFailEmptyResponsesCompletion(input: {
-  payload: unknown;
-  hasOutput: boolean;
-  usage: {
-    promptTokens: number;
-    completionTokens: number;
-    totalTokens: number;
-  };
-}): boolean {
-  if (!config.proxyEmptyContentFailEnabled) return false;
-  const responsePayload = isNonNullObject(input.payload) && isNonNullObject(input.payload.response)
-    ? input.payload.response
-    : null;
-  if (input.hasOutput) return false;
-  if (responsePayload && hasMeaningfulResponsesPayloadOutput(responsePayload)) return false;
-  return input.usage.completionTokens <= 0;
-}
-
-export { classifyResponsesStreamEvent };
-
 export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSessionInput) {
   const streamContext = openAiResponsesStream.createContext(input.modelName);
   const responsesState = createOpenAiResponsesAggregateState(input.modelName);
@@ -83,6 +59,13 @@ export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSes
   const adaptGemini = completion.protocol === 'gemini' ? createGeminiStreamNormalizer(streamContext) : null;
   let finalized = false;
   let terminalResult: ResponsesProxyStreamResult = { status: 'completed', errorMessage: null };
+
+  const shouldFailEmptyCompletion = (response: unknown) => config.proxyEmptyContentFailEnabled
+    && isEmptyResponsesCompletion({
+      response,
+      hasOutput: responsesState.outputItems.some(hasMeaningfulResponsesOutputItem),
+      completionTokens: input.getUsage().completionTokens,
+    });
 
   const fail = (payload: unknown, interrupted = false) => {
     if (finalized) return;
@@ -138,14 +121,7 @@ export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSes
       } else if (isCompletedEvent) {
         convertedLines = preserveMeaningfulResponsesTerminalPayload(convertedLines, 'response.completed', parsedPayload);
       }
-      if (
-        isCompletedEvent
-        && shouldFailEmptyResponsesCompletion({
-          payload: parsedPayload,
-          hasOutput: hasMeaningfulAggregateOutput(responsesState),
-          usage: input.getUsage(),
-        })
-      ) {
+      if (isCompletedEvent && shouldFailEmptyCompletion(parsedPayload.response)) {
         fail({
           type: 'response.failed',
           error: {
@@ -194,11 +170,7 @@ export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSes
       streamContext.id = normalizedFinal.id;
       streamContext.model = normalizedFinal.model;
       streamContext.created = normalizedFinal.created;
-      if (!isIncompletePayload && shouldFailEmptyResponsesCompletion({
-        payload: { type: 'response.completed', response: streamPayload },
-        hasOutput: hasMeaningfulAggregateOutput(responsesState),
-        usage: input.getUsage(),
-      })) {
+      if (!isIncompletePayload && shouldFailEmptyCompletion(streamPayload)) {
         fail({
           type: 'response.failed',
           error: {

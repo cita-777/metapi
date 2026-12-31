@@ -7,7 +7,7 @@ import { createGeminiStreamNormalizer } from '../../gemini/generate-content/stre
 import { classifyResponsesStreamEvent, createProxyStreamLifecycle, createUpstreamStreamCompletion, finalResponseFailure } from '../../shared/protocolLifecycle.js';
 import { hasChatRefusalOrAudio } from '../../shared/messageText.js';
 import { normalizeStopReason, orderedStreamEvents, type DownstreamFormat, type ParsedSseEvent, type StreamTransformContext } from '../../shared/normalized.js';
-import { createOpenAiChatAggregateState, applyOpenAiChatStreamEvent, hasIncompleteChatTool, unfinishedChatChoices } from './aggregator.js';
+import { createOpenAiChatAggregateState, applyOpenAiChatStreamEvent, hasIncompleteChatTool, hasMeaningfulChatAggregateOutput, unfinishedChatChoices } from './aggregator.js';
 import {
   buildNormalizedFinalToOpenAiChatChunks,
   normalizeOpenAiChatFinalToNormalized,
@@ -80,17 +80,6 @@ function hasFinalPayloadCompletion(payload: Record<string, unknown>): boolean {
   else return false;
   const reason = normalizeStopReason(rawReason);
   return reason !== null && reason !== 'error';
-}
-
-export function hasMeaningfulChatAggregateOutput(chatAggregateState: ReturnType<typeof createOpenAiChatAggregateState> | null) {
-  if (!chatAggregateState) return false;
-  for (const choice of chatAggregateState.choices.values()) {
-    if (choice.content.length > 0) return true;
-    if (choice.reasoning.length > 0) return true;
-    if (choice.finishReason === 'content_filter' || choice.hasRefusalOrAudio) return true;
-    if (choice.toolCalls.size > 0) return true;
-  }
-  return false;
 }
 
 export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput) {

@@ -5,12 +5,11 @@ import { captureGeminiUsage, hasProxyUsagePayload, mergeProxyUsage, parseProxyUs
 import { isRecord, parseJsonSafe } from '../shared/values.js';
 import { consumeAnthropicSseEvent } from '../transformers/anthropic/messages/streamBridge.js';
 import { geminiGenerateContentStream as gemini } from '../transformers/gemini/generate-content/streamBridge.js';
-import { applyOpenAiChatStreamEvent, createOpenAiChatAggregateState } from '../transformers/openai/chat/aggregator.js';
-import { hasMeaningfulChatAggregateOutput } from '../transformers/openai/chat/proxyStream.js';
+import { applyOpenAiChatStreamEvent, createOpenAiChatAggregateState, hasMeaningfulChatAggregateOutput } from '../transformers/openai/chat/aggregator.js';
 import { openAiChatStream } from '../transformers/openai/chat/streamBridge.js';
 import { getResponsesStreamFailureMessage } from '../transformers/openai/responses/aggregator.js';
-import { classifyResponsesStreamEvent, shouldFailEmptyResponsesCompletion } from '../transformers/openai/responses/proxyStream.js';
-import { hasMeaningfulResponsesOutputItem } from '../transformers/openai/responses/streamBridge.js';
+import { hasMeaningfulResponsesOutputItem, isEmptyResponsesCompletion } from '../transformers/openai/responses/streamBridge.js';
+import { classifyResponsesStreamEvent } from '../transformers/shared/protocolLifecycle.js';
 import {
   createClaudeDownstreamContext, createStreamTransformContext, normalizeStopReason, type ParsedSseEvent,
 } from '../transformers/shared/normalized.js';
@@ -235,7 +234,14 @@ export function createOriginalStreamObserver(
     } else if (protocol === 'responses') {
       output ||= hasMeaningfulResponsesOutputItem(payload.item)
         || (typeof payload.delta === 'string' && !!payload.delta.trim());
-      if (!gap && terminal.isCompletedEvent && shouldFailEmptyResponsesCompletion({ payload, hasOutput: output, usage: parsedUsage })) {
+      if (
+        !gap && terminal.isCompletedEvent && config.proxyEmptyContentFailEnabled
+        && isEmptyResponsesCompletion({
+          response: payload.response,
+          hasOutput: output,
+          completionTokens: parsedUsage.completionTokens,
+        })
+      ) {
         failure ??= 'Upstream returned empty content';
       }
       completed ||= terminal.isCompletedEvent || terminal.isIncompleteEvent;
