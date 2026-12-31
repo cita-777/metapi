@@ -477,6 +477,8 @@ describe('chatFormatsCore inline think parsing', () => {
       const end = { type: 'response.completed', response: { output: [{ ...item, ...fields }] } };
       expect(streamChatTools({ type: 'response.output_item.done', item: known }, end, end))
         .toEqual([{ id: 'ca', name: 'read', arguments: known.arguments }]);
+      expect(streamChatTools({ type: 'response.function_call_arguments.delta', delta: known.arguments }, end, end))
+        .toEqual([{ id: 'call_0', name: 'read', arguments: known.arguments }]);
     },
   );
 
@@ -876,6 +878,42 @@ describe('chatFormatsCore inline think parsing', () => {
       { type: 'response.custom_tool_call_input.delta', delta: 'a' },
       end, end,
     )).toEqual([{ id: 'call_1', name: 'read', arguments: 'ab' }, { id: 'call_b', arguments: 'b' }]);
+  });
+
+  it.each([false, true])('Responses 推断终帧归属时补齐前缀但不拼接不同的完整参数，前置正文 %s', (withText) => {
+    const message = { type: 'message', content: [{ type: 'output_text', text: 'head' }] };
+    const item = { type: 'function_call', name: 'read', arguments: '{"b":2}' };
+    const prefix = withText ? [message] : [];
+    const end = { type: 'response.completed', response: { output: [...prefix, item] } };
+    const named = { ...end, response: { output: [...prefix, { ...item, id: 'B', call_id: 'cb' }] } };
+    const expected = { id: `call_${prefix.length}`, name: item.name, arguments: item.arguments };
+    for (const output_index of [undefined, prefix.length]) {
+      const first = { type: 'response.function_call_arguments.delta', output_index, delta: '{"a":1}' };
+      expect(streamChatTools(first, end, end)).toEqual([{ arguments: first.delta }, expected]);
+      expect(streamChatTools({ ...first, call_id: 'ca' }, end, end)).toEqual([{ id: 'ca', arguments: first.delta }, expected]);
+      expect(streamChatTools(first, named, named)).toEqual([{ arguments: first.delta }, { ...expected, id: 'cb' }]);
+      const partial = { ...first, delta: '{"b":' };
+      expect(streamChatTools(partial, end, end)).toEqual([expected]);
+      expect(streamChatTools({ ...partial, call_id: 'cb' }, end, end)).toEqual([{ ...expected, id: 'cb' }]);
+    }
+  });
+
+  it('Responses 前置正文后的匿名工具可凭等价函数参数归位，不能只凭占位、后缀或自定义 JSON 归位', () => {
+    const args = '{"a":1,"b":2}';
+    const check = (custom: boolean, value: string, delta = args) => streamChatTools(
+      { type: custom ? 'response.custom_tool_call_input.delta' : 'response.function_call_arguments.delta', call_id: 'ca', delta },
+      { type: 'response.completed', response: { output: [
+        { type: 'message', content: [{ type: 'output_text', text: 'head' }] },
+        { type: custom ? 'custom_tool_call' : 'function_call', name: 'read', [custom ? 'input' : 'arguments']: value },
+      ] } },
+    ).map((tool) => tool.arguments);
+    const reordered = '{ "b": 2, "a": 1 }';
+    expect(check(false, reordered)).toEqual([args]);
+    expect(check(true, reordered)).toEqual([args, reordered]);
+    expect(check(false, '{}', '{')).toEqual(['{}']);
+    expect(check(false, '{}', '{}')).toEqual(['{}']);
+    expect(check(false, '{ }', '{}')).toEqual(['{}']);
+    for (const distinct of ['{}', ' ', '"b":2}']) expect(check(false, distinct)).toEqual([args, distinct]);
   });
 
   it('Responses 并行工具按已知 ID 补全缺下标的帧，不占用显式下标 0', () => {

@@ -538,7 +538,11 @@ export function shouldKeepFunctionArguments(current: unknown, snapshot: unknown)
   return (snapshot == null || isEmptyFunctionArguments(snapshot)) && (isNonEmptyString(current) || isRecord(current));
 }
 
-function computeNovelResponsesDelta(existingText: string, incomingText: string, compareObjects = false): string {
+// 只有完整前缀或等价的 JSON 对象能独立证明归属。后缀和占位只用于已有位置的补差。
+function matchResponsesSnapshot(
+  existingText: string, incomingText: string, compareObjects: boolean, requireEvidence = false,
+): string | undefined {
+  if (requireEvidence && (!existingText.trim() || !incomingText.trim())) return;
   if (!incomingText) return '';
   if (!existingText) return incomingText;
   if (incomingText.startsWith(existingText)) {
@@ -546,15 +550,19 @@ function computeNovelResponsesDelta(existingText: string, incomingText: string, 
     if (compareObjects && suffix && !suffix.trim() && existingText.trimEnd().endsWith('}')) return '';
     return suffix;
   }
-  if (existingText.endsWith(incomingText)) return '';
+  if (!requireEvidence && existingText.endsWith(incomingText)) return '';
 
   // 函数参数快照可能重新序列化过。仅在文本匹配失败时比较对象，自定义工具仍按原文处理。
   if (compareObjects) {
-    if (shouldKeepFunctionArguments(existingText, incomingText)) return '';
+    if (!requireEvidence && shouldKeepFunctionArguments(existingText, incomingText)) return '';
     const existing = parseJsonSafe(existingText);
     if (isRecord(existing) && isDeepStrictEqual(existing, parseJsonSafe(incomingText))) return '';
   }
+}
 
+function computeNovelResponsesDelta(existingText: string, incomingText: string, compareObjects = false): string {
+  const matched = matchResponsesSnapshot(existingText, incomingText, compareObjects);
+  if (matched !== undefined) return matched;
   const maxOverlap = Math.min(existingText.length, incomingText.length);
   for (let overlap = maxOverlap; overlap > 0; overlap -= 1) {
     if (existingText.endsWith(incomingText.slice(0, overlap))) {
@@ -848,17 +856,15 @@ function countWaitingTool(pending: PendingToolArguments, entry: UnpairedToolArgu
 }
 
 function matchesToolDeclaration(
-  context: StreamTransformContext, tool: ResponsesToolBinding, custom: boolean, name?: string, anonymousArguments?: string,
+  context: StreamTransformContext, tool: ResponsesToolBinding, custom: boolean, name?: string, primaryArguments?: string,
+  requireEvidence = false,
 ) {
   const known = context.toolCalls[tool.index];
   const declared = known?.name ?? context.pendingToolArguments?.byIndex.get(tool.index)?.name;
   if (custom !== !!context.responsesCustomTools?.[tool.index] || (name && declared && name !== declared)) return false;
-  // 只有匿名终帧的主字段能排除已完成的同名调用。沿用快照补差的 JSON 等价和占位规则。
-  if (anonymousArguments && tool.done && (tool.itemId || tool.callId) && known?.arguments) {
-    if (!custom && !known.arguments.trim()) return true;
-    return anonymousArguments.startsWith(known.arguments) || !computeNovelResponsesDelta(known.arguments, anonymousArguments, !custom);
-  }
-  return true;
+  const prior = known?.arguments;
+  if (!primaryArguments || !prior || (!custom && !prior.trim())) return !requireEvidence;
+  return matchResponsesSnapshot(prior, primaryArguments, !custom, requireEvidence) !== undefined;
 }
 
 // 仅为新位置的陌生 ID 检查一次。名称和类型用于排除冲突，不能凭它们选定某个调用。
@@ -996,7 +1002,7 @@ function resolveResponsesToolCall(
     done?: boolean;
     completedIds?: Map<string, ResponsesToolBinding>;
     reserved?: Set<ResponsesToolBinding>;
-    anonymousArguments?: string;
+    primaryArguments?: string;
   },
 ) {
   const bindings = context.responsesToolBindings;
@@ -1026,13 +1032,16 @@ function resolveResponsesToolCall(
   if (!tool && completedIds && positioned && !input.reserved?.has(positioned)
     && !(callId && positioned.callId) && !(itemId && positioned.itemId)
     && (!positioned.done || !pending || pending.candidate === positioned)
-    && matchesToolDeclaration(context, positioned, custom, name, input.anonymousArguments)) tool = positioned;
+    && matchesToolDeclaration(context, positioned, custom, name, input.primaryArguments)) tool = positioned;
   if (outputIndex < 0 && anonymous) tool ??= bindings.get(0);
-  if (!tool && only && !input.reserved?.has(only) && (outputIndex < 0 || only.outputIndex === undefined)
-    && (!completedIds || matchesToolDeclaration(context, only, custom, name, input.anonymousArguments))) {
-    // 首个工具前可能还有正文。仅用它认领既无下标也无 ID 的增量。
+  if (!tool && only && !input.reserved?.has(only) && (outputIndex < 0 || only.outputIndex === undefined)) {
     const unidentified = !only.itemId && !only.callId;
-    if (anonymous ? outputIndex <= 0 || (completedIds && unidentified) : unidentified) tool = only;
+    if (completedIds) {
+      // 前置正文占据下标 0 时，匿名首项不能仅凭工具顺序认领已有 ID 的调用。
+      const requireEvidence = outputIndex > 0 && !unidentified;
+      if ((anonymous || unidentified)
+        && matchesToolDeclaration(context, only, custom, name, input.primaryArguments, requireEvidence)) tool = only;
+    } else if (anonymous ? outputIndex <= 0 : unidentified) tool = only;
   }
   tool ??= { index: context.nextResponsesToolCallIndex++ };
   if (input.done) tool.done = true;
@@ -2064,16 +2073,20 @@ function parseUpstreamStreamEvent(
     const toolCallDeltas = toolCalls
       .map((toolCall, position) => {
         const custom = toolCall.item.type === 'custom_tool_call';
+        const primaryArguments = (custom ? toolCall.item.input : toolCall.item.arguments) != null
+          ? responsesToolArguments(toolCall.item) : undefined;
         let snapshot: AnonymousToolSnapshot | undefined;
         if (toolCall.anonymous) {
           // 仅比较上一终帧原位置的匿名快照，不能把生成的 ID 或压缩数组位置登记为上游标识。
-          snapshot = { responseId: context.id, custom, name: toolCall.name, arguments: responsesToolArguments(toolCall.item) };
+          snapshot = {
+            responseId: context.id, custom, name: toolCall.name,
+            arguments: primaryArguments ?? responsesToolArguments(toolCall.item),
+          };
           (context.anonymousToolSnapshots ??= new Map()).set(toolCall.outputIndex, snapshot);
           if (isDeepStrictEqual(previous?.get(toolCall.outputIndex), snapshot)) return null;
         }
         const { index: canonicalIndex, prefix, name, deferred } = resolveResponsesToolCall(context, {
-          custom, reserved: toolCall.anonymous ? reserved : undefined,
-          anonymousArguments: (custom ? toolCall.item.input : toolCall.item.arguments) != null ? snapshot?.arguments : undefined,
+          custom, primaryArguments, reserved: toolCall.anonymous ? reserved : undefined,
           outputIndex: toolCall.outputIndex, itemId: toolCall.item.id, callId: toolCall.item.call_id, name: toolCall.name, completedIds,
         });
         if (custom) {
@@ -2082,7 +2095,8 @@ function parseUpstreamStreamEvent(
         const knownTool = context.toolCalls[canonicalIndex] || {};
         const pending = context.pendingEmptyArguments;
         const existingArguments = (knownTool.arguments ?? '') + prefix;
-        const args = snapshot && !existingArguments ? snapshot.arguments : responsesToolArguments(toolCall.item, existingArguments);
+        const args = primaryArguments ?? (snapshot && !existingArguments
+          ? snapshot.arguments : responsesToolArguments(toolCall.item, existingArguments));
         if (args.trim() || prefix.trim()) pending?.delete(canonicalIndex);
         const held = deferToolArguments(context, deferred, toolCall.item);
         const argumentsDelta = prefix + (pending?.has(canonicalIndex) || held ? '' : computeNovelResponsesDelta(
