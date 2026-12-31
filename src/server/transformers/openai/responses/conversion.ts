@@ -15,6 +15,7 @@ import {
   toResponsesMcpCompatToolCall,
 } from './mcpCompatibility.js';
 import { normalizeInputFileBlock, toOpenAiChatFileBlock } from '../../shared/inputFile.js';
+import { responsesToolArguments, stringifyToolArguments } from '../../shared/toolArguments.js';
 import { buildShortToolNameMap, getShortToolName } from '../../shared/toolNameShortener.js';
 
 function toFiniteIntegerLike(value: unknown): number | null {
@@ -205,14 +206,6 @@ function extractTextContent(value: unknown): string {
   if (Array.isArray(value.parts)) return extractTextContent(value.parts);
   if (Array.isArray(value.content)) return extractTextContent(value.content);
   if (Array.isArray(value.output)) return extractTextContent(value.output);
-  return '';
-}
-
-function normalizeOpenAiToolArguments(raw: unknown): string {
-  if (typeof raw === 'string') return raw;
-  if (raw === undefined || raw === null) return '';
-  if (typeof raw === 'number' || typeof raw === 'boolean') return String(raw);
-  if (isNonNullObject(raw)) return JSON.stringify(raw);
   return '';
 }
 
@@ -600,7 +593,7 @@ export function convertOpenAiBodyToResponsesBody(
           || asTrimmedString(toolCall.name)
           || `tool_${index}`
         );
-        const argumentsValue = normalizeOpenAiToolArguments(
+        const argumentsValue = stringifyToolArguments(
           functionPart.arguments ?? toolCall.arguments,
         );
 
@@ -756,7 +749,7 @@ function toOpenAiToolCall(item: Record<string, unknown>, fallbackIndex: number):
     type: 'function',
     function: {
       name,
-      arguments: normalizeOpenAiToolArguments(item.arguments ?? item.input),
+      arguments: responsesToolArguments(item),
     },
   };
 }

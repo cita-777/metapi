@@ -24,7 +24,6 @@ export {
   serializeFinalResponse,
   serializeStreamDone,
   shouldKeepFunctionArguments,
-  stringifyToolInput,
   toClaudeStopReason,
   toClaudeTextAndToolBlocks,
   unboundResponsesTextIndex,
@@ -37,6 +36,7 @@ export {
   type ParsedSseEvent,
   type StreamTransformContext,
 } from './chatFormatsCore.js';
+export { stringifyToolInput } from './toolArguments.js';
 
 export type NormalizedUsage = {
   promptTokens?: number | null;

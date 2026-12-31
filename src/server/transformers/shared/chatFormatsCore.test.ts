@@ -244,6 +244,103 @@ describe('chatFormatsCore inline think parsing', () => {
     ]);
   });
 
+  it('Responses 整包和仅有终帧时按工具类型选择参数，过滤其他输出仍保留原始调用 ID', () => {
+    const response = { object: 'response', status: 'completed', output: [
+      { type: 'message', content: [{ type: 'output_text', text: 'ok' }] },
+      { type: 'custom_tool_call', call_id: 'custom', id: 'ct', name: 'write', input: '  raw\n', arguments: '{}' },
+      { type: 'function_call', name: 'read', arguments: { page: 1 }, input: 'stale' },
+      { type: 'custom_tool_call', id: 'empty', name: 'clear', input: '', arguments: 'stale' },
+    ] };
+    expect(normalizeUpstreamFinalResponse(response, 'test').toolCalls).toEqual([
+      { id: 'custom', name: 'write', arguments: '  raw\n' },
+      { id: 'call_2', name: 'read', arguments: '{"page":1}' },
+      { id: 'empty', name: 'clear', arguments: '' },
+    ]);
+    const end = { type: 'response.completed', response };
+    expect(normalizeUpstreamStreamEvent(end, createStreamTransformContext('test'), 'test').toolCallDeltas).toEqual([
+      { index: 0, id: 'custom', name: 'write', argumentsDelta: '  raw\n' },
+      { index: 1, id: 'call_2', name: 'read', argumentsDelta: '{"page":1}' },
+      { index: 2, id: 'empty', name: 'clear' },
+    ]);
+  });
+
+  it.each([
+    { type: 'custom_tool_call', input: 'raw', arguments: '{}', expected: 'raw' },
+    { type: 'function_call', arguments: { page: 1 }, input: 'stale', expected: '{"page":1}' },
+    { type: 'custom_tool_call', arguments: 'legacy', expected: 'legacy' },
+    { type: 'custom_tool_call', arguments: '{}', expected: '{}' },
+    { type: 'function_call', input: { page: 2 }, expected: '{"page":2}' },
+  ])('Responses $type 在单项完成后不重复追加 $expected', ({ expected, ...fields }) => {
+    const item = { ...fields, call_id: 'c', name: 'read' };
+    const context = createStreamTransformContext('test');
+    const send = (payload: object) => normalizeUpstreamStreamEvent(payload, context, 'test');
+    const event = send({ type: 'response.output_item.done', output_index: 0, item });
+    expect(event.toolCallDeltas).toEqual([{ index: 0, id: 'c', name: 'read', argumentsDelta: expected }]);
+    serializeNormalizedStreamEvent('openai', event, context, createClaudeDownstreamContext());
+    const end = send({ type: 'response.completed', response: { status: 'completed', output: [item] } });
+    expect(end.toolCallDeltas).toBeUndefined();
+  });
+
+  it.each(['response.output_item.done', 'response.completed'])('Responses %s 的兼容字段只能补全已发参数的前缀', (type) => {
+    const context = createStreamTransformContext('test');
+    const send = (payload: object) => {
+      const event = normalizeUpstreamStreamEvent(payload, context, 'test');
+      serializeNormalizedStreamEvent('openai', event, context, createClaudeDownstreamContext());
+    };
+    const output = [
+      { type: 'custom_tool_call', call_id: 'raw', arguments: '{}' },
+      { type: 'function_call', call_id: 'object', input: '{"other":2}' },
+      { type: 'custom_tool_call', call_id: 'extend', arguments: 'raw{}' },
+      { type: 'function_call', call_id: 'page', input: { page: 1 } },
+    ];
+    const parts = ['raw', '{"page":1}', 'raw', '{"page":'];
+    for (const [output_index, item] of output.entries()) {
+      const custom = item.type === 'custom_tool_call';
+      send({
+        type: custom ? 'response.custom_tool_call_input.delta' : 'response.function_call_arguments.delta',
+        output_index, call_id: item.call_id, delta: parts[output_index],
+      });
+      if (type === 'response.output_item.done') send({ type, output_index, item });
+    }
+    send({ type: 'response.completed', response: { status: 'completed', output: type === 'response.completed' ? output : [] } });
+    expect(Object.values(context.toolCalls).map((call) => call.arguments)).toEqual([
+      'raw', '{"page":1}', 'raw{}', '{"page":1}',
+    ]);
+  });
+
+  it.each(['B', 'call_B'])('Responses 终帧只补第二个工具时按原始条目 ID %s 追加到同一个工具', (secondId) => {
+    const context = createStreamTransformContext('test');
+    for (const [output_index, item_id] of ['A', secondId].entries()) {
+      const event = normalizeUpstreamStreamEvent({
+        type: 'response.custom_tool_call_input.delta', output_index, item_id, delta: output_index ? 'B' : 'A',
+      }, context, 'test');
+      serializeNormalizedStreamEvent('openai', event, context, createClaudeDownstreamContext());
+    }
+    const output = [{ type: 'custom_tool_call', id: 'B', call_id: 'call_B', input: 'B!' }];
+    const end = normalizeUpstreamStreamEvent({ type: 'response.completed', response: { status: 'completed', output } }, context, 'test');
+    expect(end.toolCallDeltas).toEqual([{ index: 1, argumentsDelta: '!' }]);
+  });
+
+  it('Responses 并行工具按已知 ID 补全缺下标的帧，不占用显式下标 0', () => {
+    const context = createStreamTransformContext('test');
+    const send = (payload: object) => {
+      const event = normalizeUpstreamStreamEvent(payload, context, 'test');
+      serializeNormalizedStreamEvent('openai', event, context, createClaudeDownstreamContext());
+    };
+    for (const [output_index, id] of ['A', 'B'].entries()) {
+      send({ type: 'response.output_item.added', output_index, item: {
+        type: 'custom_tool_call', id, call_id: 'call_' + id, name: 'write',
+      } });
+    }
+    const delta = 'response.custom_tool_call_input.delta';
+    send({ type: delta, item_id: 'B', delta: '{}' });
+    send({ type: delta, call_id: 'call_B', delta: '{}' });
+    send({ type: 'response.output_item.done', item: { type: 'custom_tool_call', id: 'B', arguments: '{}{}!' } });
+    send({ type: delta, output_index: 0, delta: 'first' });
+    expect(context.toolCalls[0]).toEqual({ id: 'call_A', name: 'write', arguments: 'first' });
+    expect(context.toolCalls[1]).toEqual({ id: 'call_B', name: 'write', arguments: '{}{}!' });
+  });
+
   it('Messages 工具在结束前不发送初值，参数增量优先于初值', () => {
     const context = createStreamTransformContext('test');
     const send = (type: string, fields: object = {}) => normalizeUpstreamStreamEvent({ type, index: 2, ...fields }, context, 'test');
@@ -846,13 +943,15 @@ describe('chatFormatsCore inline think parsing', () => {
     expect(payload).not.toHaveProperty('choices.0.delta.tool_calls.0.function.name');
   });
 
-  it('backfills late real tool identity after earlier id-less argument deltas', () => {
+  it.each([
+    [0, 0], [0, undefined], [undefined, 0], [undefined, undefined],
+  ])('单次工具调用先给匿名增量再补 ID 时仍归属同一个调用（下标 %s → %s）', (first, last) => {
     const context = createStreamTransformContext('gpt-test');
     const claudeContext = createClaudeDownstreamContext();
 
     const argumentDelta = normalizeUpstreamStreamEvent({
       type: 'response.function_call_arguments.delta',
-      output_index: 0,
+      output_index: first,
       delta: '{"q":"x"}',
     }, context, 'gpt-test');
 
@@ -866,7 +965,7 @@ describe('chatFormatsCore inline think parsing', () => {
 
     const started = normalizeUpstreamStreamEvent({
       type: 'response.output_item.done',
-      output_index: 0,
+      output_index: last,
       item: {
         id: 'fc_late_identity',
         type: 'function_call',
@@ -995,7 +1094,7 @@ describe('chatFormatsCore inline think parsing', () => {
     });
   });
 
-  it('normalizes custom tool calls through the existing tool-call stream shape', () => {
+  it.each([{ input: '' }, { arguments: '{}' }])('Responses 自定义工具声明 %j 不会提前交付占位参数', (fields) => {
     const context = createStreamTransformContext('gpt-test');
 
     expect(normalizeUpstreamStreamEvent({
@@ -1006,7 +1105,7 @@ describe('chatFormatsCore inline think parsing', () => {
         type: 'custom_tool_call',
         call_id: 'call_custom',
         name: 'MyTool',
-        input: '',
+        ...fields,
       },
     }, context, 'gpt-test')).toEqual({
       toolCallDeltas: [{

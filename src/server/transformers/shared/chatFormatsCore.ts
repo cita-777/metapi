@@ -8,6 +8,7 @@ import {
 } from '../../shared/values.js';
 import { asFiniteNumber } from '../../shared/numbers.js';
 import { buildClaudeMessageId, ensureClaudeStartEvents, serializeSse } from './streamEvents.js';
+import { responsesToolArguments, stringifyToolArguments, stringifyToolInput } from './toolArguments.js';
 import {
   decodeAnthropicReasoningSignature,
 } from './reasoningTransport.js';
@@ -329,16 +330,6 @@ function unwrapTerminalResponsesEnvelope(
   };
 }
 
-export function stringifyToolInput(value: unknown): string | undefined {
-  if (typeof value === 'string') return value;
-  return isNonNullObject(value) ? JSON.stringify(value) : undefined;
-}
-
-function stringifyUnknownValue(value: unknown): string {
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  return stringifyToolInput(value) ?? '';
-}
-
 function collectToolCallsFromOpenAiChoice(choice: unknown): Array<{ id: string; name: string; arguments: string }> {
   if (!isRecord(choice)) return [];
   const message = asRecord(choice.message);
@@ -361,15 +352,10 @@ function collectToolCallsFromOpenAiChoice(choice: unknown): Array<{ id: string; 
         ? fn.name.trim()
         : (typeof rawToolCall.name === 'string' ? rawToolCall.name.trim() : '')
     );
-    const argumentsText = (
-      typeof fn.arguments === 'string'
-        ? fn.arguments
-        : stringifyUnknownValue(fn.arguments ?? rawToolCall.arguments)
-    );
     toolCalls.push({
       id,
       name,
-      arguments: argumentsText,
+      arguments: stringifyToolArguments(fn.arguments ?? rawToolCall.arguments),
     });
   }
 
@@ -448,7 +434,7 @@ function normalizeContentParts(parts: unknown, source: 'messages' | 'gemini', mo
       toolCalls.push({
         id,
         name: asTrimmedString(call.name),
-        arguments: stringifyUnknownValue(source === 'gemini' ? call.args : call.input),
+        arguments: stringifyToolArguments(source === 'gemini' ? call.args : call.input),
       });
     }
     if (start < parts.length) appendText(start ? parts.slice(start) : parts);
@@ -459,41 +445,11 @@ function normalizeContentParts(parts: unknown, source: 'messages' | 'gemini', mo
   return { content, reasoningContent: reasoning, toolCalls, ...(toolCalls.length > 0 && { contentBlocks }) };
 }
 
-function collectToolCallsFromResponsesPayload(payload: Record<string, unknown>): Array<{ id: string; name: string; arguments: string }> {
-  const output = Array.isArray(payload.output) ? payload.output : [];
-  const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];
-
-  for (let index = 0; index < output.length; index += 1) {
-    const item = output[index];
-    if (!isNonNullObject(item)) continue;
-    if (item.type !== 'function_call' && item.type !== 'custom_tool_call') continue;
-
-    const id = (
-      typeof item.call_id === 'string' && item.call_id.trim().length > 0
-        ? item.call_id.trim()
-        : (typeof item.id === 'string' && item.id.trim().length > 0 ? item.id.trim() : `call_${index}`)
-    );
-    const name = typeof item.name === 'string' ? item.name.trim() : '';
-    const argumentsText = (
-      typeof item.arguments === 'string'
-        ? item.arguments
-        : (typeof item.input === 'string'
-          ? item.input
-          : stringifyUnknownValue(item.arguments ?? item.input))
-    );
-    toolCalls.push({
-      id,
-      name,
-      arguments: argumentsText,
-    });
-  }
-
-  return toolCalls;
-}
-
-type IndexedResponsesToolCall = NormalizedFinalResponse['toolCalls'][number] & {
+type IndexedResponsesToolCall = {
+  id: string;
+  name: string;
   outputIndex: number;
-  type: 'function_call' | 'custom_tool_call';
+  item: Record<string, unknown>;
 };
 
 function collectIndexedToolCallsFromResponsesPayload(payload: Record<string, unknown>): IndexedResponsesToolCall[] {
@@ -505,25 +461,11 @@ function collectIndexedToolCallsFromResponsesPayload(payload: Record<string, unk
     if (!isNonNullObject(item)) continue;
     if (item.type !== 'function_call' && item.type !== 'custom_tool_call') continue;
 
-    const id = (
-      typeof item.call_id === 'string' && item.call_id.trim().length > 0
-        ? item.call_id.trim()
-        : (typeof item.id === 'string' && item.id.trim().length > 0 ? item.id.trim() : `call_${index}`)
-    );
-    const name = typeof item.name === 'string' ? item.name.trim() : '';
-    const argumentsText = (
-      typeof item.arguments === 'string'
-        ? item.arguments
-        : (typeof item.input === 'string'
-          ? item.input
-          : stringifyUnknownValue(item.arguments ?? item.input))
-    );
     toolCalls.push({
-      id,
-      name,
-      arguments: argumentsText,
+      id: asTrimmedString(item.call_id) || asTrimmedString(item.id) || `call_${index}`,
+      name: asTrimmedString(item.name),
       outputIndex: index,
-      type: item.type,
+      item,
     });
   }
 
@@ -842,57 +784,40 @@ function terminalResponsesTextDelta(response: Record<string, unknown>, context: 
   return deltas.join('') + computeNovelResponsesDelta(messages.join(''), text);
 }
 
-function rememberResponsesToolCallIndex(
-  context: StreamTransformContext,
-  canonicalIndex: number,
-  input: {
-    outputIndex: number;
-    itemId?: unknown;
-    callId?: unknown;
-  },
-): void {
-  context.responsesToolCallIndexByOutputIndex[input.outputIndex] = canonicalIndex;
-  const itemId = asTrimmedString(input.itemId);
-  if (itemId) {
-    context.responsesToolCallIndexById[`item:${itemId}`] = canonicalIndex;
-  }
-  const callId = asTrimmedString(input.callId);
-  if (callId) {
-    context.responsesToolCallIndexById[`call:${callId}`] = canonicalIndex;
-  }
-}
-
 function resolveResponsesToolCallIndex(
   context: StreamTransformContext,
   input: {
     outputIndex: number;
     itemId?: unknown;
     callId?: unknown;
+    completed?: boolean;
   },
 ): number {
-  const outputMatch = context.responsesToolCallIndexByOutputIndex[input.outputIndex];
-  if (outputMatch !== undefined) {
-    rememberResponsesToolCallIndex(context, outputMatch, input);
-    return outputMatch;
-  }
-
+  const byOutput = context.responsesToolCallIndexByOutputIndex;
+  const byId = context.responsesToolCallIndexById;
   const itemId = asTrimmedString(input.itemId);
-  const itemMatch = itemId ? context.responsesToolCallIndexById[`item:${itemId}`] : undefined;
-  if (itemMatch !== undefined) {
-    rememberResponsesToolCallIndex(context, itemMatch, input);
-    return itemMatch;
-  }
-
   const callId = asTrimmedString(input.callId);
-  const callMatch = callId ? context.responsesToolCallIndexById[`call:${callId}`] : undefined;
-  if (callMatch !== undefined) {
-    rememberResponsesToolCallIndex(context, callMatch, input);
-    return callMatch;
+  // 显式下标优先。终帧可能省略其他调用，压缩后的数组位置只能用作兜底。
+  const explicit = input.outputIndex >= 0 && !input.completed;
+  let index = explicit ? byOutput[input.outputIndex] : undefined;
+  if (callId) index ??= byId[`call:${callId}`];
+  if (itemId) index ??= byId[`item:${itemId}`];
+  // 部分兼容上游交替使用两种 ID 字段。
+  if (!explicit) {
+    if (callId) index ??= byId[`item:${callId}`];
+    if (itemId) index ??= byId[`call:${itemId}`];
+    if (input.completed) index ??= byOutput[input.outputIndex];
   }
-
-  const canonicalIndex = context.nextResponsesToolCallIndex;
-  context.nextResponsesToolCallIndex += 1;
-  rememberResponsesToolCallIndex(context, canonicalIndex, input);
+  const anonymous = !itemId && !callId;
+  if (input.outputIndex < 0 && anonymous) index = byOutput[0];
+  // 单个调用可以先给匿名参数再补 ID，但已知的两个不同 ID 或下标不能合并。
+  if (index === undefined && context.nextResponsesToolCallIndex === 1
+    && (input.outputIndex < 0 || !Object.keys(byOutput).length)
+    && (anonymous || !Object.keys(byId).length)) index = 0;
+  const canonicalIndex = index ?? context.nextResponsesToolCallIndex++;
+  if (input.outputIndex >= 0) byOutput[input.outputIndex] ??= canonicalIndex;
+  if (itemId) byId[`item:${itemId}`] = canonicalIndex;
+  if (callId) byId[`call:${callId}`] = canonicalIndex;
   return canonicalIndex;
 }
 
@@ -910,9 +835,6 @@ function buildResponsesToolCallDeltaFromItem(
       : (isNonEmptyString(item.id) ? item.id : undefined)
   );
   const toolName = isNonEmptyString(item.name) ? item.name : undefined;
-  const rawArguments = itemType === 'custom_tool_call'
-    ? (typeof item.input === 'string' ? item.input : stringifyUnknownValue(item.input))
-    : (typeof item.arguments === 'string' ? item.arguments : stringifyUnknownValue(item.arguments));
   const canonicalIndex = resolveResponsesToolCallIndex(context, {
     outputIndex,
     itemId: item.id,
@@ -922,6 +844,10 @@ function buildResponsesToolCallDeltaFromItem(
     (context.responsesCustomTools ??= {})[canonicalIndex] = done ? 'done' : 'open';
   }
   const existingArguments = context.toolCalls[canonicalIndex]?.arguments || '';
+  // 声明帧可能只带兼容字段的占位值，等单项完成后再接受该字段。
+  const rawArguments = done
+    ? responsesToolArguments(item, existingArguments)
+    : stringifyToolArguments(itemType === 'custom_tool_call' ? item.input : item.arguments);
   // added 中的空对象是声明占位，不能在实际增量或完成快照之前写给客户端。
   const placeholder = !done && itemType === 'function_call' && isEmptyFunctionArguments(rawArguments);
   if (placeholder && rawArguments.trim() && !existingArguments.trim()) {
@@ -1264,7 +1190,7 @@ export function convertClaudeRequestToOpenAiBody(body: Record<string, unknown>):
         const args = (
           typeof rawInput === 'string'
             ? rawInput
-            : stringifyUnknownValue(rawInput) || '{}'
+            : stringifyToolArguments(rawInput) || '{}'
         );
 
         const fn: Record<string, unknown> = { arguments: args };
@@ -1509,7 +1435,8 @@ export function normalizeUpstreamFinalResponse(
 
   if (isNonNullObject(payload) && (payload.object === 'response' || Array.isArray(payload.output)
     || (payload.status === 'incomplete' && isRecord(payload.incomplete_details)))) {
-    const toolCalls = collectToolCallsFromResponsesPayload(payload);
+    const toolCalls = collectIndexedToolCallsFromResponsesPayload(payload)
+      .map(({ id, name, item }) => ({ id, name, arguments: responsesToolArguments(item) }));
     const responsesReasoning = parseResponsesReasoning(payload);
     const blocks = responsesContentBlocks(payload.output);
     const refusal = refusalText(blocks);
@@ -1716,7 +1643,7 @@ function parseUpstreamStreamEvent(
   }
 
   if ((type === 'response.output_item.added' || type === 'response.output_item.done') && isNonNullObject(payload.item)) {
-    const outputIndex = extractResponsesOutputIndex(payload);
+    const outputIndex = extractResponsesOutputIndex(payload, -1);
     const item = payload.item;
     if (item.type === 'reasoning') {
       const state = responsesItemState(context, item.id ?? payload.item_id, payload);
@@ -1729,7 +1656,7 @@ function parseUpstreamStreamEvent(
     if (item.type === 'message') {
       const state = responsesItemState(context, item.id ?? payload.item_id, payload);
       const fullText = extractResponsesItemText(item);
-      const novelDelta = responsesTextDelta(context, fullText, item.id ?? payload.item_id, extractResponsesOutputIndex(payload, -1),
+      const novelDelta = responsesTextDelta(context, fullText, item.id ?? payload.item_id, outputIndex,
         type === 'response.output_item.done' ? 'done' : 'snapshot');
       const parsed = consumeThinkTaggedText(context.thinkTagParser, novelDelta);
       return {
@@ -1746,7 +1673,7 @@ function parseUpstreamStreamEvent(
     || type === 'response.custom_tool_call_input.delta' || type === 'response.custom_tool_call_input.done'
   ) {
     const canonicalIndex = resolveResponsesToolCallIndex(context, {
-      outputIndex: extractResponsesOutputIndex(payload),
+      outputIndex: extractResponsesOutputIndex(payload, -1),
       itemId: payload.item_id,
       callId: payload.call_id,
     });
@@ -1761,7 +1688,7 @@ function parseUpstreamStreamEvent(
     // 显式 delta 逐片追加。部分兼容上游在 .delta 事件中仅发送累计快照，按完成快照补差。
     const argumentsDelta = type.endsWith('.delta') && payload.delta != null
       ? stringifyToolInput(payload.delta)
-      : computeNovelResponsesDelta(knownTool.arguments || '', stringifyUnknownValue(snapshot), isFunction) || undefined;
+      : computeNovelResponsesDelta(knownTool.arguments || '', stringifyToolArguments(snapshot), isFunction) || undefined;
     const shouldBackfillId = isNonEmptyString(toolCallId) && !knownTool.id;
     const shouldBackfillName = isNonEmptyString(toolName) && !knownTool.name;
     if (argumentsDelta?.trim()) context.pendingEmptyArguments?.delete(canonicalIndex);
@@ -1790,18 +1717,19 @@ function parseUpstreamStreamEvent(
     const changedTools = new Set<number>();
     const toolCallDeltas = toolCalls
       .map((toolCall, position) => {
-        // 终帧可省略其他调用，不能用压缩后的数组位置覆盖已知 ID。
-        const canonicalIndex = context.responsesToolCallIndexById[`call:${toolCall.id}`]
-          ?? context.responsesToolCallIndexById[`item:${toolCall.id}`]
-          ?? resolveResponsesToolCallIndex(context, { outputIndex: toolCall.outputIndex, callId: toolCall.id });
-        if (toolCall.type === 'custom_tool_call') {
+        const canonicalIndex = resolveResponsesToolCallIndex(context, {
+          outputIndex: toolCall.outputIndex, itemId: toolCall.item.id, callId: toolCall.item.call_id, completed: true,
+        });
+        if (toolCall.item.type === 'custom_tool_call') {
           (context.responsesCustomTools ??= {})[canonicalIndex] = 'done';
         }
         const knownTool = context.toolCalls[canonicalIndex] || {};
         const pending = context.pendingEmptyArguments;
-        if (toolCall.arguments.trim()) pending?.delete(canonicalIndex);
+        const existingArguments = knownTool.arguments || '';
+        const args = responsesToolArguments(toolCall.item, existingArguments);
+        if (args.trim()) pending?.delete(canonicalIndex);
         const argumentsDelta = pending?.has(canonicalIndex) ? '' : computeNovelResponsesDelta(
-          knownTool.arguments || '', toolCall.arguments, toolCall.type === 'function_call',
+          existingArguments, args, toolCall.item.type === 'function_call',
         );
         const shouldBackfillId = !!toolCall.id && !knownTool.id;
         const shouldBackfillName = !!toolCall.name && !knownTool.name;
