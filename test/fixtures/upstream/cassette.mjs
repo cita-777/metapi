@@ -252,6 +252,19 @@ export function serializeCassette(exchanges) {
   return exchanges.map((exchange) => JSON.stringify(exchange)).join('\n') + '\n';
 }
 
+/**
+ * @typedef {{ t: number, event?: string, id?: string, comment?: string, retry?: string, data?: unknown, unterminated?: boolean }} ReplayFrame
+ * @typedef {object} ReplayExchange
+ * @property {number} [v]
+ * @property {number} [seq]
+ * @property {{ method: string, path: string, query?: Record<string, string | string[]>, headers?: Record<string, string>, body?: unknown }} request
+ * @property {{ status: number, headers?: Record<string, string> } & ({ stream: ReplayFrame[], body?: never } | { body: unknown, stream?: never })} response
+ */
+
+/**
+ * @param {string} text
+ * @returns {ReplayExchange[]}
+ */
 export function parseCassette(text) {
   const lines = text.split('\n');
   if (lines.at(-1) === '') lines.pop();
@@ -403,6 +416,8 @@ function toolCount(body) {
  * 回放匹配键：方法、路径、非密钥查询参数、模型、是否流式、对话角色序列和工具数量。
  * 这些决定上游返回什么；提示词正文（已脱敏）、采样参数和请求头不参与匹配，
  * 以免 metapi 补默认值或调整请求头就让回放失效。
+ * @param {ReplayExchange['request']} request
+ * @returns {{ method: string, path: string, query: Record<string, string | string[]>, model: string | null, stream: boolean, roles: string[], tools: number }}
  */
 export function requestKey(request) {
   const body = isObject(request.body) ? request.body : {};
@@ -420,9 +435,13 @@ export function requestKey(request) {
 
 const sameKey = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
-/** 按录制顺序逐条匹配。不匹配的请求不消耗录制；结束时未匹配和未消费都算失败。 */
+/**
+ * 按录制顺序逐条匹配。不匹配的请求不消耗录制；结束时未匹配和未消费都算失败。
+ * @param {ReplayExchange[]} exchanges
+ */
 export function createReplay(exchanges) {
   const expected = exchanges.map((exchange) => ({ exchange, key: requestKey(exchange.request) }));
+  /** @type {{ reason?: string, request: ReturnType<typeof requestKey>, expected: { seq?: number, request: ReturnType<typeof requestKey> } | null }[]} */
   const unmatched = [];
   let cursor = 0;
   return {

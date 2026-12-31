@@ -1,6 +1,6 @@
 import { sseData, streamedText, useProxyConformance } from '../../test-fixtures/proxyConformance.js';
 import { fileURLToPath } from 'node:url';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, assert, expect, it, vi } from 'vitest';
 import { assertReplayComplete, loadCassette, requestKey } from '../../../../test/fixtures/upstream/cassette.mjs';
 import { startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
 
@@ -17,10 +17,17 @@ afterEach(async () => {
 async function replay(name: string, platform: string) {
   const file = fileURLToPath(new URL(`../../../../test/fixtures/upstream/cassettes/${name}.jsonl`, import.meta.url));
   const exchanges = loadCassette(file);
+  const sourceModel = requestKey(exchanges[0].request).model;
+  assert(typeof sourceModel === 'string', '录制的首条请求必须带有模型名');
   const started = await startMockUpstream({ replay: exchanges });
   upstream = started;
-  const created = await harness.fixture(platform, [{ url: started.url, sourceModel: requestKey(exchanges[0].request).model }]);
-  return { ...created, channelId: created.channelIds[0], report: () => started.replayReport() };
+  const created = await harness.fixture(platform, [{ url: started.url, sourceModel }]);
+  function report() {
+    const result = started.replayReport();
+    assert.isDefined(result);
+    return result;
+  }
+  return { ...created, channelId: created.channelIds[0], report };
 }
 
 it('replays an OpenAI chat stream with content, usage and billing', async () => {

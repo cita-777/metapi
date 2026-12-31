@@ -1,4 +1,5 @@
 import { responseText, useProxyConformance } from '../../test-fixtures/proxyConformance.js';
+import { getRequiredRow, parseStoredJson } from '../../test-fixtures/tempDb.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { eq } from 'drizzle-orm';
@@ -51,7 +52,7 @@ type Fixture = Awaited<ReturnType<typeof fixture>>;
 
 async function addSiteAddresses() {
   const { db, schema } = await import('../../db/index.js');
-  const { id: siteId } = (await db.select().from(schema.sites).where(eq(schema.sites.url, url)).get())!;
+  const { id: siteId } = await getRequiredRow(db.select().from(schema.sites).where(eq(schema.sites.url, url)));
   await db.insert(schema.siteApiEndpoints).values([0, 1].map((sortOrder) => ({
     siteId, url: `${url}/api-${sortOrder}`, sortOrder,
   }))).run();
@@ -111,6 +112,12 @@ async function expectKeyCost(created: Fixture, usedCost: number) {
 async function checkOutcome(created: Fixture, reason: 'upstream_error' | 'completed' | 'client_abort' | 'timeout', {
   metered = true, stream = true, sseUpstream = true, sseDownstream = stream,
   httpStatus = { upstream_error: 502, completed: 200, client_abort: 499, timeout: 504 }[reason],
+}: {
+  metered?: boolean;
+  stream?: boolean;
+  sseUpstream?: boolean;
+  sseDownstream?: boolean;
+  httpStatus?: number;
 } = {}) {
   const { db, schema } = await import('../../db/index.js');
   await vi.waitFor(async () => expect(await created.logs()).toHaveLength(1), { interval: 10 });
@@ -130,7 +137,7 @@ async function checkOutcome(created: Fixture, reason: 'upstream_error' | 'comple
   });
   if (metered) {
     expect(log.estimatedCost).toBeCloseTo(0.000008, 10);
-    expect(JSON.parse(log.billingDetails!)).toMatchObject({ usage, breakdown: { totalCost: log.estimatedCost } });
+    expect(parseStoredJson(log.billingDetails)).toMatchObject({ usage, breakdown: { totalCost: log.estimatedCost } });
   }
   await expectKeyCost(created, log.estimatedCost ?? 0);
   const channel = await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, created.channelIds[0])).get();
@@ -198,7 +205,7 @@ it.each(['internal', 'aggregate'] as const)('Antigravity 错误流在 %s 路径�
   expect(log).toMatchObject({
     status: 'failed', promptTokens: 19, completionTokens: 9, totalTokens: 28, estimatedCost: 0.000056,
   });
-  expect(JSON.parse(log.billingDetails!).usage).toMatchObject({ billablePromptTokens: 14, cacheReadTokens: 5 });
+  expect(parseStoredJson(log.billingDetails)).toMatchObject({ usage: { billablePromptTokens: 14, cacheReadTokens: 5 } });
   await expectKeyCost(created, 0.000056);
 });
 

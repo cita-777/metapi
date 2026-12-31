@@ -1,7 +1,7 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { createRouteApp, getRequiredRow, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { eq } from 'drizzle-orm';
-import type { RemoteCallback } from 'drizzle-orm/sqlite-proxy';
+import { RemotePreparedQuery } from 'drizzle-orm/sqlite-proxy';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
 let base: string;
@@ -89,11 +89,12 @@ async function setupSource(manual = false) {
 async function rebuildWithConcurrentChange(change: () => Promise<void>) {
   const { db, schema } = await import('../../db/index.js');
   const snapshot = db.select().from(schema.routeChannels).toSQL().sql;
-  const session: { client: RemoteCallback } = db.session;
-  const query = session.client;
-  const hook = vi.spyOn(session, 'client').mockImplementation(async (sql, params, method) => {
-    const result = await query(sql, params, method);
-    if (sql === snapshot) {
+  const { all } = RemotePreparedQuery.prototype;
+  const hook = vi.spyOn(RemotePreparedQuery.prototype, 'all').mockImplementation(async function (
+    this: typeof RemotePreparedQuery.prototype, values,
+  ) {
+    const result = await all.call(this, values);
+    if (this.getQuery().sql === snapshot) {
       hook.mockRestore();
       await change();
     }
@@ -129,7 +130,7 @@ it.each([true, false])('旧重建不会删除新重建刚补回的自动通道�
 it.each([true, false])('重建期间改为手动的通道保留权重（有其他候选=%s）', async (hasCandidate) => {
   const { db, schema } = await import('../../db/index.js');
   const { account, site, source } = await setupSource();
-  const channel = await db.select().from(schema.routeChannels).get();
+  const channel = await getRequiredRow(db.select().from(schema.routeChannels));
   if (hasCandidate) {
     const other = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: '', apiToken: 'mock-other' }).returning().get();
     await db.insert(schema.modelAvailability).values({ accountId: other.id, modelName: source.modelPattern, available: true }).run();

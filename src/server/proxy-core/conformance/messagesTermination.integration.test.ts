@@ -1,4 +1,5 @@
 import { sseData, useProxyConformance } from '../../test-fixtures/proxyConformance.js';
+import { parseStoredJson } from '../../test-fixtures/tempDb.js';
 import { parseProxyLogMetadata, type StreamEndReason } from '../../../shared/proxyLogMeta.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { eq } from 'drizzle-orm';
@@ -88,7 +89,7 @@ async function fixture(platform: keyof typeof pathsByPlatform, onRequest: (respo
     if (httpStatus === 200) {
       expect(meta.usageSource).toBe('upstream');
       expect(log).toMatchObject({ ...usage, estimatedCost: 0.000008 });
-      expect(JSON.parse(log.billingDetails)).toMatchObject({ usage, breakdown: { totalCost: log.estimatedCost } });
+      expect(parseStoredJson(log.billingDetails)).toMatchObject({ usage, breakdown: { totalCost: log.estimatedCost } });
     } else {
       expect(log.estimatedCost ?? 0).toBe(0);
       expect(log.totalTokens ?? 0).toBe(0);

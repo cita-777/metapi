@@ -16,16 +16,16 @@ const handleChatSurfaceRequestMock = vi.fn(async (_request, reply, downstreamFor
 const ensureResponsesWebsocketTransportMock = vi.fn();
 
 vi.mock('../../proxy-core/surfaces/openAiResponsesSurface.js', () => ({
-  handleOpenAiResponsesSurfaceRequest: (...args: unknown[]) => handleOpenAiResponsesSurfaceRequestMock(...args),
+  handleOpenAiResponsesSurfaceRequest: handleOpenAiResponsesSurfaceRequestMock,
 }));
 
 vi.mock('../../proxy-core/surfaces/chatSurface.js', () => ({
-  handleChatSurfaceRequest: (...args: unknown[]) => handleChatSurfaceRequestMock(...args),
+  handleChatSurfaceRequest: handleChatSurfaceRequestMock,
   handleClaudeCountTokensSurfaceRequest: vi.fn(),
 }));
 
 vi.mock('./responsesWebsocket.js', () => ({
-  ensureResponsesWebsocketTransport: (...args: unknown[]) => ensureResponsesWebsocketTransportMock(...args),
+  ensureResponsesWebsocketTransport: ensureResponsesWebsocketTransportMock,
 }));
 
 describe('proxy route aliases', () => {

@@ -1,8 +1,8 @@
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { getRequiredRow, migrateTestDb } from '../test-fixtures/tempDb.js';
 import { fetchMock } from '../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, assert, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
 const { fetch: transport } = await vi.importActual<typeof import('undici')>('undici');
 let app: FastifyInstance;
@@ -249,11 +249,8 @@ it.each([false, true])(
     expect(requests).toBe(1);
     await vi.waitFor(async () => {
       const logs = await database.db.select().from(database.schema.proxyLogs).all();
-      const key = await database.db
-        .select()
-        .from(database.schema.downstreamApiKeys)
-        .where(eq(database.schema.downstreamApiKeys.id, keyId))
-        .get();
+      const key = await getRequiredRow(database.db.select().from(database.schema.downstreamApiKeys)
+        .where(eq(database.schema.downstreamApiKeys.id, keyId)));
       expect(logs).toHaveLength(1);
       expect(logs[0]).toMatchObject({
         downstreamApiKeyId: keyId,
@@ -263,9 +260,10 @@ it.each([false, true])(
         completionTokens: 10,
         totalTokens: 50,
       });
-      expect(logs[0]?.estimatedCost).toBeGreaterThan(0);
+      assert(typeof logs[0].estimatedCost === 'number');
+      expect(logs[0].estimatedCost).toBeGreaterThan(0);
       expect(key).toMatchObject({ usedRequests: 1 });
-      expect(key.usedCost).toBeCloseTo(logs[0]!.estimatedCost!, 10);
+      expect(key.usedCost).toBeCloseTo(logs[0].estimatedCost, 10);
       expect(
         await database.db
           .select()

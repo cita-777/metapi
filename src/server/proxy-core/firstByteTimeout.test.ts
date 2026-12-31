@@ -1,4 +1,5 @@
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { Response } from 'undici';
+import { assert, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { parseProxyUsage } from '../services/proxyUsageParser.js';
 import { createLogicalRequestLifecycle, runWithLogicalRequest } from './logicalRequestLifecycle.js';
@@ -33,9 +34,9 @@ describe('fetchWithObservedFirstByte', () => {
     const headers = Promise.withResolvers<Response>();
     const reading = Promise.withResolvers<void>();
     const cancel = vi.fn();
-    let body!: ReadableStreamDefaultController<Uint8Array>;
+    const body = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
     const response = new Response(new ReadableStream<Uint8Array>({
-      start(controller) { body = controller; },
+      start(controller) { body.resolve(controller); },
       pull() { reading.resolve(); },
       cancel,
     }, { highWaterMark: 0 }));
@@ -45,7 +46,7 @@ describe('fetchWithObservedFirstByte', () => {
     lifecycle.terminate('client_abort');
     // 让已返回的响应交给读取方。若未取消，关闭模拟流让断言立即报告错误。
     await Promise.resolve();
-    if (!cancel.mock.calls.length) body.close();
+    if (!cancel.mock.calls.length) (await body.promise).close();
     await expect(request).rejects.toBe(lifecycle.signal.reason);
     expect(cancel).toHaveBeenCalledTimes(1);
   });
@@ -64,9 +65,8 @@ describe('fetchWithObservedFirstByte', () => {
 
     const meta = getObservedResponseMeta(response);
     expect(meta?.timedOutBeforeFirstByte).toBe(false);
-    expect(meta?.firstByteLatencyMs).not.toBeNull();
-    expect((meta?.firstByteLatencyMs || 0)).toBeGreaterThanOrEqual(0);
-    expect((meta?.firstByteLatencyMs || 0)).toBeLessThan(100);
+    expect(meta?.firstByteLatencyMs).toBeGreaterThanOrEqual(0);
+    expect(meta?.firstByteLatencyMs).toBeLessThan(100);
   });
 
   it('returns a synthetic timeout response when upstream sends no first byte before the deadline', async () => {
@@ -97,7 +97,8 @@ describe('fetchWithObservedFirstByte', () => {
     const pending = Promise.withResolvers<Response>();
     const result = fetchWithObservedFirstByte((signal) => {
       const finish = () => pending.resolve(Object.assign(new Response('partial', { status: 502 }), { aggregateFailure }));
-      signal!.addEventListener('abort', () => mode === 'sync' ? finish() : setTimeout(finish, 1));
+      assert.isDefined(signal);
+      signal.addEventListener('abort', () => mode === 'sync' ? finish() : setTimeout(finish, 1));
       return pending.promise;
     }, { firstByteTimeoutMs: 10 });
     await vi.advanceTimersByTimeAsync(11);
@@ -115,7 +116,8 @@ describe('fetchWithObservedFirstByte', () => {
     const pending = Promise.withResolvers<Response>();
     const settled = vi.fn();
     const result = fetchWithObservedFirstByte((signal) => {
-      if (mode === 'immediate') signal!.addEventListener('abort', () => pending.reject(signal!.reason));
+      assert.isDefined(signal);
+      if (mode === 'immediate') signal.addEventListener('abort', () => pending.reject(signal.reason));
       return pending.promise;
     }, { firstByteTimeoutMs: 10 }).then(settled);
     await vi.advanceTimersByTimeAsync(mode === 'immediate' ? 10 : 10 + 25);
