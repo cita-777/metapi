@@ -20,7 +20,6 @@ import { NO_ICON, RouteAvatar, brandIconValue } from './RouteAvatar';
 import { getAllBrands } from '../../../../components/brandRegistry';
 import { BrandAvatar } from '@/components/shared/BrandAvatar';
 import {
-  ACCOUNT_STATES,
   ROUTE_MODES,
   buildChannelPriorityBuckets,
   channelName,
@@ -248,7 +247,7 @@ export function RouteInspector({
         label: channelName(draft, c),
         description: [
           siteBeside(c.name, c.site),
-          isReachable(c, c) ? '' : c.expired ? t('凭据已失效') : t('已停用'),
+          isReachable(c, c) ? '' : c.status === 'expired' ? t('凭据已失效') : t('已停用'),
         ]
           .filter(Boolean)
           .join('，'),
@@ -259,7 +258,7 @@ export function RouteInspector({
   const connectionOf = (channel: RouteChannel): RouteConnection | undefined => {
     const account = accounts.find(({ id }) => id === channel.accountId);
     const kept = account && opened.connById.get(channel.connId);
-    const connection = connById.get(channel.connId) ?? (kept && { ...kept, ...ACCOUNT_STATES[account.status] });
+    const connection = connById.get(channel.connId) ?? (kept && { ...kept, status: account.status });
     if (!connection || connection.tokenId === channel.tokenId) return connection;
     // 换过令牌还没有保存，按新的令牌写。
     const chosen = candidates.find(

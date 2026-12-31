@@ -69,8 +69,8 @@ export function ModelInspector({
   );
   const routes = routesByModelId.get(model.id) ?? [];
   // 凭据失效的连接要先更新凭据，直接启用不起作用。
-  const stopped = connections.filter((conn) => conn.status !== 'ok' && !conn.expired);
-  const running = connections.filter((conn) => conn.status === 'ok');
+  const stopped = connections.filter((conn) => conn.status === 'disabled');
+  const running = connections.filter((conn) => conn.status === 'active');
   const flipAll = (picked: readonly ModelConnection[], on: boolean) =>
     void flipPicked(
       power,
@@ -288,7 +288,7 @@ export function ModelInspector({
                       </span>
                     )}
                   </span>
-                  {conn.expired ? (
+                  {conn.status === 'expired' ? (
                     <Button asChild size="xs" variant="secondary" className="shrink-0">
                       <Link to={editConnectionPath(conn.id)}>更新凭据</Link>
                     </Button>

@@ -3,8 +3,8 @@ import type { ModelConnection } from './useModelsResources';
 
 /** 这个连接现在能不能提供这个模型。 */
 export function accessLamp(connection: ModelConnection): Pick<LampItem, 'state' | 'status'> {
-  if (connection.expired) return { state: 'error', status: '凭据已失效' };
-  if (connection.status !== 'ok') return { state: 'off', status: '已停用' };
+  if (connection.status === 'expired') return { state: 'error', status: '凭据已失效' };
+  if (connection.status !== 'active') return { state: 'off', status: '已停用' };
   if (connection.available) return { state: 'on', status: '可用' };
   return { state: 'warn', status: connection.siteOff ? '站点已停用' : '暂时不可用' };
 }

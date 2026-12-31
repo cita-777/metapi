@@ -3,7 +3,7 @@ import { api, type MarketplaceModel, type RouteSummary } from '../../../../api';
 import { useDomainResource } from '@/app/domainResources';
 import { useSwitches } from '@/components/shared/useSwitches';
 import { resolveBrand } from '@/lib/modelPresentation';
-import type { Status } from '@/types';
+import { normalizeAccountStatus, type AccountStatus } from '../management/connectionState';
 import { modelNamesByRoute } from '../management/modelRoutes';
 import { useI18n } from '../../../../i18n';
 import { connectionNamer, readConnections, type ConnectionNamer } from '../management/connectionNames';
@@ -25,9 +25,7 @@ export type ModelConnection = {
   siteId: string;
   platform: string;
   type: 'API Key' | '账号' | 'OAuth';
-  status: Status;
-  /** 凭据已失效，要先更新凭据才能启用。 */
-  expired: boolean;
+  status: AccountStatus;
   /** 站点停用时，连接启用了也不能用。 */
   siteOff: boolean;
   latency: number | null;
@@ -89,7 +87,7 @@ export function projectAccess(
   for (const { id, detail } of models) {
     if (detail.accounts.length === 0) continue;
     const connections = detail.accounts.map((account): ModelConnection => {
-      const status = states.get(account.id)?.now;
+      const status = normalizeAccountStatus(states.get(account.id)?.now);
       return {
         id: String(account.id),
         name: nameOf(account.id, account.username),
@@ -101,8 +99,7 @@ export function projectAccess(
           : account.credentialMode === 'apikey'
             ? 'API Key'
             : '账号',
-        status: status === 'active' ? 'ok' : status === 'expired' ? 'error' : 'off',
-        expired: status === 'expired',
+        status,
         siteOff: account.siteStatus === 'disabled',
         latency: account.latency,
         balance: account.balance,

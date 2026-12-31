@@ -14,7 +14,7 @@ it('保留缺失的价格和上下文，停用的连接仍能用编号区分', (
   const nameOf = connectionNamer([{ id: 7, displayName: '备用站 #2', username: null }]);
   expect(projectAccess(result.models, accountsOf(result.models), nameOf).get('known-model')).toMatchObject({
     activeCount: 0,
-    connections: [{ id: '7', name: '备用站 #2', status: 'off', balance: null }],
+    connections: [{ id: '7', name: '备用站 #2', status: 'disabled', balance: null }],
   });
 });
 

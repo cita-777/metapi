@@ -109,20 +109,20 @@ describe('优先级分档', () => {
 });
 
 describe('通道状态', () => {
-  const ok = { status: 'ok', expired: false } as const;
+  const ok = { status: 'active' } as const;
 
   it('先说需要处理的问题，再看服务端的判断', () => {
     const route = decided(candidate(1, { eligible: false, reason: '冷却中' }));
     const [item] = route.channels;
     expect(channelStatus(route, item!, undefined)).toEqual({ state: 'error', status: '连接已移除' });
-    expect(channelStatus(route, item!, { status: 'error', expired: true })).toEqual({ state: 'error', status: '凭据已失效' });
+    expect(channelStatus(route, item!, { status: 'expired' })).toEqual({ state: 'error', status: '凭据已失效' });
     expect(channelStatus(route, { ...item!, on: false }, ok)).toEqual({ state: 'off', status: '已停用' });
-    expect(channelStatus(route, item!, { status: 'off', expired: false })).toEqual({ state: 'off', status: '连接已停用' });
+    expect(channelStatus(route, item!, { status: 'disabled' })).toEqual({ state: 'off', status: '连接已停用' });
     expect(channelStatus(route, item!, ok)).toEqual({ state: 'warn', status: '冷却中' });
   });
 
   it('会话凭据失效时，指定了令牌的通道照常能用', () => {
-    const expired = { status: 'error', expired: true } as const;
+    const expired = { status: 'expired' } as const;
     const connections = new Map([['channel:1', expired as RouteConnection]]);
     const withToken = { ...decided(candidate(1)), channels: [channel('1', 0, { tokenId: 3 })] };
     expect(channelStatus(withToken, withToken.channels[0]!, expired)).toEqual({ state: 'on', status: '可用' });

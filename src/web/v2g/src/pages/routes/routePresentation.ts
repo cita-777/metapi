@@ -4,7 +4,8 @@ import type { RoutingPreset, RouteWritePayload } from '../../../../api';
 import { createUuid } from '../../../../browser';
 import { siteBeside } from '../../../../domain/connectionLabel';
 import type { LampState } from '@/components/shared/Lamps';
-import type { Status } from '@/types';
+import type { AccountStatus } from '../management/connectionState';
+
 export { brandKeyOf, buildBrandFacets } from '@/lib/modelPresentation';
 export type Strategy = 'weighted' | 'round_robin' | 'stable_first';
 export type RouteChannel = {
@@ -31,9 +32,7 @@ export type RouteConnection = {
   token?: string | null;
   site: string;
   platform: string;
-  status: Status;
-  /** 凭据已失效，要先更新凭据才能启用。 */
-  expired: boolean;
+  status: AccountStatus;
   latency: number;
   balance: number | null;
   models: string[];
@@ -81,12 +80,7 @@ export type RouteItem = {
 export type RouteAccount = {
   id: number;
   name: string;
-  status: 'active' | 'expired' | 'disabled';
-};
-export const ACCOUNT_STATES: Record<RouteAccount['status'], Pick<RouteConnection, 'status' | 'expired'>> = {
-  active: { status: 'ok', expired: false },
-  expired: { status: 'error', expired: true },
-  disabled: { status: 'off', expired: false },
+  status: AccountStatus;
 };
 export const STRATEGIES: Record<Strategy, { label: string; desc: string }> = {
   weighted: {
@@ -155,20 +149,20 @@ function reasonNow(reason: string): string | null {
 /** 服务端还会不会用这个连接。指定了令牌的通道只用令牌调用，会话凭据失效了也照常能用。 */
 export function isReachable(
   { tokenId }: Pick<RouteChannel, 'tokenId'>,
-  { status, expired }: Pick<RouteConnection, 'status' | 'expired'>,
+  { status }: Pick<RouteConnection, 'status'>,
 ): boolean {
-  return status === 'ok' || (expired && tokenId !== null);
+  return status === 'active' || (status === 'expired' && tokenId !== null);
 }
 
 /** 一条通道的灯：亮=可用，琥珀=冷却或最近失败，红=要处理，暗=停用。 */
 export function channelStatus(
   route: RouteItem,
   channel: RouteChannel,
-  connection: Pick<RouteConnection, 'status' | 'expired'> | undefined,
+  connection: Pick<RouteConnection, 'status'> | undefined,
 ): { state: LampState; status: string } {
   if (!connection) return { state: 'error', status: '连接已移除' };
   const reachable = isReachable(channel, connection);
-  if (!reachable && connection.expired) return { state: 'error', status: '凭据已失效' };
+  if (!reachable && connection.status === 'expired') return { state: 'error', status: '凭据已失效' };
   if (!channel.on) return { state: 'off', status: '已停用' };
   if (!reachable) return { state: 'off', status: '连接已停用' };
   const candidate = candidateOf(route, channel);
