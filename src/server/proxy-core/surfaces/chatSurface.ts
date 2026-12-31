@@ -1,12 +1,13 @@
 import { createConversationAttemptLog } from './conversationAttemptLog.js';
 import { usesPlainApiKey } from '../originalContent.js';
 import { decideOriginalResponse, originalJsonFailure, responseDebugDecision, sendOriginalJson } from '../originalResponse.js';
+import { createSurfaceStreamReader, createSurfaceStreamWriter } from './surfaceStreamWriter.js';
 import { handleOriginalConversationStream } from './originalResponseStream.js';
 import { prepareOriginalRequest } from '../originalRequest.js';
 import { runProxyBestEffort } from '../proxyAccounting.js';
 import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { withoutConnectionHeaders } from '../../shared/headers.js';
-import { isDeepStrictEqual, TextDecoder } from 'node:util';
+import { isDeepStrictEqual } from 'node:util';
 import {
   acquireConversationChannelLease,
   handleConversationFailure,
@@ -472,68 +473,31 @@ export async function handleChatSurfaceRequest(
         continue;
       }
 
-      const failureContext = {
+      const attemptContext = {
         selected, requestedModel, modelName, retryCount, isStream, firstByteLatencyMs,
         requestStartedAtMs: startTime, upstreamPath: successfulUpstreamPath, upstreamHeaders: upstream.headers,
         recordDownstreamCost: (cost: number) => recordDownstreamCostUsage(request, cost),
       };
       if (isStream) {
         const upstreamContentType = (upstream.headers.get('content-type') || '').toLowerCase();
-        let streamStarted = false;
+        let writer: ReturnType<typeof createSurfaceStreamWriter> | undefined;
         const startSseResponse = () => {
-          if (streamStarted) return;
-          streamStarted = true;
+          if (writer) return writer;
+          writer = createSurfaceStreamWriter(reply.raw);
           reply.hijack();
           reply.raw.statusCode = 200;
           reply.raw.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
           reply.raw.setHeader('Cache-Control', 'no-cache, no-transform');
           reply.raw.setHeader('Connection', 'keep-alive');
           reply.raw.setHeader('X-Accel-Buffering', 'no');
+          return writer;
         };
 
         let parsedUsage = parseProxyUsage(null);
         let upstreamUsagePresent = false;
-        const recordStreamFailure = (message: string | null, latencyMs: number, runtimeFailureStatus?: number) =>
-          failureToolkit.recordStreamFailure({
-            ...failureContext, parsedUsage, upstreamUsagePresent, errorMessage: message, latencyMs, runtimeFailureStatus,
-            downstreamEnded: reply.raw.writableEnded,
-          });
-        const recordStreamSuccess = async (latencyMs: number) => {
-          await recordSurfaceSuccess({
-            selected,
-            requestedModel,
-            modelName,
-            parsedUsage,
-            upstreamUsagePresent,
-            upstreamHeaders: upstream.headers,
-            requestStartedAtMs: startTime,
-            isStream: true,
-            downstreamEnded: reply.raw.writableEnded,
-            firstByteLatencyMs,
-            latencyMs,
-            retryCount,
-            upstreamPath: successfulUpstreamPath,
-            logSuccess: failureToolkit.log,
-            recordDownstreamCost: (estimatedCost) => {
-              recordDownstreamCostUsage(request, estimatedCost);
-            },
-            bestEffortMetrics: {
-              errorLabel: '[proxy/chat] failed to record success metrics',
-            },
-          });
-        };
-
-        const writeLines = (lines: string[]) => {
-          startSseResponse();
-          for (const line of lines) {
-            reply.raw.write(line);
-          }
-        };
         const streamResponse = {
           end() {
-            if (streamStarted) {
-              reply.raw.end();
-            }
+            if (writer) reply.raw.end();
           },
         };
         const streamSession = openAiChatTransformer.proxyStream.createSession({
@@ -551,199 +515,89 @@ export async function handleChatSurfaceRequest(
               parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(payload));
             }
           },
-          writeLines,
-          writeRaw: (chunk) => {
-            startSseResponse();
-            reply.raw.write(chunk);
+          writeLines(lines) {
+            const output = startSseResponse();
+            for (const line of lines) output.write(line);
           },
+          writeRaw: (chunk) => startSseResponse().write(chunk),
         });
-        let rawText = '';
-        if (!upstreamContentType.includes('text/event-stream')) {
-          const fallbackText = await readRuntimeResponseText(upstream);
-          rawText = fallbackText;
-          if (looksLikeResponsesSseText(fallbackText)) {
-            failureToolkit.dispatchTrace.markSse();
-            const streamResult = await streamSession.run(
-              createSingleChunkStreamReader(fallbackText),
-              streamResponse,
-            ).catch((error) =>
-              handleSurfaceStreamReadError(error, reply.raw.headersSent));
-            const latency = Date.now() - startTime;
-            if (streamResult.status === 'failed') {
-              clearSurfaceStickyChannel({
-                stickySessionKey,
-                selected,
-              });
-              await recordStreamFailure(streamResult.errorMessage, latency);
-              await finalizeDebugFailure(502, {
-                error: {
-                  message: streamResult.errorMessage,
-                  type: 'stream_error',
-                },
-              }, successfulUpstreamPath);
-              if (!streamStarted) {
-                return reply.code(502).send({
-                  error: {
-                    message: streamResult.errorMessage,
-                    type: 'upstream_error',
-                  },
-                });
-              }
-              return;
-            }
-            await recordStreamSuccess(latency);
-            await finalizeDebugSuccess(
-              200,
-              successfulUpstreamPath,
-              buildSurfaceProxyDebugResponseHeaders(upstream),
-              debugTrace?.options.captureStreamChunks
-                ? fallbackText
-                : {
-                  stream: true,
-                  usage: parsedUsage,
-                },
-            );
-            bindSurfaceStickyChannel({
-              stickySessionKey,
-              selected,
-            });
-            return;
-          }
-          let fallbackData: unknown = null;
-          try {
-            fallbackData = JSON.parse(fallbackText);
-          } catch {
-            fallbackData = fallbackText;
-          }
-          upstreamUsagePresent = upstreamUsagePresent || hasProxyUsagePayload(fallbackData);
-          parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(fallbackData));
-          const latency = Date.now() - startTime;
-          const failure = detectProxyFailure({ rawText, usage: parsedUsage });
-          if (failure) {
-            const result = await handleDetectedConversationFailure({
-              ...failureContext, failure, latencyMs: latency, parsedUsage, upstreamUsagePresent,
-              failureToolkit, stickySessionKey, forcedChannelId,
-            });
-            if (result.retry) {
-              lastRetryFailure = result.failure;
-              retryCount += 1;
-              continue;
-            }
-            await finalizeDebugFailure(result.failure.status, result.failure.payload, successfulUpstreamPath);
-            return reply.code(result.failure.status).send(result.failure.payload);
-          }
 
-          const streamResult = streamSession.consumeUpstreamFinalPayload(fallbackData, typeof fallbackData === 'string' ? fallbackData : '', streamResponse);
-          if (streamResult.status === 'failed') {
-            clearSurfaceStickyChannel({
-              stickySessionKey,
-              selected,
-            });
-            await recordStreamFailure(streamResult.errorMessage, latency, 502);
-            await finalizeDebugFailure(502, {
-              error: {
-                message: streamResult.errorMessage,
-                type: 'stream_error',
-              },
-            }, successfulUpstreamPath);
-            if (!streamStarted) {
-              return reply.code(502).send({
-                error: {
-                  message: streamResult.errorMessage,
-                  type: 'upstream_error',
-                },
-              });
-            }
-            return;
-          }
-          await recordStreamSuccess(latency);
-          await finalizeDebugSuccess(
-            200,
-            successfulUpstreamPath,
-            buildSurfaceProxyDebugResponseHeaders(upstream),
-            debugTrace?.options.captureStreamChunks
-              ? fallbackText
-              : {
-                stream: true,
-                usage: parsedUsage,
-              },
+        let streamResult: Awaited<ReturnType<typeof streamSession.run>>;
+        let rawText: string;
+        let latency: number;
+        let runtimeFailureStatus: number | undefined = 502;
+        if (upstreamContentType.includes('text/event-stream')) {
+          const stream = createSurfaceStreamReader(
+            getRuntimeResponseReader(upstream),
+            // Messages 发出 message_stop 后还会读取相邻的用量帧，此时下游已正常结束。
+            () => reply.raw.writableEnded ? undefined : writer?.waitForDrain(),
+            debugTrace?.options.captureStreamChunks,
           );
-          bindSurfaceStickyChannel({
-            stickySessionKey,
-            selected,
-          });
-          return;
-        } else {
-          const baseReader = getRuntimeResponseReader(upstream);
-          const decoder = new TextDecoder();
-          const reader = baseReader
-            ? {
-              async read() {
-                const result = await baseReader.read();
-                if (debugTrace?.options.captureStreamChunks && result.value) {
-                  rawText += decoder.decode(result.value, { stream: true });
-                }
-                return result;
-              },
-              async cancel(reason?: unknown) {
-                return baseReader.cancel(reason);
-              },
-              releaseLock() {
-                return baseReader.releaseLock();
-              },
-            }
-            : baseReader;
-          const streamResult = await streamSession.run(reader, streamResponse).catch((error) =>
+          streamResult = await streamSession.run(stream.reader, streamResponse).catch((error) =>
             handleSurfaceStreamReadError(error, reply.raw.headersSent));
-          rawText += decoder.decode();
-
-          const latency = Date.now() - startTime;
-          if (streamResult.status === 'failed') {
-            clearSurfaceStickyChannel({
-              stickySessionKey,
-              selected,
-            });
-            await recordStreamFailure(streamResult.errorMessage, latency, 502);
-            await finalizeDebugFailure(502, {
-              error: {
-                message: streamResult.errorMessage,
-                type: 'stream_error',
-              },
-            }, successfulUpstreamPath);
-            if (!streamStarted) {
-              return reply.code(502).send({
-                error: {
-                  message: streamResult.errorMessage,
-                  type: 'upstream_error',
-                },
-              });
+          rawText = stream.capturedText();
+          latency = Date.now() - startTime;
+        } else {
+          rawText = await readRuntimeResponseText(upstream);
+          if (looksLikeResponsesSseText(rawText)) {
+            failureToolkit.dispatchTrace.markSse();
+            runtimeFailureStatus = undefined;
+            streamResult = await streamSession.run(createSingleChunkStreamReader(rawText), streamResponse)
+              .catch((error) => handleSurfaceStreamReadError(error, reply.raw.headersSent));
+            latency = Date.now() - startTime;
+          } else {
+            let fallbackData: unknown;
+            try {
+              fallbackData = JSON.parse(rawText);
+            } catch {
+              fallbackData = rawText;
             }
-            return;
+            upstreamUsagePresent = upstreamUsagePresent || hasProxyUsagePayload(fallbackData);
+            parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(fallbackData));
+            latency = Date.now() - startTime;
+            const failure = detectProxyFailure({ rawText, usage: parsedUsage });
+            if (failure) {
+              const result = await handleDetectedConversationFailure({
+                ...attemptContext, failure, latencyMs: latency, parsedUsage, upstreamUsagePresent,
+                failureToolkit, stickySessionKey, forcedChannelId,
+              });
+              if (result.retry) {
+                lastRetryFailure = result.failure;
+                retryCount += 1;
+                continue;
+              }
+              await finalizeDebugFailure(result.failure.status, result.failure.payload, successfulUpstreamPath);
+              return reply.code(result.failure.status).send(result.failure.payload);
+            }
+            streamResult = streamSession.consumeUpstreamFinalPayload(
+              fallbackData, typeof fallbackData === 'string' ? fallbackData : '', streamResponse,
+            );
           }
-
-          // Once SSE has been hijacked and streamed downstream, we can no longer
-          // safely fall back to an HTTP error response or retry by switching the
-          // channel mid-flight. Stream-level failures must be handled in-band by
-          // the proxy stream session itself.
         }
 
-        const latency = Date.now() - startTime;
-        await recordStreamSuccess(latency);
-        await finalizeDebugSuccess(
-          200,
-          successfulUpstreamPath,
-          buildSurfaceProxyDebugResponseHeaders(upstream),
-          debugTrace?.options.captureStreamChunks
-            ? rawText
-            : {
-              stream: true,
-              usage: parsedUsage,
-            },
-        );
-        bindSurfaceStickyChannel({
-          stickySessionKey,
-          selected,
+        if (streamResult.status === 'failed') {
+          clearSurfaceStickyChannel({ stickySessionKey, selected });
+          const message = streamResult.errorMessage;
+          await failureToolkit.recordStreamFailure({
+            ...attemptContext, parsedUsage, upstreamUsagePresent, errorMessage: message, latencyMs: latency,
+            runtimeFailureStatus, downstreamEnded: reply.raw.writableEnded,
+          });
+          await finalizeDebugFailure(502, { error: { message, type: 'stream_error' } }, successfulUpstreamPath);
+          // 一旦接管下游流，只能在流内报错，不能再返回 HTTP 错误或换通道重试。
+          if (!writer) return reply.code(502).send({ error: { message, type: 'upstream_error' } });
+          return;
+        }
+        await recordSurfaceSuccess({
+          ...attemptContext, parsedUsage, upstreamUsagePresent, latencyMs: latency,
+          downstreamEnded: reply.raw.writableEnded,
+          logSuccess: failureToolkit.log,
+          bestEffortMetrics: { errorLabel: '[proxy/chat] failed to record success metrics' },
         });
+        await finalizeDebugSuccess(
+          200, successfulUpstreamPath, buildSurfaceProxyDebugResponseHeaders(upstream),
+          debugTrace?.options.captureStreamChunks ? rawText : { stream: true, usage: parsedUsage },
+        );
+        bindSurfaceStickyChannel({ stickySessionKey, selected });
         return;
       }
 
@@ -779,7 +633,7 @@ export async function handleChatSurfaceRequest(
         ?? (original ? originalJsonFailure(upstreamData) : finalResponseFailure(upstreamData));
       if (failure) {
         const result = await handleDetectedConversationFailure({
-          ...failureContext, failure, latencyMs: latency, parsedUsage, upstreamUsagePresent,
+          ...attemptContext, failure, latencyMs: latency, parsedUsage, upstreamUsagePresent,
           failureToolkit, stickySessionKey, forcedChannelId,
         });
         if (result.retry) {

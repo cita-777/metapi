@@ -3,11 +3,11 @@ import { decideOriginalResponse, originalJsonFailure, sendOriginalJson } from '.
 import { handleOriginalConversationStream } from './originalResponseStream.js';
 import { prepareOriginalRequest } from '../originalRequest.js';
 import { getCurrentRequestLifecycle } from '../logicalRequestLifecycle.js';
-import { createSurfaceStreamWriter } from './surfaceStreamWriter.js';
+import { createSurfaceStreamReader, createSurfaceStreamWriter } from './surfaceStreamWriter.js';
 import { asTrimmedString, isNonNullObject } from '../../shared/values.js';
 import { withoutConnectionHeaders } from '../../shared/headers.js';
 import { hasExplicitInclude, normalizeIncludeEntries } from '../../transformers/canonical/reasoning.js';
-import { isDeepStrictEqual, TextDecoder } from 'node:util';
+import { isDeepStrictEqual } from 'node:util';
 import {
   acquireConversationChannelLease,
   handleConversationFailure,
@@ -1054,30 +1054,12 @@ export async function handleOpenAiResponsesSurfaceRequest(
 
           startSseResponse();
 
-          const baseReader = getRuntimeResponseReader(upstream);
-          let rawText = '';
-          const decoder = new TextDecoder();
-          const reader = baseReader
-            ? {
-              async read() {
-                await writer.waitForDrain();
-                const result = await baseReader.read();
-                if (debugTrace?.options.captureStreamChunks && result.value) {
-                  rawText += decoder.decode(result.value, { stream: true });
-                }
-                return result;
-              },
-              async cancel(reason?: unknown) {
-                return baseReader.cancel(reason);
-              },
-              releaseLock() {
-                return baseReader.releaseLock();
-              },
-            }
-            : baseReader;
-          const streamResult = await streamSession.run(reader, reply.raw).catch((error) =>
+          const stream = createSurfaceStreamReader(
+            getRuntimeResponseReader(upstream), writer.waitForDrain, debugTrace?.options.captureStreamChunks,
+          );
+          const streamResult = await streamSession.run(stream.reader, reply.raw).catch((error) =>
             handleSurfaceStreamReadError(error, reply.raw.headersSent));
-          rawText += decoder.decode();
+          const rawText = stream.capturedText();
 
           const latency = Date.now() - startTime;
           if (streamResult.status === 'failed') {
