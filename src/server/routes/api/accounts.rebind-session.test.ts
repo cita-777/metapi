@@ -1,4 +1,4 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { createRouteApp, getRequiredRow, migrateTestDb, parseStoredJson } from '../../test-fixtures/tempDb.js';
 import '../../test-fixtures/undiciMock.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -57,7 +57,8 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     });
     expect(response.statusCode).toBe(409);
     expect(verifyTokenMock).not.toHaveBeenCalled();
-    expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).accessToken).toBe('current');
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get())
+      .toMatchObject({ accessToken: 'current' });
   });
 
   it('rejects rebinding when token is not verified as session', async () => {
@@ -157,8 +158,8 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     verifyTokenMock.mockResolvedValueOnce({
       tokenType: 'session', platformUserId, userInfo: { username: identityChanged ? 'bob' : 'alice' },
     });
-    const readAccount = () => db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
-    const duringConvergence: string[] = [];
+    const readAccount = () => getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)));
+    const duringConvergence: Array<typeof account.status> = [];
     convergeAccountMutationMock.mockImplementation(async () => {
       duringConvergence.push((await readAccount()).status);
       return {};
@@ -243,8 +244,8 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     }).returning().get();
     const response = await app.inject({ method: 'PUT', url: `/api/accounts/${account.id}/session`, payload: { status: 'active', expectedIdentityRevision: account.identityRevision, accessToken: 'new' } });
     expect(response.statusCode, response.body).toBe(422);
-    const stored = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
-    expect(JSON.parse(stored.extraConfig).platformUserId).toBe(123);
+    const stored = await getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)));
+    expect(parseStoredJson(stored.extraConfig)).toHaveProperty('platformUserId', 123);
   });
 
   it('stores managed sub2api refresh token fields when provided during rebind', async () => {

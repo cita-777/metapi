@@ -1,4 +1,4 @@
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { getRequiredRow, migrateTestDb, parseStoredJson } from '../test-fixtures/tempDb.js';
 import { eq } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RETIRED_UPSTREAM_CLEANUP_KEY } from './retiredUpstreamOwnership.js';
@@ -121,7 +121,7 @@ describe('退出上游一次性清理', () => {
       status: 'success', modelActual: 'demo', totalTokens: 300, createdAt: '2026-01-31 10:00:00',
     }).run();
     await cleanup();
-    const log = await db.select().from(s.proxyLogs).get();
+    const log = await getRequiredRow(db.select().from(s.proxyLogs));
     expect(log).toMatchObject({ channelId: null, accountId: null });
     expect(JSON.parse(log.sourceSnapshot ?? 'null')).toEqual({ version: 1, kind: 'site', siteId: 1, platform: 'sub2api' });
     expect((await project()).processedLogs).toBe(1);
@@ -185,7 +185,7 @@ describe('退出上游一次性清理', () => {
         siteId: 1, totalCalls: 2, successCalls: 1, failedCalls: 1, totalTokens: 200, totalLatencyMs: 22, latencyCount: 2,
       }]);
     }
-    expect((await db.select().from(s.siteDayUsage).get()).totalSummarySpend).toBeCloseTo(0.02);
+    expect((await getRequiredRow(db.select().from(s.siteDayUsage))).totalSummarySpend).toBeCloseTo(0.02);
   });
 
   it.each(['先投影且明细过期', '分批投影'])('%s 时核对原站点汇总，不把无关用量当成待删贡献', async (order) => {
@@ -455,7 +455,10 @@ describe('退出上游一次性清理', () => {
     expect(JSON.parse(keys[1].excludedSiteIds ?? 'null')).toEqual([6]);
     expect(JSON.parse(keys[1].siteWeightMultipliers ?? 'null')).toEqual({ 6: 0.5 });
     expect(JSON.parse(keys[1].excludedCredentialRefs ?? 'null')).toEqual([{ siteId: 6 }]);
-    const setting = async (key: string) => JSON.parse((await db.select().from(s.settings).where(eq(s.settings.key, key)).get()).value);
+    const setting = async (key: string) => {
+      const row = await getRequiredRow(db.select().from(s.settings).where(eq(s.settings.key, key)));
+      return parseStoredJson(row.value);
+    };
     expect(await setting('payload_rules')).toEqual({ filter: [{ models: [{ protocol: 'gemini', name: 'a' }], params: ['y'] }] });
     expect(await setting('token_router_site_runtime_health_v1')).toEqual({ globalBySiteId: { 6: {} }, modelBySiteId: {} });
     expect(await setting(RETIRED_UPSTREAM_CLEANUP_KEY)).toBe(true);

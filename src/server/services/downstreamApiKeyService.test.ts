@@ -122,6 +122,8 @@ describe('downstreamApiKeyService', () => {
       supportedModels: ['gpt-4o-mini'],
       allowedRouteIds: [claudeGroup.id],
       siteWeightMultipliers: {},
+      excludedSiteIds: [],
+      excludedCredentialRefs: [],
     };
 
     expect(await service.isModelAllowedByPolicyOrAllowedRoutes('claude-4-6-group', policy)).toBe(true);
@@ -135,6 +137,8 @@ describe('downstreamApiKeyService', () => {
       supportedModels: [],
       allowedRouteIds: [],
       siteWeightMultipliers: {},
+      excludedSiteIds: [],
+      excludedCredentialRefs: [],
       denyAllWhenEmpty: true,
     };
 
@@ -166,6 +170,8 @@ describe('downstreamApiKeyService', () => {
       supportedModels: [],
       allowedRouteIds: [virtualModelGroup.id],
       siteWeightMultipliers: {},
+      excludedSiteIds: [],
+      excludedCredentialRefs: [],
     };
 
     expect(await service.isModelAllowedByPolicyOrAllowedRoutes('claude-opus-4-6', policy)).toBe(true);
@@ -183,6 +189,8 @@ describe('downstreamApiKeyService', () => {
       supportedModels: [],
       allowedRouteIds: [aliasRoute.id],
       siteWeightMultipliers: {},
+      excludedSiteIds: [],
+      excludedCredentialRefs: [],
     };
 
     expect(await service.isModelAllowedByPolicyOrAllowedRoutes('claude-opus-4-6', policy)).toBe(true);

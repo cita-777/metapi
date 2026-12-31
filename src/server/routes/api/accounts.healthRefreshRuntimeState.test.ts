@@ -1,4 +1,4 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { createRouteApp, getRequiredRow, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -121,7 +121,7 @@ describe('accounts health refresh runtime state', () => {
       method: 'POST', url: '/api/trpc/accounts.refreshHealth', payload: { accountId: account.id, wait: true },
     });
     expect(response.json().result.data.results[0].message).toContain('HTTP 503');
-    const saved = await db.select().from(schema.accounts).get();
+    const saved = await getRequiredRow(db.select().from(schema.accounts));
     expect(saved.extraConfig).toContain('HTTP 503');
     expect(response.body + saved.extraConfig).not.toMatch(/example-session|private-body/);
   });
@@ -254,7 +254,7 @@ describe('accounts health refresh runtime state', () => {
       }
       const saved = await db.select().from(schema.accounts).get();
       if (change === '账号删除') expect(saved).toBeUndefined();
-      else expect(saved.extraConfig).toBe(account.extraConfig);
+      else expect(saved).toMatchObject({ extraConfig: account.extraConfig });
     } finally {
       await db.run(sql`DROP TRIGGER IF EXISTS reject_health`);
     }

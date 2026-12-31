@@ -47,6 +47,7 @@ describe('routes.modelDecisions', () => {
       weight: 10,
       enabled: true,
     }).run();
+    return account;
   };
 
   beforeAll(async () => {
@@ -222,8 +223,7 @@ describe('routes.modelDecisions', () => {
     expect(totalProbability).toBeCloseTo(100, 1);
   });
   it('loads a cold 100-route batch with a constant number of reads and preserves single-route decisions', async () => {
-    await seedRoutableChannel();
-    const account = await db.select().from(schema.accounts).get();
+    const account = await seedRoutableChannel();
     const routes = await db.insert(schema.tokenRoutes).values(Array.from({ length: 100 }, (_, id) => ({ modelPattern: `batch-model-${id}`, enabled: true }))).returning().all();
     await db.insert(schema.routeChannels).values(routes.map((route) => ({ routeId: route.id, accountId: account.id, tokenId: null, priority: 0, weight: 10, enabled: true }))).run();
     invalidateTokenRouterCache();

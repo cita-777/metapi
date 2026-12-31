@@ -1,4 +1,4 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { createRouteApp, getRequiredRow, migrateTestDb, parseStoredJson } from '../../test-fixtures/tempDb.js';
 import { deferNextFetch, fetchMock } from '../../test-fixtures/undiciMock.js';
 import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
@@ -76,9 +76,9 @@ async function expectHealthFailure(message: string) {
   const response = await app.inject({
     method: 'POST', url: '/api/trpc/accounts.refreshHealth', payload: { accountId: account.id, wait: true },
   });
-  const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+  const saved = await getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)));
   expect.soft(response.json().result.data.results[0]).toMatchObject({ status: 'failed', state: 'unhealthy', message });
-  expect.soft(JSON.parse(saved.extraConfig).runtimeHealth).toMatchObject({ source: 'health-refresh', reason: message });
+  expect.soft(parseStoredJson(saved.extraConfig)).toMatchObject({ runtimeHealth: { source: 'health-refresh', reason: message } });
   return account;
 }
 
@@ -112,7 +112,8 @@ describe('New API 站点级访问令牌验证和保存', () => {
     verifyReplies();
     const saved = await request('/api/accounts', { platformUserId: 7 });
     expect(saved.statusCode, saved.body).toBe(201);
-    expect(JSON.parse((await database.db.select().from(database.schema.accounts).get()).extraConfig)).toMatchObject({ platformUserId: 7, credentialMode: 'session' });
+    const account = await getRequiredRow(database.db.select().from(database.schema.accounts));
+    expect(parseStoredJson(account.extraConfig)).toMatchObject({ platformUserId: 7, credentialMode: 'session' });
     expect(saved.json()).toMatchObject({ initialization: { status: 'queued' } });
     expect(mocks.diagnose).not.toHaveBeenCalled();
     expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
@@ -156,9 +157,9 @@ describe('New API 站点级访问令牌验证和保存', () => {
     });
     expect(response.statusCode, response.body).toBe(200);
     expect(response.statusCode).toBe(200);
-    const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    const current = await getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)));
     expect(current).toMatchObject({ status: 'active', accessToken, apiToken: changed ? 'sk-new' : 'sk-keep' });
-    expect(JSON.parse(current.extraConfig)).toMatchObject({ platformUserId: 7 });
+    expect(parseStoredJson(current.extraConfig)).toMatchObject({ platformUserId: 7 });
     expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, key.id)).get())
       .toMatchObject({ identityStatus: changed ? 'quarantined' : 'active', enabled: !changed });
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -194,7 +195,7 @@ describe('New API 站点级访问令牌验证和保存', () => {
       payload: { ...(method === 'POST' && { id: account.id }), expectedIdentityRevision: account.identityRevision, accessToken, status: 'active' },
     });
     expect(replaced.statusCode).toBe(200);
-    const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    const current = await getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)));
     expect(current.identityRevision).toBe(account.identityRevision + 1);
     reply(profile);
     reply(ready);
@@ -254,8 +255,8 @@ describe('New API 站点级访问令牌验证和保存', () => {
     expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
       '/api/user/self', '/api/token/', ...(items.length > 100 ? ['/api/token/'] : []), ...(masked ? ['/api/token/batch/keys'] : []),
     ]);
-    const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
-    expect(current.apiToken).toBe(expected);
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get())
+      .toMatchObject({ apiToken: expected });
   });
 
   describe.each(['profile', 'list'])('%s 阶段超时', (stage) => {

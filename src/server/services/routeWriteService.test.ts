@@ -1,6 +1,7 @@
 import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
-import { eq } from 'drizzle-orm';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { eq, type DrizzleConfig } from 'drizzle-orm';
+import type { AsyncBatchRemoteCallback, RemoteCallback } from 'drizzle-orm/sqlite-proxy';
+import { afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BatchResult } from '../../shared/batchWrite.js';
 
 // 在驱动执行完语句、事务尚未提交时注入异常。查询、行锁、提交和回滚均使用实际数据库。
@@ -14,7 +15,18 @@ function observe<T extends unknown[], R>(execute: (sql: string, ...args: T) => P
 }
 vi.mock(import('drizzle-orm/sqlite-proxy'), async (original) => {
   const driver = await original();
-  return { ...driver, drizzle: (query, config) => driver.drizzle(observe(query), config) };
+  return {
+    ...driver,
+    drizzle<T extends Record<string, unknown>>(
+      query: RemoteCallback,
+      batchOrConfig?: AsyncBatchRemoteCallback | DrizzleConfig<T>,
+      config?: DrizzleConfig<T>,
+    ) {
+      return typeof batchOrConfig === 'function'
+        ? driver.drizzle(observe(query), batchOrConfig, config)
+        : driver.drizzle(observe(query), batchOrConfig ?? config);
+    },
+  };
 });
 vi.mock(import('drizzle-orm/mysql-proxy'), async (original) => {
   const driver = await original();
@@ -64,6 +76,11 @@ for (const [dialect, url] of [
     });
 
     const readRoute = (id: number) => db.select().from(s.tokenRoutes).where(eq(s.tokenRoutes.id, id)).get();
+    const readVersion = async (id: number) => {
+      const route = await readRoute(id);
+      assert.isDefined(route);
+      return route.updatedAt;
+    };
     const readChannel = (id: number) => db.select().from(s.routeChannels).where(eq(s.routeChannels.id, id)).get();
     const routeChannels = (id: number): Promise<(typeof s.routeChannels.$inferSelect)[]> =>
       db.select().from(s.routeChannels).where(eq(s.routeChannels.routeId, id)).all();
@@ -816,13 +833,14 @@ for (const [dialect, url] of [
       expect(await readChannel(101)).toMatchObject({ priority: 2, sortOrder: 5, manualOverride: true });
       const repeated = await channels.updateRouteChannel(101, { priority: 2 });
       expect(repeated.result.items[0].write).toBe('unchanged');
-      const expected = (await readRoute(10)).updatedAt;
+      const expected = await readVersion(10);
       const saves = await Promise.all([
         routes.updateRoute(10, { displayName: 'first' }, expected),
         routes.updateRoute(10, { displayName: 'late' }, expected),
       ]);
       expect(saves.map((save) => save.result.items[0].write)).toEqual(['updated', 'failed']);
       const stored = await readRoute(10);
+      assert.isDefined(stored);
       expect(stored.displayName).toBe('first');
       expect(stored.updatedAt).not.toBe(expected);
       expect(saves[0].updatedAt).toBe(stored.updatedAt);
@@ -837,10 +855,10 @@ for (const [dialect, url] of [
 
     it('returns its own version when another edit commits during channel sync', async () => {
       await seed();
-      const original = (await readRoute(10)).updatedAt;
+      const original = await readVersion(10);
       let committed: string | null = null;
       vi.spyOn(sync, 'rebuildAutomaticRouteChannelsByModelPattern').mockImplementationOnce(async () => {
-        committed = (await readRoute(10)).updatedAt;
+        committed = await readVersion(10);
         await routes.updateRoute(10, { displayName: 'other' }, committed);
         throw new Error('sync failure');
       });

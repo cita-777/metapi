@@ -222,7 +222,7 @@ describe('accounts api today reward fallback', () => {
       { accountId: account.id, status: 'success', reward: '3', presetId: 'sub2api-pro-redeem', rewardKind: 'balance', verificationState: 'verified', message: 'preset reward', createdAt: formatUtcSqlDateTime(new Date()) },
     ]).run();
     const { payload } = await (await import('../../services/accountsOverviewService.js')).getAccountsSnapshot();
-    expect(payload.accounts.find((row: { id: number }) => row.id === account.id).todayReward).toBe(13);
+    expect(payload.accounts.find((row) => row.id === account.id)).toMatchObject({ todayReward: 13 });
   });
 
 });

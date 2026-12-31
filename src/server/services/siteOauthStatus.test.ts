@@ -37,7 +37,7 @@ describe('OAuth 站点开关与账号开关相互独立', () => {
     expect(await sites.restoreOauthProviderSite(site.id)).toMatchObject({ success: true });
     const events = await db.select().from(schema.events).all();
     expect(events).toHaveLength(2);
-    expect(events.every(({ message }) => message.includes('账号状态不变'))).toBe(true);
+    expect(events.every(({ message }) => message?.includes('账号状态不变'))).toBe(true);
   });
 
   it('普通站点即使使用同名平台也不能按授权站点恢复', async () => {

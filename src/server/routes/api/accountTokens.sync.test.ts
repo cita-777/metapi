@@ -1,4 +1,4 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { createRouteApp, getRequiredRow, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { keyRpc, editToken, tokenBatch, tokenTarget, syncResult } from '../../test-fixtures/keyRpc.js';
 import type { FastifyInstance } from 'fastify';
 import { describe, expect, it, beforeAll, beforeEach, vi } from 'vitest';
@@ -179,13 +179,15 @@ describe('account tokens sync routes with site status', () => {
     getApiTokensMock.mockResolvedValue([]);
     getApiTokenMock.mockResolvedValue(previous);
     await keyRpc(app, 'accountTokens.sync', { accountId: account.id, expectedIdentityRevision: 1 });
-    expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).apiToken).toBeNull();
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get())
+      .toMatchObject({ apiToken: null });
     expect(await sync({ enabled: true })).toMatchObject([
       { token: previous, enabled: true, isDefault: true },
       { token: disabled, enabled: false, isDefault: false },
       { token: added, enabled: false, isDefault: false },
     ]);
-    expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).apiToken).toBe(previous);
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get())
+      .toMatchObject({ apiToken: previous });
   });
 
   it.each(['single', 'batch', 'replace'])('暂停期间手动停用或换值会取消自动恢复（%s）', async (action) => {
@@ -217,7 +219,8 @@ describe('account tokens sync routes with site status', () => {
     const saved = await keyRpc(app, 'accountTokens.save', { expectedIdentityRevision: 1, accountId: account.id, token, enabled: false });
     const id = saved.json().id;
 
-    expect((await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, id)).get()).source).not.toBe(source);
+    const tokenRow = await getRequiredRow(db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, id)));
+    expect(tokenRow.source).not.toBe(source);
     const edit = await editToken(app, id, { source });
     expect(edit.statusCode).toBe(400);
     getApiTokensMock.mockResolvedValue([{ key: token, name: 'manual', enabled: true }]);
@@ -800,7 +803,8 @@ describe('account tokens sync routes with site status', () => {
     expect(await accountTokens(account.id)).toMatchObject([
       { id, enabled: false, isDefault: false, modelAllowlist: '["picked"]' },
     ]);
-    expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).apiToken).toBeNull();
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get())
+      .toMatchObject({ apiToken: null });
     const output = JSON.stringify([response.json(), sync.json(), await db.select().from(schema.events).all()]);
     expect(output).not.toContain(key.slice(3));
     expect(output).not.toContain(account.accessToken);
@@ -901,9 +905,9 @@ describe('account tokens sync routes with site status', () => {
         expect(await db.select().from(schema.accountTokens).all()).toMatchObject([{
           name: item.name, enabled: false, isDefault: false, valueStatus: 'masked_pending', modelAllowlist: failed ? null : '["picked"]',
         }]);
-        expect((await db.select().from(schema.accounts).get()).apiToken).toBeNull();
+        expect(await db.select().from(schema.accounts).get()).toMatchObject({ apiToken: null });
       }
-      const pending = await db.select().from(schema.accountTokens).get();
+      const pending = await getRequiredRow(db.select().from(schema.accountTokens));
       const partial = await editToken(app, pending.id, { token: 'sk-partial***', expectedRevision: pending.revision });
       expect(partial.json()).toMatchObject({ committed: true, id: pending.id });
       expect(await ensureDefaultTokenForAccount(account.id, item.key, { source: 'sync' })).toBeNull();
@@ -1135,7 +1139,8 @@ describe('account tokens sync routes with site status', () => {
     expect(await db.select().from(schema.accountTokens).all()).toEqual(expectedPending);
     expect(await ensureDefaultTokenForAccount(account.id, value, { name: 'default', source: 'sync' })).toBeNull();
     expect(await db.select().from(schema.accountTokens).all()).toEqual(expectedPending);
-    expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).apiToken).toBeNull();
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get())
+      .toMatchObject({ apiToken: null });
 
     getApiTokensMock.mockResolvedValueOnce([{ name, tokenGroup, key: value, enabled: true }]);
     expect((await keyRpc(app, 'accountTokens.sync', { accountId: account.id, expectedIdentityRevision: 1 })).statusCode).toBe(200);

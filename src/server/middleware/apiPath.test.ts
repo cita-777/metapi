@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildConfig, buildFastifyOptions } from '../config.js';
 import { isPublicApiRoute, registerDesktopRoutes } from '../desktop.js';
@@ -27,7 +27,7 @@ describe('admin API auth guard', () => {
 
   beforeAll(async () => {
     app = Fastify({ ...buildFastifyOptions(buildConfig({})), logger: false });
-    app.addHook('onRequest', createAdminAuthHook(async (request, reply) => {
+    app.addHook('onRequest', createAdminAuthHook(async (request: FastifyRequest, reply) => {
       if (request.headers.authorization !== `Bearer ${TEST_TOKEN}`) {
         reply.code(401).send({ error: 'Missing Authorization header' });
       }

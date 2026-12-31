@@ -1,4 +1,4 @@
-import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
+import { createRouteApp, getRequiredRow, migrateTestDb, parseStoredJson } from '../test-fixtures/tempDb.js';
 import { deferNextFetch, fetchMock } from '../test-fixtures/undiciMock.js';
 import { eq, sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -53,7 +53,7 @@ async function fixture(platformUserId: unknown = 123, token = accessToken) {
     addConnection: (status = 'active') => db.insert(schema.accounts).values({
       siteId: site.id, username: 'other', accessToken: 'nap_' + 'F'.repeat(43), extraConfig: account.extraConfig, status,
     }).returning().get(),
-    current: () => db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get(),
+    current: () => getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id))),
     logs: () => db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).all(),
   };
 }
@@ -438,11 +438,11 @@ describe('New API 站点级令牌的签到与余额', () => {
     expect(logs.find((entry) => entry.accountId === other.id)).toMatchObject(same
       ? { status: 'success', message: '今日已签到', reward: '0' }
       : { status: 'failed', reward: null });
-    const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, other.id)).get();
+    const current = await getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, other.id)));
     expect(current).toMatchObject(same
       ? { status: 'active', lastCheckinAt: expect.any(String), balance: 8 }
       : { status: 'expired', lastCheckinAt: null });
-    if (same) expect(JSON.parse(current.extraConfig).runtimeHealth.state).toBe('healthy');
+    if (same) expect(parseStoredJson(current.extraConfig)).toHaveProperty('runtimeHealth.state', 'healthy');
   });
 
   it.each(['成功', '未确认'])('同用户另一连接已提交且结果%s，迟到的未签状态和随后加入批次的手动请求都不重发', async outcome => {
@@ -560,7 +560,7 @@ describe('New API 站点级令牌的签到与余额', () => {
     expect(await account.logs()).toMatchObject([{ status: 'skipped', message, reward: null }]);
     const current = await account.current();
     expect(current).toMatchObject({ status: 'active', balance: 1, lastCheckinAt: null });
-    expect(JSON.parse(current.extraConfig).runtimeHealth).toMatchObject({ state: 'degraded', source: 'checkin', reason: message });
+    expect(parseStoredJson(current.extraConfig)).toMatchObject({ runtimeHealth: { state: 'degraded', source: 'checkin', reason: message } });
     expect(submitted()).toHaveLength(1);
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(relogin).not.toHaveBeenCalled();

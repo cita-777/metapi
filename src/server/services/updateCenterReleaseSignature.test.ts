@@ -42,7 +42,7 @@ describe('official release checksum identity', () => {
     [{ code: 1, stderr: 'network unavailable' }, 'VERIFIER_FAILED'],
     [{ name: 'AbortError' }, 'VERIFIER_FAILED'],
   ])('classifies verifier failure %j as %s', async (details, code) => {
-    execute.mockImplementation((_file, _args, _options, callback) => callback(Object.assign(new Error('verification failed'), details), '', details.stderr || ''));
+    execute.mockImplementation((_file, _args, _options, callback) => callback(Object.assign(new Error('verification failed'), details), '', 'stderr' in details ? details.stderr : ''));
     await expect(verifyOfficialReleaseChecksums('/tmp/checksums.txt', '/tmp/signature.json', '1.4.0')).rejects.toMatchObject({ code });
   });
 });

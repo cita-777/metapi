@@ -1,4 +1,4 @@
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { getRequiredRow, migrateTestDb, parseStoredJson } from '../test-fixtures/tempDb.js';
 import { eq } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { formatUtcSqlDateTime } from './localTimeService.js';
@@ -174,9 +174,9 @@ describe('daily Manual check-in reminder', () => {
     await Promise.all([sendReminder(today), sendReminder(today), sendReminder(today)]);
     expect(notify).toHaveBeenCalledTimes(1);
     const { db, schema } = database;
-    const setting = await db.select().from(schema.settings)
-      .where(eq(schema.settings.key, 'manual_checkin_last_reminder_date')).get();
-    expect(JSON.parse(setting.value)).toBe('2026-12-02');
+    const setting = await getRequiredRow(db.select().from(schema.settings)
+      .where(eq(schema.settings.key, 'manual_checkin_last_reminder_date')));
+    expect(parseStoredJson(setting.value)).toBe('2026-12-02');
 
     await database.switchRuntimeDatabase('sqlite', '');
     await sendReminder(today);

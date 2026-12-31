@@ -1,4 +1,4 @@
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { getRequiredRow, migrateTestDb, parseStoredJson } from '../test-fixtures/tempDb.js';
 import { EventEmitter, once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import { eq, sql } from 'drizzle-orm';
@@ -81,7 +81,7 @@ describe('automatic and manual notifications',()=>{
     const row=await account();await observer.observeAccountBalance(row,'site',{balance:0,used:0,quota:0});expect(received).toHaveLength(0);
     await observer.observeAccountBalance({...row,oauthProvider:'codex',oauthAccountKey:'subject'},'site',{currency:'USD',balance:0,used:0,quota:0});expect(received).toHaveLength(0);
     await observer.observeAccountBalance(row,'site',{currency:'USD',balance:0.5,used:0,quota:1});await observer.observeAccountBalance(row,'site',{currency:'USD',balance:0.4,used:0,quota:1});expect(received).toHaveLength(1);
-    const state=await database.db.select().from(database.schema.settings).where(eq(database.schema.settings.key,'balance_alert_state:1')).get();expect(JSON.parse(state.value)).toMatchObject({notified:true,below:true,revision:1});
+    const state=await getRequiredRow(database.db.select().from(database.schema.settings).where(eq(database.schema.settings.key,'balance_alert_state:1')));expect(parseStoredJson(state.value)).toMatchObject({notified:true,below:true,revision:1});
     await observer.observeAccountBalance(row,'site',{currency:'USD',balance:2,used:0,quota:2});await observer.observeAccountBalance(row,'site',{currency:'USD',balance:0.2,used:0,quota:2});expect(received).toHaveLength(2);
     await database.db.update(database.schema.accounts).set({identityRevision:2}).where(eq(database.schema.accounts.id,1)).run();config.notifyBalanceThresholdUsd=3;await observer.observeAccountBalance(row,'site',{currency:'USD',balance:0,used:0,quota:0});expect(received).toHaveLength(2);
   });

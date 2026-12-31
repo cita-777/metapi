@@ -95,7 +95,8 @@ describe('逐项路由和通道命令', () => {
     expect((await send('decisions', { routeIds: ids })).statusCode).toBe(400);
     expect((await send('retrySync', { ids })).statusCode).toBe(400);
     expect((await send('updateChannels', { updates: ids.map(id => ({ id, enabled: false })) })).statusCode).toBe(400);
-    expect((await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, route.id)).get()).enabled).toBe(true);
+    expect(await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, route.id)).get())
+      .toMatchObject({ enabled: true });
     const response = await send('setEnabled', { ids: [route.id, ...ids.slice(0, 500)], enabled: false });
     expect(response.json().result.data.result.summary).toMatchObject({ total: 500, updated: 1, unchanged: 1, failed: 498 });
     expect(response.json().result.data.result.items.slice(0, 3)).toEqual([
@@ -115,7 +116,8 @@ describe('逐项路由和通道命令', () => {
     for (const response of [await send('update', { ...stale, modelPattern: 'b' }), await send('remove', stale)]) {
       expect(response.json().result.data.result.items).toEqual([{ id, write: 'failed', reason: 'routeChanged', sync: 'notRequired' }]);
     }
-    expect((await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, id)).get()).modelPattern).toBe('a');
+    expect(await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, id)).get())
+      .toMatchObject({ modelPattern: 'a' });
   });
 
   it('拒绝已退役的等待参数和批量动作别名', async () => {

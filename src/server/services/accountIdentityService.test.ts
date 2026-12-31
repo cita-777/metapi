@@ -1,4 +1,4 @@
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { getRequiredRow, migrateTestDb, parseStoredJson } from '../test-fixtures/tempDb.js';
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -46,13 +46,13 @@ describe('resource identity operations', () => {
     const result = await identity.changeAccountIdentity(source.id, input);
     expect(result).toMatchObject({ committed: true, resourceId: source.id, revision: 2, quarantinedTokens: 1, disabledChannels: 1, coverage: 'pending' });
     expect(mocks.verify).toHaveBeenCalledWith(targetSite.url, 'new-session-secret', undefined);
-    const saved = await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, source.id)).get();
+    const saved = await getRequiredRow(database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, source.id)));
     expect(saved).toMatchObject({ siteId: targetSite.id, accessToken: 'new-session-secret', status: 'active', identityRevision: 2 });
-    expect(JSON.parse(saved.extraConfig)).toEqual({ displayName: 'Stable name', note: 'Keep note', credentialMode: 'session', platformUserId: 7 });
-    const isolated = await database.db.select().from(database.schema.accountTokens).where(eq(database.schema.accountTokens.id, token.id)).get();
+    expect(parseStoredJson(saved.extraConfig)).toEqual({ displayName: 'Stable name', note: 'Keep note', credentialMode: 'session', platformUserId: 7 });
+    const isolated = await getRequiredRow(database.db.select().from(database.schema.accountTokens).where(eq(database.schema.accountTokens.id, token.id)));
     expect(isolated).toMatchObject({ identityStatus: 'quarantined', enabled: false, isDefault: false, modelAllowlist: '["gpt-old"]' });
     expect(isAccountTokenCurrentIdentity(isolated, saved)).toBe(false);
-    expect((await database.db.select().from(database.schema.routeChannels).where(eq(database.schema.routeChannels.id, channel.id)).get()).enabled).toBe(false);
+    expect(await database.db.select().from(database.schema.routeChannels).where(eq(database.schema.routeChannels.id, channel.id)).get()).toMatchObject({ enabled: false });
     expect(await identity.changeAccountIdentity(source.id, input)).toEqual(result);
     expect(mocks.verify).toHaveBeenCalledTimes(1);
     const events = await database.db.select().from(database.schema.resourceIdentityOperations).all();
@@ -97,10 +97,10 @@ describe('resource identity operations', () => {
     const input = { siteId: targetSite.id, credentialMode: 'apikey' as const, accessToken: 'new-key', expectedRevision: 1, operationKey: randomUUID() };
     mocks.models.mockResolvedValueOnce([]);
     await expect(identity.changeAccountIdentity(source.id, input)).rejects.toMatchObject({ statusCode: 422 });
-    expect((await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, source.id)).get()).accessToken).toBe('old-session-secret');
+    expect(await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, source.id)).get()).toMatchObject({ accessToken: 'old-session-secret' });
     mocks.models.mockImplementationOnce(async () => { await database.db.update(database.schema.accounts).set({ identityRevision: 2 }).where(eq(database.schema.accounts.id, source.id)).run(); return ['gpt-new']; });
     await expect(identity.changeAccountIdentity(source.id, input)).rejects.toMatchObject({ statusCode: 409 });
-    expect((await database.db.select().from(database.schema.accountTokens).where(eq(database.schema.accountTokens.id, token.id)).get()).enabled).toBe(true);
+    expect(await database.db.select().from(database.schema.accountTokens).where(eq(database.schema.accountTokens.id, token.id)).get()).toMatchObject({ enabled: true });
   });
 
   it('目录读取已返回身份错误时保留原错误', async () => {
@@ -121,7 +121,7 @@ describe('resource identity operations', () => {
     mocks.verify.mockRejectedValue(new Error('访问令牌已过期'));
     await expect(identity.changeAccountIdentity(source.id, { ...input, credentialMode: 'session', accessToken: 'expired-token' }))
       .rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining('访问令牌已过期') });
-    expect((await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, source.id)).get()).accessToken).toBe('old-session-secret');
+    expect(await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, source.id)).get()).toMatchObject({ accessToken: 'old-session-secret' });
   });
 
   it('requires full ownership proof and repairs both defaults when reassigning a token', async () => {
@@ -135,9 +135,9 @@ describe('resource identity operations', () => {
     await identity.reassignAccountToken(token.id, input);
     const moved = await database.db.select().from(database.schema.accountTokens).where(eq(database.schema.accountTokens.id, token.id)).get();
     expect(moved).toMatchObject({ accountId: target.id, revision: 2, isDefault: false, modelAllowlist: '["gpt-old"]' });
-    expect((await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, source.id)).get()).apiToken).toBeNull();
-    expect((await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, target.id)).get()).apiToken).toBe('sk-target-default');
-    expect((await database.db.select().from(database.schema.routeChannels).where(eq(database.schema.routeChannels.id, channel.id)).get()).enabled).toBe(false);
+    expect(await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, source.id)).get()).toMatchObject({ apiToken: null });
+    expect(await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, target.id)).get()).toMatchObject({ apiToken: 'sk-target-default' });
+    expect(await database.db.select().from(database.schema.routeChannels).where(eq(database.schema.routeChannels.id, channel.id)).get()).toMatchObject({ enabled: false });
     const backup = await import('./backupService.js');
     const exported = await backup.exportBackup('accounts');
     expect((await backup.importBackup(exported as unknown as Record<string, unknown>)).success).toBe(true);
@@ -174,17 +174,17 @@ describe('resource identity operations', () => {
     await database.db.update(database.schema.accounts).set({ identityRevision: 2, extraConfig: '{"oauth":{},"displayName":"new identity"}' }).where(eq(database.schema.accounts.id, source.id)).run();
     expect(await quota.recordOauthQuotaHeadersSnapshot({ accountId: source.id, expectedIdentityRevision: 1, headers })).toBeNull();
     expect(await quota.recordOauthQuotaResetHint({ accountId: source.id, expectedIdentityRevision: 1, statusCode: 429, errorText: '{"error":{"type":"usage_limit_reached","resets_in_seconds":600}}' })).toBeNull();
-    const before = await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, source.id)).get();
-    expect(JSON.parse(before.extraConfig)).toEqual({ oauth: {}, displayName: 'new identity' });
+    const before = await getRequiredRow(database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, source.id)));
+    expect(parseStoredJson(before.extraConfig)).toEqual({ oauth: {}, displayName: 'new identity' });
     expect(await quota.recordOauthQuotaHeadersSnapshot({ accountId: source.id, expectedIdentityRevision: 2, headers })).not.toBeNull();
-    const after = await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, source.id)).get();
-    expect(JSON.parse(after.extraConfig)).toMatchObject({ displayName: 'new identity', oauth: { quota: { windows: { fiveHour: { used: 25 } } } } });
+    const after = await getRequiredRow(database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, source.id)));
+    expect(parseStoredJson(after.extraConfig)).toMatchObject({ displayName: 'new identity', oauth: { quota: { windows: { fiveHour: { used: 25 } } } } });
   });
 
   it('rejects stale sync, creates tokens at the current identity generation and preserves local policy', async () => {
     const { source, token } = await fixture();
     await tokenService.syncTokensFromUpstream(source.id, [{ key: token.token, name: 'renamed', enabled: true }], 1);
-    expect((await database.db.select().from(database.schema.accountTokens).where(eq(database.schema.accountTokens.id, token.id)).get()).modelAllowlist).toBe('["gpt-old"]');
+    expect(await database.db.select().from(database.schema.accountTokens).where(eq(database.schema.accountTokens.id, token.id)).get()).toMatchObject({ modelAllowlist: '["gpt-old"]' });
     await database.db.update(database.schema.accounts).set({ identityRevision: 2 }).where(eq(database.schema.accounts.id, source.id)).run();
     await expect(tokenService.syncTokensFromUpstream(source.id, [{ key: 'sk-stale' }], 1)).rejects.toThrow('身份已变更');
     await tokenService.syncTokensFromUpstream(source.id, [{ key: 'sk-new' }], 2);

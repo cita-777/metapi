@@ -49,13 +49,14 @@ describe('sites proxy settings', () => {
 
     expect(response.statusCode).toBe(201);
     expect(response.body).not.toMatch(/proxyUrl|customHeaders|site-client-id|127.0.0.1/);
-    const payload = await db.select().from(schema.sites).get();
-    expect(payload.proxyUrl).toBe('socks5://127.0.0.1:1080');
-    expect(payload.useSystemProxy).toBe(true);
-    expect(payload.customHeaders).toBe('{"cf-access-client-id":"site-client-id","x-site-scope":"internal"}');
-    expect(payload.customHeadersOverrideRequestHeaders).toBe(true);
-    expect(payload.externalCheckinUrl).toBe('https://checkin.example.com/welfare');
-    expect(payload.globalWeight).toBe(1.5);
+    expect(await db.select().from(schema.sites).get()).toMatchObject({
+      proxyUrl: 'socks5://127.0.0.1:1080',
+      useSystemProxy: true,
+      customHeaders: '{"cf-access-client-id":"site-client-id","x-site-scope":"internal"}',
+      customHeadersOverrideRequestHeaders: true,
+      externalCheckinUrl: 'https://checkin.example.com/welfare',
+      globalWeight: 1.5,
+    });
   });
 
   it('新建和修改站点时保留手动签到页的导航参数、片段和末尾斜杠', async () => {
@@ -86,7 +87,7 @@ describe('sites proxy settings', () => {
     const response = await app.inject({ method: 'PATCH', url: '/api/sites/' + id, payload: { scope: 'ordinary', isPinned: true } });
     expect(response.statusCode).toBe(200);
     expect((await detailOf(response)).externalCheckinUrl).toBe(externalCheckinUrl);
-    expect((await db.select().from(schema.sites).get()).externalCheckinUrl).toBe(externalCheckinUrl);
+    expect(await db.select().from(schema.sites).get()).toMatchObject({ externalCheckinUrl });
   });
 
   it.each([
@@ -259,9 +260,10 @@ describe('sites proxy settings', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.body).not.toMatch(/proxyUrl|customHeaders|site-client-id|127.0.0.1/);
-    const payload = await db.select().from(schema.sites).get();
-    expect(payload.proxyUrl).toBe('http://127.0.0.1:8080');
-    expect(payload.useSystemProxy).toBe(true);
+    expect(await db.select().from(schema.sites).get()).toMatchObject({
+      proxyUrl: 'http://127.0.0.1:8080',
+      useSystemProxy: true,
+    });
   });
 
   it('updates custom header override priority for an existing site', async () => {
@@ -325,11 +327,12 @@ describe('sites proxy settings', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.body).not.toMatch(/proxyUrl|customHeaders|site-client-id|127.0.0.1/);
-    const payload = await db.select().from(schema.sites).get();
-    expect(payload.proxyUrl).toBeNull();
-    expect(payload.useSystemProxy).toBe(false);
-    expect(payload.customHeaders).toBeNull();
-    expect(payload.externalCheckinUrl).toBeNull();
+    expect(await db.select().from(schema.sites).get()).toMatchObject({
+      proxyUrl: null,
+      useSystemProxy: false,
+      customHeaders: null,
+      externalCheckinUrl: null,
+    });
   });
 
   it('拒绝在公开地址中提交认证字段，错误不回显原值', async () => {
