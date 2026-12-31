@@ -1,8 +1,10 @@
 import { spawnSync } from 'node:child_process';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { createServer } from 'node:net';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { selectEndpoint, stopChild } from './metapi-server.mjs';
+import { selectLoopbackEndpoint } from '../../../scripts/dev/loopback-endpoint.mjs';
+import { stopChild } from './metapi-server.mjs';
 import { parseOptions } from './run-proxy-e2e.mjs';
 
 describe('proxy E2E orchestration', () => {
@@ -15,10 +17,14 @@ describe('proxy E2E orchestration', () => {
     expect(() => parseOptions(['--report'])).toThrow();
   });
 
-  it('only requests a random loopback port and uses it in the base URL', async () => {
-    const findPort = vi.fn().mockResolvedValue(49152);
-    await expect(selectEndpoint(findPort)).resolves.toEqual({ port: 49152, base: 'http://127.0.0.1:49152' });
-    expect(findPort).toHaveBeenCalledWith({ host: '127.0.0.1' });
+  it('返回的回环端口可以立即重新监听', async () => {
+    const { host, port, base } = await selectLoopbackEndpoint();
+    expect(host).toBe('127.0.0.1');
+    expect(port).toBeGreaterThan(0);
+    expect(base).toBe(`http://127.0.0.1:${port}`);
+    await using server = createServer();
+    server.listen(port, host);
+    await once(server, 'listening');
   });
 
   it('never signals a child that already exited', async () => {
