@@ -153,9 +153,11 @@ it('两个同用量的并发流按请求标识分别入账，免费请求也计�
   }
 });
 
-it.each([
+const directRequests = [
   ['completions', false], ['completions', true], ['embeddings', false],
-] as const)('%s (stream=%s) 按上游响应头区分两条用量相同的账单', async (format, stream) => {
+] as const;
+
+it.each(directRequests)('%s (stream=%s) 按上游响应头区分两条用量相同的账单', async (format, stream) => {
   const upstream = Fastify({ forceCloseConnections: true });
   const model = 'fixture-' + format;
   const output = format === 'completions' ? 1_000_000 : 0;
@@ -197,9 +199,7 @@ it.each([
   }
 });
 
-it.each([
-  ['completions', false], ['completions', true], ['embeddings', false], ['rerank', false],
-] as const)('%s (stream=%s) 显式零用量不认领同时完成的非零账单', async (format, stream) => {
+it.each([...directRequests, ['rerank', false]] as const)('%s (stream=%s) 显式零用量不认领同时完成的非零账单', async (format, stream) => {
   const upstream = Fastify({ forceCloseConnections: true });
   const model = 'fixture-zero-' + format;
   const usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
@@ -226,6 +226,33 @@ it.each([
     expect(parseProxyLogMessageMeta(log.errorMessage ?? '').usageSource).toBe('upstream');
     const { db, schema } = await import('../../db/index.js');
     expect(await db.select().from(schema.routeChannels).all()).toMatchObject([{ successCount: 1, totalCost: 0 }]);
+  } finally {
+    await upstream.close();
+  }
+});
+
+it.each(directRequests)('%s (stream=%s) 未报告且补查无记录时，统计不增加已知用量样本', async (format, stream) => {
+  const upstream = Fastify({ forceCloseConnections: true });
+  const payload = format === 'completions' ? { choices: [{ text: 'ok' }] } : { data: [{ embedding: [1] }] };
+  upstream.post('/v1/' + format, (_request, reply) => stream
+    ? reply.type('text/event-stream').send(`data: ${JSON.stringify(payload)}\n\ndata: [DONE]\n\n`)
+    : payload);
+  upstream.get('/api/v1/usage', () => ({ code: 0, data: { items: [] } }));
+  upstream.get('/api/pricing', () => ({ data: [] }));
+  try {
+    const url = await upstream.listen({ host: '127.0.0.1', port: 0 });
+    const { model, key, logs } = await harness.fixture('sub2api', [{ url, sourceModel: 'fixture-missing-' + format }]);
+    const response = await harness.send(format, model, key.key, stream);
+    expect(response.status, await response.text()).toBe(200);
+    await vi.waitFor(async () => expect(await logs()).toHaveLength(1));
+    const [log] = await logs();
+    expect(parseProxyLogMessageMeta(log.errorMessage ?? '').usageSource).toBe('unknown');
+    const { summarizeUsageLogs } = await import('../../services/proxyLogQueryService.js');
+    const { summary } = await summarizeUsageLogs({ downstreamApiKeyId: key.id });
+    expect(summary).toMatchObject({
+      totalCount: 1, tokenSamples: 0, unknownTokenCount: 1, knownTokens: null, totalTokens: null,
+      costSamples: 0, unknownCostCount: 1, estimatedCost: null,
+    });
   } finally {
     await upstream.close();
   }

@@ -9,6 +9,7 @@ import { getCurrentRequestLifecycle, requestCanRetry, throwIfRequestTerminated }
 import type { FastifyRequest } from 'fastify';
 import { recordDownstreamCostUsage } from '../../services/downstreamPolicyService.js';
 import {
+  proxyLogUsage,
   resolveAttemptBilling,
   resolveSurfaceUsage,
   runProxyBestEffort,
@@ -547,17 +548,6 @@ export async function recordSurfaceSuccess(input: UsageResponseContext & {
   } else {
     await input.recordDownstreamCost?.(estimatedCost);
   }
-  const logTokens = resolvedUsage.usageSource === 'unknown'
-    ? {
-      promptTokens: null,
-      completionTokens: null,
-      totalTokens: null,
-    }
-    : {
-      promptTokens: resolvedUsage.promptTokens,
-      completionTokens: resolvedUsage.completionTokens,
-      totalTokens: resolvedUsage.totalTokens,
-    };
   await input.logSuccess({
     selected: input.selected,
     modelRequested: input.requestedModel,
@@ -569,10 +559,7 @@ export async function recordSurfaceSuccess(input: UsageResponseContext & {
     errorMessage: input.outcome?.errorMessage ?? null,
     unconfirmedStream: input.unconfirmedStream,
     retryCount: input.retryCount,
-    promptTokens: logTokens.promptTokens,
-    completionTokens: logTokens.completionTokens,
-    totalTokens: logTokens.totalTokens,
-    usageSource: resolvedUsage.usageSource,
+    ...proxyLogUsage(resolvedUsage),
     estimatedCost: billingResolved ? estimatedCost : undefined,
     billingDetails,
     upstreamPath: input.upstreamPath,
