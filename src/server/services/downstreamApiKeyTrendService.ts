@@ -1,3 +1,4 @@
+/// <reference lib="esnext.temporal" />
 import { and, asc, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import {
@@ -40,15 +41,6 @@ type DownstreamTrendBucketAccumulator = {
   unknownCostRequests: number;
 };
 
-type TimeZoneDateTimeParts = {
-  year: number;
-  month: number;
-  day: number;
-  hour: number;
-  minute: number;
-  second: number;
-};
-
 type DownstreamTrendCursor = {
   createdAt: StoredUtcDateTimeInput;
   id: number;
@@ -89,108 +81,71 @@ function resolveBucketTsExpression(bucketSeconds: number) {
   return buildBucketTsExpressionForDialect(runtimeDbDialect, schema.proxyLogs.createdAt, bucketSeconds);
 }
 
+function tryTrendZone(timeZone: string) {
+  if (!timeZone) return null;
+  try {
+    // 保留调用方的名称，按 Intl 归一后的标识处理 PST 等时区别名。
+    const id = new Intl.DateTimeFormat('en-CA', { timeZone }).resolvedOptions().timeZone;
+    return { timeZone, id };
+  } catch {
+    return null;
+  }
+}
+
+function resolveTrendZone(raw?: string | null) {
+  return tryTrendZone(raw?.trim() ?? '') ?? tryTrendZone(getResolvedTimeZone()) ?? { timeZone: 'UTC', id: 'UTC' };
+}
+
 export function resolveDownstreamTrendTimeZone(raw?: string | null): string {
-  const text = String(raw || '').trim();
-  if (text) {
-    try {
-      new Intl.DateTimeFormat('en-CA', { timeZone: text }).format(new Date());
-      return text;
-    } catch {
-      // fall through to server default
-    }
+  return resolveTrendZone(raw).timeZone;
+}
+
+function createBucketZone(id: string) {
+  try {
+    new Temporal.ZonedDateTime(0n, id);
+    return id;
+  } catch {
+    // Intl 仍识别 SystemV 等旧时区，Temporal 没有这些规则。按实际日期读取偏移。
+    return new Intl.DateTimeFormat('en-US', { timeZone: id, timeZoneName: 'longOffset' });
   }
-  return getResolvedTimeZone();
 }
 
-function formatDateTimePartsInTimeZone(value: Date, timeZone: string): TimeZoneDateTimeParts | null {
-  if (Number.isNaN(value.getTime())) return null;
-  const formatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
-  const parts = formatter.formatToParts(value);
-  const lookup = new Map(parts.map((part) => [part.type, part.value]));
-  const year = Number(lookup.get('year'));
-  const month = Number(lookup.get('month'));
-  const day = Number(lookup.get('day'));
-  const hour = Number(lookup.get('hour'));
-  const minute = Number(lookup.get('minute'));
-  const second = Number(lookup.get('second'));
-  if (![year, month, day, hour, minute, second].every(Number.isFinite)) return null;
-  return { year, month, day, hour, minute, second };
-}
+type BucketZone = ReturnType<typeof createBucketZone>;
 
-function toUtcComparableValue(parts: TimeZoneDateTimeParts): number {
-  return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, 0);
-}
-
-function sameDateTimeParts(left: TimeZoneDateTimeParts, right: TimeZoneDateTimeParts): boolean {
-  return left.year === right.year
-    && left.month === right.month
-    && left.day === right.day
-    && left.hour === right.hour
-    && left.minute === right.minute
-    && left.second === right.second;
-}
-
-function resolveTargetBucketParts(parts: TimeZoneDateTimeParts, bucketSeconds: number): TimeZoneDateTimeParts {
-  if (bucketSeconds >= 86400) {
-    return { ...parts, hour: 0, minute: 0, second: 0 };
-  }
-  return { ...parts, minute: 0, second: 0 };
-}
-
-function convertZonedPartsToUtcDate(parts: TimeZoneDateTimeParts, timeZone: string): Date | null {
-  let candidateMs = toUtcComparableValue(parts);
-  // Iterate toward the UTC instant that renders back to the requested local wall time.
-  // Rare DST gaps/ambiguities may never converge; callers skip null buckets safely.
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    const candidate = new Date(candidateMs);
-    const rendered = formatDateTimePartsInTimeZone(candidate, timeZone);
-    if (!rendered) return null;
-    if (sameDateTimeParts(rendered, parts)) return candidate;
-    candidateMs += toUtcComparableValue(parts) - toUtcComparableValue(rendered);
-  }
-  const finalCandidate = new Date(candidateMs);
-  const finalRendered = formatDateTimePartsInTimeZone(finalCandidate, timeZone);
-  return finalRendered && sameDateTimeParts(finalRendered, parts) ? finalCandidate : null;
+function zoneAt(zone: BucketZone, epochMs: number): string {
+  if (typeof zone === 'string') return zone;
+  const name = zone.formatToParts(epochMs).find((part) => part.type === 'timeZoneName');
+  return name?.value.replace(/^GMT/, '') || 'UTC';
 }
 
 function resolveLocalBucketStartUtc(
   raw: StoredUtcDateTimeInput,
   bucketSeconds: number,
-  timeZone: string,
+  zone: BucketZone,
 ): string | null {
   const parsed = parseStoredUtcDateTime(raw);
   if (!parsed) return null;
-  const localParts = formatDateTimePartsInTimeZone(parsed, timeZone);
-  if (!localParts) return null;
-  const targetParts = resolveTargetBucketParts(localParts, bucketSeconds);
-  if (bucketSeconds < 86400) {
-    // 从请求时刻倒推整点，保留回拨时两个同名小时各自的偏移。跨过时区跳变时再按本地时间换算。
-    const directMs = parsed.getTime() - (localParts.minute * 60 + localParts.second) * 1000 - parsed.getUTCMilliseconds();
-    const direct = new Date(directMs);
-    const rendered = formatDateTimePartsInTimeZone(direct, timeZone);
-    if (rendered && sameDateTimeParts(rendered, targetParts)) return direct.toISOString();
+  const instant = Temporal.Instant.fromEpochMilliseconds(parsed.getTime());
+  const local = instant.toZonedDateTimeISO(zoneAt(zone, instant.epochMilliseconds));
+  // 跳过午夜时取当天第一个有效时刻，回拨时保留两个同名小时各自的偏移。
+  let start = bucketSeconds === 86400
+    ? local.startOfDay()
+    : local.round({ smallestUnit: 'hour', roundingMode: 'floor' });
+  if (bucketSeconds === 86400 && typeof zone !== 'string') {
+    // 切换夏令时当天，午夜的偏移可能与请求时不同。
+    start = local.toPlainDate().toZonedDateTime(zoneAt(zone, start.epochMilliseconds));
   }
-  const bucketStart = convertZonedPartsToUtcDate(targetParts, timeZone);
-  return bucketStart ? bucketStart.toISOString() : null;
+  return start.toInstant().toString({ smallestUnit: 'millisecond' });
 }
 
 function accumulateTrendRows(
   accumulator: Map<string, DownstreamTrendBucketAccumulator>,
   rows: DownstreamTrendLogRow[],
   bucketSeconds: number,
-  timeZone: string,
+  zone: BucketZone,
 ) {
   for (const row of rows) {
-    const startUtc = resolveLocalBucketStartUtc(row.createdAt, bucketSeconds, timeZone);
+    const startUtc = resolveLocalBucketStartUtc(row.createdAt, bucketSeconds, zone);
     if (!startUtc) continue;
     const bucket = accumulator.get(startUtc) || {
       startUtc,
@@ -234,12 +189,13 @@ function buildTrendCursorClause(cursor: DownstreamTrendCursor): SQL {
   )`;
 }
 
-async function readAllRangeTrendBuckets(
+async function readPagedTrendBuckets(
   downstreamApiKeyId: number,
   bucketSeconds: number,
   timeZone: string,
   sinceUtc: string | null,
 ): Promise<DownstreamKeyTrendBucket[]> {
+  const zone = createBucketZone(timeZone);
   const accumulator = new Map<string, DownstreamTrendBucketAccumulator>();
   let cursor: DownstreamTrendCursor | null = null;
 
@@ -266,7 +222,7 @@ async function readAllRangeTrendBuckets(
       .all();
 
     if (rows.length <= 0) break;
-    accumulateTrendRows(accumulator, rows, bucketSeconds, timeZone);
+    accumulateTrendRows(accumulator, rows, bucketSeconds, zone);
     if (rows.length < ALL_RANGE_CHUNK_SIZE) break;
     const lastRow = rows[rows.length - 1];
     cursor = {
@@ -278,16 +234,11 @@ async function readAllRangeTrendBuckets(
   return finalizeTrendBuckets(accumulator);
 }
 
-async function readWindowedTrendBuckets(
+async function readUtcWindowTrendBuckets(
   downstreamApiKeyId: number,
   bucketSeconds: number,
   sinceUtc: string | null,
-  timeZone: string,
 ): Promise<DownstreamKeyTrendBucket[]> {
-  if (timeZone.toUpperCase() !== 'UTC') {
-    return readAllRangeTrendBuckets(downstreamApiKeyId, bucketSeconds, timeZone, sinceUtc);
-  }
-
   const bucketTs = resolveBucketTsExpression(bucketSeconds);
   const whereClauses: SQL[] = [eq(schema.proxyLogs.downstreamApiKeyId, downstreamApiKeyId)];
   if (sinceUtc) {
@@ -338,10 +289,10 @@ export async function readDownstreamApiKeyTrendBuckets(input: {
 }> {
   const bucketSeconds = resolveDownstreamTrendBucketSeconds(input.range);
   const sinceUtc = resolveDownstreamTrendRangeSinceUtc(input.range);
-  const timeZone = resolveDownstreamTrendTimeZone(input.timeZone);
-  const buckets = input.range === 'all'
-    ? await readAllRangeTrendBuckets(input.downstreamApiKeyId, bucketSeconds, timeZone, sinceUtc)
-    : await readWindowedTrendBuckets(input.downstreamApiKeyId, bucketSeconds, sinceUtc, timeZone);
+  const { timeZone, id: zoneId } = resolveTrendZone(input.timeZone);
+  const buckets = input.range !== 'all' && timeZone.toUpperCase() === 'UTC'
+    ? await readUtcWindowTrendBuckets(input.downstreamApiKeyId, bucketSeconds, sinceUtc)
+    : await readPagedTrendBuckets(input.downstreamApiKeyId, bucketSeconds, zoneId, sinceUtc);
 
   return {
     bucketSeconds,
