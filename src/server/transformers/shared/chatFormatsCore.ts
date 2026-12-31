@@ -54,20 +54,25 @@ type ToolArgumentParts = {
   fragments: Array<{ seq: number; value: string | Record<string, unknown>; snapshot: boolean }>;
 };
 
+// 归位后的下标小于 firstNewIndex 时，工具在待定分片之前已有声明，Messages 应保留原排队位置。
+type PendingToolPosition = { index: number | undefined; firstNewIndex: number };
+
 type UnpairedToolArguments = ToolArgumentParts & {
+  positions: PendingToolPosition[];
   candidate?: ResponsesToolBinding;
   emptyArguments?: boolean;
-  outputIndex?: number;
   custom: boolean;
-  field: 'itemId' | 'callId';
-  id: string;
-};
+} & (
+  | { field: 'itemId' | 'callId'; id: string; outputIndex?: number }
+  | { field: 'outputIndex'; outputIndex: number; id?: undefined }
+);
 
 type PendingToolArguments = {
-  byId: Map<string, UnpairedToolArguments>;
+  byKey: Map<string | number, UnpairedToolArguments>;
   byOutput: Map<number, UnpairedToolArguments>;
   byIndex: Map<number, ToolArgumentParts>;
   names: Map<string, Map<string, number>>;
+  latest?: PendingToolPosition;
   seq: number;
 };
 
@@ -840,7 +845,9 @@ function hasUnpositionedTool(
 ) {
   if (context.responsesToolsWithId.outputIndex === context.nextResponsesToolCallIndex) return false;
   for (const tool of context.responsesToolBindings.values()) {
-    if (tool.outputIndex === undefined && !tool[field] && matchesToolDeclaration(context, tool, custom, name)) return true;
+    if (tool.outputIndex !== undefined || tool[field] !== undefined) continue;
+    if (field === 'outputIndex' && tool.done) continue;
+    if (matchesToolDeclaration(context, tool, custom, name)) return true;
   }
   return false;
 }
@@ -854,24 +861,25 @@ function unpairedToolArguments(
   const { outputIndex, itemId, callId, name, custom } = input;
   if (itemId && callId) return;
   const pending = context.pendingToolArguments;
-  const key = callId ? `call:${callId}` : `item:${itemId}`;
-  let entry = itemId || callId ? pending?.byId.get(key) : pending?.byOutput.get(outputIndex);
+  const id = callId || itemId;
+  const key = callId ? `call:${callId}` : itemId ? `item:${itemId}` : outputIndex;
+  const atOutput = pending?.byOutput.get(outputIndex);
+  let entry = id ? pending?.byKey.get(key) : atOutput;
   // 新声明本身就是一次调用，只有迟到且已关联到待定分片的声明才需等待配对。
-  if (source === 'added' && !entry) return;
+  if (source === 'added' && !entry && atOutput?.field !== 'outputIndex') return;
   if (pending && entry && name && !entry.name) {
     countWaitingTool(pending, entry, -1);
     entry.name = name;
     countWaitingTool(pending, entry, 1);
   }
-  if (!itemId && !callId) return entry;
   const candidate = context.onlyResponsesTool;
+  if (!id && (entry || outputIndex < 0 || candidate?.done || (candidate && outputIndex === 0))) return entry;
   if (outputIndex >= 0 && (candidate?.outputIndex !== undefined || context.responsesToolBindings.has(outputIndex)
-    || (!entry && pending?.byOutput.has(outputIndex)))) return;
-  const field = callId ? 'callId' : 'itemId';
+    || (!entry && atOutput && atOutput.field !== 'outputIndex'))) return;
+  const field = callId ? 'callId' : itemId ? 'itemId' : 'outputIndex';
   // 已经全部具备这一种 ID 时，新 ID 必然属于新调用。按调用计数，别名不重复计入。
   if (context.responsesToolsWithId[field] === context.nextResponsesToolCallIndex) return;
-  const id = callId || itemId;
-  if (context.responsesToolBindings.has(`item:${id}`) || context.responsesToolBindings.has(`call:${id}`)) return;
+  if (id && (context.responsesToolBindings.has(`item:${id}`) || context.responsesToolBindings.has(`call:${id}`))) return;
   if (candidate) {
     if (!candidate.itemId && !candidate.callId) return;
     if (!matchesToolDeclaration(context, candidate, custom, name)) return;
@@ -880,18 +888,34 @@ function unpairedToolArguments(
   }
 
   const waiting: PendingToolArguments = context.pendingToolArguments ??= {
-    byId: new Map(), byOutput: new Map(), byIndex: new Map(), names: new Map(), seq: 0,
+    byKey: new Map(), byOutput: new Map(), byIndex: new Map(), names: new Map(), seq: 0,
   };
-  if (!entry) {
-    // 未配对的完成快照也可能是独立调用；只有先到的参数片段可沿用唯一声明兜底。
-    entry = { candidate: source === 'arguments' && !candidate?.done ? candidate : undefined, custom, field, id, name, fragments: [] };
-    waiting.byId.set(key, entry);
+  // 后续只有一种陌生 ID 时，已知它与同位置的匿名片段属于同一项，仍需等待与声明配对。
+  if (field !== 'outputIndex' && atOutput?.field === 'outputIndex') {
+    countWaitingTool(waiting, atOutput, -1);
+    waiting.byKey.delete(outputIndex);
+    if (entry) countWaitingTool(waiting, entry, -1);
+    entry = {
+      ...atOutput, field, id, name: name ?? entry?.name ?? atOutput.name,
+      positions: entry ? entry.positions.concat(atOutput.positions) : atOutput.positions,
+      fragments: entry ? entry.fragments.concat(atOutput.fragments) : atOutput.fragments,
+      emptyArguments: entry?.emptyArguments || atOutput.emptyArguments,
+    };
+    waiting.byKey.set(key, entry);
+    countWaitingTool(waiting, entry, 1);
+  } else if (!entry) {
+    // 未配对的完成快照也可能是独立调用。只有先到的参数片段可沿用唯一声明兜底。
+    const position: PendingToolPosition = { index: undefined, firstNewIndex: context.nextResponsesToolCallIndex };
+    waiting.latest = position;
+    entry = {
+      positions: [position], candidate: id && source === 'arguments' && !candidate?.done ? candidate : undefined,
+      custom, name, fragments: [], ...(field === 'outputIndex' ? { field, outputIndex } : { field, id }),
+    };
+    waiting.byKey.set(key, entry);
     countWaitingTool(waiting, entry, 1);
   }
-  if (outputIndex >= 0 && entry.outputIndex === undefined) {
-    entry.outputIndex = outputIndex;
-    waiting.byOutput.set(outputIndex, entry);
-  }
+  if (outputIndex >= 0) entry.outputIndex ??= outputIndex;
+  if (entry.outputIndex !== undefined) waiting.byOutput.set(entry.outputIndex, entry);
   return entry;
 }
 
@@ -939,11 +963,12 @@ function resolveResponsesToolCall(
   const anonymous = !itemId && !callId;
   const itemKey = `item:${itemId}`;
   const callKey = `call:${callId}`;
-  const call = waiting?.byId.get(callKey);
-  const item = waiting?.byId.get(itemKey);
+  const call = waiting?.byKey.get(callKey);
+  const item = waiting?.byKey.get(itemKey);
   // 终帧数组可能已经压缩，按 ID 记下的流式下标比数组位置可靠。
-  const outputIndex = !completedIds && input.outputIndex >= 0
-    ? input.outputIndex : call?.outputIndex ?? item?.outputIndex ?? input.outputIndex;
+  const streamIndex = !completedIds && input.outputIndex >= 0 ? input.outputIndex : call?.outputIndex ?? item?.outputIndex;
+  const byPosition = streamIndex === undefined ? undefined : waiting?.byKey.get(streamIndex);
+  const outputIndex = streamIndex ?? input.outputIndex;
   const positioned = bindings.get(outputIndex);
   let tool = completedIds ? undefined : positioned;
   if (!tool && !anonymous) {
@@ -986,31 +1011,39 @@ function resolveResponsesToolCall(
   const { index } = tool;
   if (!waiting) return { index, name, prefix: '' };
   const held = waiting.byIndex.get(index);
-  // 未配对的片段可能属于该工具。后续已知位置的增量和快照都不能抢先交付。
-  const maySharePosition = tool.outputIndex === undefined || waiting.byOutput.size < waiting.byId.size;
-  if (!call && !item && maySharePosition && !!tool.itemId !== !!tool.callId) {
-    const names = waiting.names.get(`${custom}:${tool.itemId ? 'callId' : 'itemId'}`);
-    const declared = name ?? held?.name ?? context.toolCalls[index]?.name;
-    if (names?.size && (!declared || names.has('') || names.has(declared))) {
-      const deferred: ToolArgumentParts = held ?? { fragments: [] };
-      deferred.name ??= name;
-      waiting.byIndex.set(index, deferred);
-      return { index, name, prefix: '', deferred };
-    }
-  }
-  if (!call && !item && !held) return { index, name, prefix: '' };
-  for (const part of [call, item]) {
-    if (!part) continue;
+  const parts = [call, item, byPosition].filter((part): part is UnpairedToolArguments => !!part);
+  const toolName = name ?? call?.name ?? item?.name ?? byPosition?.name ?? held?.name;
+  for (const part of parts) {
+    for (const position of part.positions) position.index = index;
     if (part.emptyArguments) (context.pendingEmptyArguments ??= new Set()).add(index);
     countWaitingTool(waiting, part, -1);
     if (part.outputIndex !== undefined) waiting.byOutput.delete(part.outputIndex);
   }
-  waiting.byId.delete(callKey);
-  waiting.byId.delete(itemKey);
+  if (call) waiting.byKey.delete(callKey);
+  if (item) waiting.byKey.delete(itemKey);
+  if (byPosition && streamIndex !== undefined) waiting.byKey.delete(streamIndex);
+  // 未配对的片段可能属于该工具。后续已知位置的增量和快照都不能抢先交付。
+  const maySharePosition = tool.outputIndex === undefined || waiting.byOutput.size < waiting.byKey.size;
+  if (waiting.byKey.size && maySharePosition) {
+    const declared = toolName ?? context.toolCalls[index]?.name;
+    const matches = (field: UnpairedToolArguments['field']) => {
+      const names = waiting.names.get(`${custom}:${field}`);
+      return names?.size && (!declared || names.has('') || names.has(declared));
+    };
+    if ((tool.outputIndex === undefined && matches('outputIndex'))
+      || (!!tool.itemId !== !!tool.callId && matches(tool.itemId ? 'callId' : 'itemId'))) {
+      const deferred: ToolArgumentParts = held ?? { fragments: [] };
+      deferred.name ??= toolName;
+      for (const part of parts) deferred.fragments = deferred.fragments.concat(part.fragments);
+      waiting.byIndex.set(index, deferred);
+      return { index, name: toolName, prefix: '', deferred };
+    }
+  }
+  if (!parts.length && !held) return { index, name, prefix: '' };
   waiting.byIndex.delete(index);
-  const prefix = joinToolArguments(context.toolCalls[index]?.arguments ?? '', custom, call, item, held);
-  if (!waiting.byId.size && !waiting.byIndex.size) context.pendingToolArguments = undefined;
-  return { index, name: name ?? call?.name ?? item?.name ?? held?.name, prefix };
+  const prefix = joinToolArguments(context.toolCalls[index]?.arguments ?? '', custom, ...parts, held);
+  if (!waiting.byKey.size && !waiting.byIndex.size) context.pendingToolArguments = undefined;
+  return { index, name: toolName, prefix };
 }
 
 // 上游可能没有提供配对帧。仅在仍然唯一且无冲突时沿用声明，否则保留独立调用。
@@ -1018,16 +1051,18 @@ function flushUnpairedToolArguments(context: StreamTransformContext, event: Norm
   const waiting = context.pendingToolArguments;
   if (!waiting) return;
   context.pendingToolArguments = undefined;
-  for (const [key, entry] of waiting.byId) {
+  for (const [key, entry] of waiting.byKey) {
     const { custom, field, id } = entry;
-    const candidate = waiting.byId.size === 1 && context.nextResponsesToolCallIndex === 1 ? entry.candidate : undefined;
+    const candidate = waiting.byKey.size === 1 && context.nextResponsesToolCallIndex === 1 ? entry.candidate : undefined;
     const prior = candidate && event.toolCallDeltas?.find((delta) => delta.index === candidate.index);
     const declared = candidate && (prior?.name ?? context.toolCalls[candidate.index]?.name ?? waiting.byIndex.get(candidate.index)?.name);
     const distinct = entry.outputIndex !== undefined && candidate?.outputIndex !== undefined && entry.outputIndex !== candidate.outputIndex;
     const tool: ResponsesToolBinding = candidate && !distinct && !candidate[field] && !(entry.name && declared && entry.name !== declared)
       ? candidate : { index: context.nextResponsesToolCallIndex++ };
+    for (const position of entry.positions) position.index = tool.index;
     context.responsesToolsWithId[field]++;
-    tool[field] = id;
+    if (field === 'outputIndex') tool.outputIndex = entry.outputIndex;
+    else tool[field] = id;
     context.responsesToolBindings.set(key, tool);
     if (entry.emptyArguments) (context.pendingEmptyArguments ??= new Set()).add(tool.index);
     if (custom) (context.responsesCustomTools ??= {})[tool.index] = event.finishReason === 'tool_calls' ? 'done' : 'open';
@@ -1041,7 +1076,7 @@ function flushUnpairedToolArguments(context: StreamTransformContext, event: Norm
       prior.argumentsDelta = text + computeNovelResponsesDelta(text, prior.argumentsDelta ?? '', !custom);
     } else {
       (event.toolCallDeltas ??= []).push({
-        index: tool.index, ...(!known?.id && { id }), ...(name && !known?.name && { name }), argumentsDelta: text,
+        index: tool.index, ...(id && !known?.id && { id }), ...(name && !known?.name && { name }), argumentsDelta: text,
       });
     }
   }

@@ -382,6 +382,80 @@ describe.each(['chat', 'messages', 'gemini'] as const)('Responses 声明的函�
   });
 });
 
+it.each(['done', 'completed', 'unpaired'] as const)('Responses 工具参数先于正文到达时，Messages 按首次出现的位置输出 (%s)', async (pair) => {
+  const first = { type: 'function_call', id: 'A', name: 'read', arguments: '{"a":1}' };
+  const second = { ...first, id: 'B', call_id: 'cb', arguments: '{"b":2}' };
+  const { raw, log } = await replay('messages', 'responses', [
+    { type: 'response.output_item.done', output_index: 2, item: first },
+    { type: 'response.function_call_arguments.delta', call_id: 'cb', name: pair === 'done' ? undefined : 'read', delta: second.arguments },
+    { type: 'response.output_text.delta', output_index: 4, delta: after.text },
+    ...(pair === 'done' ? [{ type: 'response.output_item.done', output_index: 3, item: second }] : []),
+    { type: 'response.completed', response: { status: 'completed', output: pair === 'completed' ? [second] : [] } },
+  ]);
+  expect(log.status).toBe('success');
+  expect(messageBlocks(sseData(raw))).toEqual([
+    { type: 'tool_use', id: 'A', name: 'read', input: { a: 1 } },
+    { type: 'tool_use', id: 'cb', name: 'read', input: { b: 2 } },
+    after,
+  ]);
+});
+
+it('Responses 多个工具逆序配对时，Messages 保留中间的思考和后续正文', async () => {
+  const first = { type: 'function_call', id: 'A', name: 'read', arguments: '{"a":1}' };
+  const { raw, log } = await replay('messages', 'responses', [
+    { type: 'response.output_item.done', output_index: 2, item: first },
+    { type: 'response.function_call_arguments.delta', call_id: 'cb', delta: '{"b":' },
+    { type: 'response.reasoning_summary_text.delta', output_index: 4, delta: 'plan' },
+    { type: 'response.function_call_arguments.delta', call_id: 'cc', delta: '{"c":' },
+    { type: 'response.output_text.delta', output_index: 6, delta: after.text },
+    { type: 'response.output_item.done', output_index: 5, item: { ...first, id: 'C', call_id: 'cc', arguments: '{"c":3}' } },
+    { type: 'response.output_item.done', output_index: 3, item: { ...first, id: 'B', call_id: 'cb', arguments: '{"b":2}' } },
+    { type: 'response.completed', response: { status: 'completed', output: [] } },
+  ]);
+  expect(log.status).toBe('success');
+  const events = sseData(raw);
+  expect(events.filter((e) => e.type === 'content_block_start').map((e) => e.content_block.id ?? e.content_block.type))
+    .toEqual(['A', 'cb', 'thinking', 'cc', 'text']);
+  expect(events.filter((e) => e.type === 'content_block_delta').map(({ delta }) => delta.partial_json ?? delta.thinking ?? delta.text))
+    .toEqual([first.arguments, '{"b":2}', 'plan', '{"c":3}', after.text]);
+  expect(events.at(-1)?.type).toBe('message_stop');
+});
+
+it('Responses 参数归回已声明的工具时，Messages 不会让另一个工具分割连续正文', async () => {
+  const a = { type: 'function_call', id: 'A', name: 'read' };
+  const b = { ...a, id: 'B', call_id: 'cb' };
+  const text = { type: 'response.output_text.delta', output_index: 1 };
+  const { raw } = await replay('messages', 'responses', [
+    { type: 'response.output_item.added', output_index: 0, item: a },
+    { ...text, delta: 'x' },
+    { type: 'response.output_item.added', output_index: 2, item: b },
+    { type: 'response.function_call_arguments.delta', call_id: 'ca', delta: '{"a":1}' },
+    { type: 'response.output_item.done', output_index: 0, item: { ...a, call_id: 'ca', arguments: '{"a":1}' } },
+    { ...text, delta: 'y' },
+    { type: 'response.output_item.done', output_index: 2, item: { ...b, arguments: '{"b":2}' } },
+    { type: 'response.completed', response: { status: 'completed', output: [] } },
+  ]);
+  expect(messageBlocks(sseData(raw))).toEqual([
+    { type: 'tool_use', id: 'A', name: 'read', input: { a: 1 } },
+    { type: 'text', text: 'xy' },
+    { type: 'tool_use', id: 'cb', name: 'read', input: { b: 2 } },
+  ]);
+});
+
+it('Responses 终帧归位的函数输入有残缺后缀时，Messages 不关闭该工具或放行后文', async () => {
+  const { raw, log } = await replay('messages', 'responses', [
+    { type: 'response.output_item.done', output_index: 2, item: { type: 'function_call', id: 'A', name: 'read', arguments: '{"a":1}' } },
+    { type: 'response.function_call_arguments.delta', call_id: 'cb', name: 'read', delta: '{"b":2}{' },
+    { type: 'response.output_text.delta', output_index: 4, delta: after.text },
+    { type: 'response.completed', response: { status: 'completed', output: [] } },
+  ]);
+  const events = sseData(raw);
+  expect({
+    status: log.status, stopped: events.filter((e) => e.type === 'content_block_stop').map((e) => e.index),
+    finished: events.some((e) => e.type === 'message_stop'), after: raw.includes(after.text),
+  }).toEqual({ status: 'failed', stopped: [0], finished: false, after: false });
+});
+
 it.each(['json', '', '{}', 'terminal'])('Messages 经 Responses 调用 Skill 后用实际参数和 ID 回传结果 (%s)', async (mode) => {
   const input = { skill: 'superpowers:using-superpowers' };
   const item = { type: 'function_call', id: 'fc_skill', call_id: 'call_skill', name: 'Skill', arguments: JSON.stringify(input) };

@@ -282,36 +282,43 @@ describe.each(['Messages', 'Chat'])('Responses 工具参数到 %s', (downstream)
 
   it('数组顺序变化或占位对象被改写时仍传递差异，前缀匹配时只传后缀', () => {
     const reordered = original.replace('[1, 2]', '[2, 1]');
-    expect(read(snapshotFrames('arguments.done', original, reordered))).toBe(original + reordered);
-    expect(read(snapshotFrames('output_item.done', '{}', original))).toBe('{}' + original);
+    for (const [source, delta, snapshot] of [['arguments.done', original, reordered], ['output_item.done', '{}', original]]) {
+      const frames = snapshotFrames(source, delta, snapshot);
+      expect(argumentDeltas(downstream, frames).join('')).toBe(delta + snapshot);
+      if (downstream === 'Messages') {
+        // 两份相邻的对象仍要原样转发，但它们不是一个可执行的工具输入。
+        const types = frames.flatMap(stream()).map((event) => event.type);
+        expect(types).not.toContain('content_block_stop');
+        expect(types).not.toContain('message_stop');
+      }
+    }
     expect(read(snapshotFrames('completed', original.slice(0, 8), original))).toBe(original);
   });
 });
 
-it('函数参数前缀匹配无需解析 JSON，自定义工具仅在完成时解析一次', () => {
+it('函数参数前缀匹配无需解析 JSON，函数和自定义工具各在完成时解析一次', () => {
+  const prefix = args.slice(0, 2);
+  const tail = '{ "skill": "demo:review" }';
+  const inputs = new Set([prefix, args, args + '\n', args + tail]);
   const parse = vi.spyOn(JSON, 'parse');
+  const parsedInputs = () => parse.mock.calls.map(([json]) => json).filter((json) => inputs.has(json));
   try {
-    for (const frames of [
-      snapshotFrames('arguments.done', args.slice(0, 2), args),
-      snapshotFrames('output_item.done', args, args),
-      snapshotFrames('completed', args, args + '\n'),
-    ]) {
+    for (const [frames, expected] of [
+      [snapshotFrames('arguments.done', prefix, args), args],
+      [snapshotFrames('output_item.done', args, args), args],
+      [snapshotFrames('completed', args, args + '\n'), args],
+      [snapshotFrames('completed', args, tail, true), args + tail],
+    ] as const) {
+      parse.mockClear();
       const context = messages.createStreamContext('gpt-test');
       const downstream = messages.createDownstreamContext();
       for (const payload of frames) {
         const event = messages.transformStreamEvent(payload, context, 'gpt-test');
+        if (payload.type === 'response.completed') expect(parsedInputs()).toEqual([]);
         messages.serializeStreamEvent(event, context, downstream);
       }
+      expect(parsedInputs()).toEqual([expected]);
     }
-    expect(parse).not.toHaveBeenCalled();
-    const context = messages.createStreamContext('gpt-test');
-    const downstream = messages.createDownstreamContext();
-    const tail = '{ "skill": "demo:review" }';
-    for (const payload of snapshotFrames('completed', args, tail, true)) {
-      const event = messages.transformStreamEvent(payload, context, 'gpt-test');
-      messages.serializeStreamEvent(event, context, downstream);
-    }
-    expect(parse).toHaveBeenCalledExactlyOnceWith(args + tail);
   } finally {
     parse.mockRestore();
   }

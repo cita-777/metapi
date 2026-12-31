@@ -542,6 +542,67 @@ describe('chatFormatsCore inline think parsing', () => {
     ).map((tool) => tool.arguments)).toEqual(expected);
   });
 
+  it.each([
+    { type: 'function_call', target: 1, name: 'write', text: '{"b":2}' },
+    { type: 'custom_tool_call', target: 0, name: 'read', text: 'raw!' },
+  ])('Responses $type 只有位置的参数在 ID 确认后归入原调用', ({ type, target, name, text }) => {
+    const { context, send } = createChatToolStream();
+    const items = [{ type, id: 'A', name: 'read' }, { type, id: 'B', name }];
+    for (const item of items) send({ type: 'response.output_item.added', item });
+    const delta = type === 'function_call' ? 'response.function_call_arguments.delta' : 'response.custom_tool_call_input.delta';
+    const call_id = 'call_' + target;
+    expect(send({ type: delta, output_index: target, delta: text[0] })).toBeUndefined();
+    expect(send({ type: delta, output_index: target, call_id, name, delta: text.slice(1) })).toBeUndefined();
+    expect(send({ type: 'response.output_item.done', output_index: target, item: { ...items[target], call_id } }))
+      .toEqual([{ index: target, argumentsDelta: text }]);
+    send({ type: 'response.completed', response: { output: items } });
+    expect(Object.values(context.toolCalls)).toEqual(items.map((item, index) => ({
+      id: item.id, name: item.name, arguments: index === target ? text : '',
+    })));
+  });
+
+  it('Responses 先确认位置再补齐调用 ID 时保留三段参数的实际顺序', () => {
+    const item = { type: 'function_call', name: 'read' };
+    const type = 'response.function_call_arguments.delta';
+    expect(streamChatTools(
+      { type: 'response.output_item.added', item: { ...item, id: 'A' } },
+      { type: 'response.output_item.added', item: { ...item, id: 'B' } },
+      { type, output_index: 1, delta: '{"b":' },
+      { type, call_id: 'cb', delta: '2' },
+      { type, output_index: 1, item_id: 'B', delta: '}' },
+      { type: 'response.output_item.done', output_index: 1, item: { ...item, id: 'B', call_id: 'cb' } },
+    ).map((tool) => tool.arguments)).toEqual(['', '{"b":2}']);
+  });
+
+  it('Responses 正文占用下标 0 时，后续下标仍可归入唯一的无下标声明', () => {
+    const item = { type: 'custom_tool_call', name: 'read', id: 'A' };
+    expect(streamChatTools(
+      { type: 'response.output_text.delta', output_index: 0, delta: 'text' },
+      { type: 'response.output_item.added', item },
+      { type: 'response.custom_tool_call_input.delta', output_index: 1, delta: 'raw' },
+      { type: 'response.output_item.done', output_index: 1, item: { ...item, call_id: 'ca' } },
+    )).toEqual([{ id: 'A', name: 'read', arguments: 'raw' }]);
+  });
+
+  it('Responses 只有下标的参数不按同名或压缩终帧的位置猜测归属', () => {
+    const item = { type: 'custom_tool_call', name: 'read' };
+    const a = { ...item, id: 'A' };
+    const b = { ...item, id: 'B' };
+    const start = [
+      { type: 'response.output_item.added', item: a },
+      { type: 'response.output_item.added', item: b },
+      { type: 'response.custom_tool_call_input.delta', output_index: 0, name: 'read', delta: 'new' },
+    ];
+    const end = { type: 'response.completed', response: { output: [{ ...b, input: 'b' }] } };
+    expect(streamChatTools(...start, end).map((tool) => tool.arguments)).toEqual(['', 'b', 'new']);
+    expect(streamChatTools(
+      ...start, { type: 'response.output_item.done', output_index: 0, item: { ...item, id: 'C', call_id: 'cc' } }, end,
+    )).toEqual([
+      { id: 'A', name: 'read', arguments: '' }, { id: 'B', name: 'read', arguments: 'b' },
+      { id: 'cc', name: 'read', arguments: 'new' },
+    ]);
+  });
+
   it('Responses 后补下标只会延后仍可能属于该位置的工具参数', () => {
     const { send } = createChatToolStream();
     const item = { type: 'custom_tool_call', name: 'read' };
