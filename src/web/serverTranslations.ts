@@ -1158,6 +1158,13 @@ export const serverTranslations: Record<string, string> = {
   '签到批次完成：总计 {0}，成功 {1}，跳过 {2}，失败 {3}': 'Check-in batch completed: {0} total, {1} succeeded, {2} skipped, {3} failed',
 
   // 模型发现、探测与平台登录（modelService.ts, platformDiscoveryRegistry.ts, platforms/*）
+  '{0} 模型目录未返回可用模型，请稍后重试': 'The {0} model catalog returned no available models. Try again later',
+  '模型目录返回异常': 'The model catalog returned an unexpected response',
+  '模型目录响应格式无效': 'The model catalog response has an invalid format',
+  '{0} 模型获取失败，请稍后重试': '{0} model fetch failed. Try again later',
+  '读取 {0} 模型超时（{1} 秒），请检查此连接使用的代理': 'Reading the {0} model catalog timed out after {1} {1|second|seconds}. Check the proxy for this connection',
+  '{0} 模型获取失败（HTTP {1}）': '{0} model fetch failed (HTTP {1})',
+  '保存 {0} 模型目录失败，原有模型保持不变': 'Could not save the {0} model catalog. The original models are unchanged',
   '模型获取失败：站点返回了防护页面，请在目标站点创建 API Key 后再同步模型': 'Model fetch failed: site returned a bot-protection page. Create an API key on the site and sync models again',
   '模型获取失败：站点返回了网页而不是 JSON 响应': 'Model fetch failed: site returned an HTML page instead of JSON',
   '模型获取失败（请求超时）': 'Model fetch failed (request timed out)',
