@@ -140,7 +140,7 @@ describe('CI change lanes', () => {
   });
 
   it('keeps core checks independent of change detection and publishing exclusive to push', () => {
-    for (const id of ['test-core', 'typecheck', 'repo-drift', 'qa-guards', 'build-web', 'build-server', 'schema-sqlite', 'audit']) {
+    for (const id of ['test-core', 'typecheck', 'qa-guards', 'build-web', 'build-server', 'schema-sqlite', 'audit']) {
       expect(jobs[id].if, id).toBeUndefined();
       expect(jobs[id].needs, id).toBeUndefined();
     }
@@ -209,19 +209,7 @@ describe('harness workflows', () => {
     expect(resolve(upload!.with!.path)).toBe(parseOptions([]).report);
   });
 
-  it('keeps repo drift checks wired into ci and scheduled reporting', () => {
-    const driftWorkflow = readFileSync(resolve(process.cwd(), '.github/workflows/harness-drift-report.yml'), 'utf8');
-
-    expect(ciWorkflow).toContain('name: Repo Drift Check');
-    expect(ciWorkflow).toContain('npm run repo:drift-check');
-    expect(ciWorkflow).toContain('name: Test Core');
-    expect(ciWorkflow).toContain('name: Build Web');
-    expect(ciWorkflow).toContain('name: Typecheck');
-
-    expect(driftWorkflow).toContain('schedule:');
-    expect(driftWorkflow).toContain('workflow_dispatch:');
-    expect(driftWorkflow).toContain('npm run repo:drift-check -- --format markdown --output tmp/repo-drift-report.md --report-only');
-    expect(driftWorkflow).toMatch(/actions\/upload-artifact@[0-9a-f]{40}\s+# v\d+/);
-    expect(driftWorkflow).toContain('repo-drift-report');
+  it('在常规 QA 中检查仓库边界', () => {
+    expect(jobs['qa-guards'].steps).toContainEqual(expect.objectContaining({ run: 'npm run repo:drift-check' }));
   });
 });

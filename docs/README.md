@@ -48,7 +48,7 @@ npm run docs:build
 | 运维排障与日常维护 | [运维手册](./operations.md) / [常见问题](./faq.md) | 新排障案例、备份恢复、健康检查、典型报错变化时 |
 | FAQ / 教程协作沉淀 | [FAQ/教程贡献规范](./community/faq-tutorial-guidelines.md) | 需要新增教程、FAQ 模板、内容提交流程时 |
 | 仓库目录与组织约定 | [目录规范](./project-structure.md) | 目录结构、归档策略或命名约定变化时 |
-| 工程漂移检查 | [漂移检查与已知技术债](./engineering/harness-engineering.md) | 自动检查的范围或已知技术债的处理方式变化时 |
+| 本地验证 | [本地检查与 CI](./engineering/harness-engineering.md) | 选测命令或检查范围变化时 |
 
 ## 维护约定
 

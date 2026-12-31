@@ -54,13 +54,13 @@ Metapi 是 AI 中转站的中转站。用户把分散在 New API、Sub2API、官
 | `src/web/` | 管理请求、会话、领域逻辑、共享组件与静态资源 |
 | `src/desktop/` | Electron 主进程 |
 
-分层的目的是让每种行为只有一个负责的地方。`npm run repo:drift-check` 会检查导入方向和重复的工具函数，报错信息里写了应该用哪个实现，不必提前记住。更细的文件放置规则见[项目结构](docs/project-structure.md)。
+分层的目的是让每种行为只有一个负责的地方。改动跨层依赖时可运行 `npm run repo:drift-check`，具体职责见[项目结构](docs/project-structure.md)。
 
 ## 验证
 
 - 新工作树先运行 `npm run setup:worktree`。Node.js 主版本以 `.nvmrc` 为准。
 - 改动过程中用 `npm run test:changed` 或 `npm run test:related -- <文件>`，再按范围选 `typecheck:web`、`typecheck:web:test`、`typecheck:server`、`typecheck:desktop`。全量测试和构建由 CI 负责。
-- 提交时 hook 会运行漂移检查，它扫描整个工作树，未暂存的改动也算在内。
+- 提交时 hook 只校验暂存的发布说明片段。仓库边界由 CI 的 QA Guards 检查。
 - 改表结构按[数据库说明](src/server/db/AGENTS.md)补跑结构检查。改代理的跨层行为跑一次[黑盒 E2E](src/server/proxy-core/AGENTS.md)。
 - 界面改动在浏览器里实际走一遍，看有数据、长文本、窄屏和深色模式下的样子。
 - 回复里说明跑了什么、结果如何、哪些没有验证。
