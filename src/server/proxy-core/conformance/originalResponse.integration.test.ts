@@ -103,6 +103,17 @@ function writeHeaders(res: ServerResponse, sse: boolean) {
 
 it.each(downstreamFormats)('%s 混合行尾和多行 data 逐字节透传，旁路仍能确认结束和用量', async (format) => {
   const f = await fixture(format);
+  // 首字节探测会重新封装响应。交给转发层时就记下正文，clone 会替换原响应的 body。
+  const firstByte = await import('../firstByteTimeout.js');
+  const { fetchWithObservedFirstByte } = firstByte;
+  type Upstream = Awaited<ReturnType<typeof fetchWithObservedFirstByte>>;
+  const dispatched: { response: Upstream; body: Upstream['body'] }[] = [];
+  using dispatch = vi.spyOn(firstByte, 'fetchWithObservedFirstByte');
+  dispatch.mockImplementation(async (...args) => {
+    const response = await fetchWithObservedFirstByte(...args);
+    dispatched.push({ response, body: response.body });
+    return response;
+  });
   using reader = vi.spyOn(await import('../executors/types.js'), 'getRuntimeResponseReader');
   using clone = vi.spyOn((await import('undici')).Response.prototype, 'clone');
   using tee = vi.spyOn(ReadableStream.prototype, 'tee');
@@ -116,12 +127,14 @@ it.each(downstreamFormats)('%s 混合行尾和多行 data 逐字节透传，旁�
   };
   const response = await harness.send(format, model, f.key.key, true);
   expect(Buffer.from(await response.arrayBuffer())).toEqual(body);
-  expect(reader).toHaveBeenCalledOnce();
-  // Undici 发起请求时也可能拆分请求体，只检查本次上游响应及其正文。
-  const [[upstream]] = reader.mock.calls;
-  expect(clone.mock.contexts).not.toContain(upstream);
-  expect(tee.mock.contexts).not.toContain(upstream.body);
   await harness.expectBilledOnce(f, { channelId: f.channelIds[0], usage, stream: true });
+  expect(dispatched).toHaveLength(1);
+  const [upstream] = dispatched;
+  expect(reader).toHaveBeenCalledOnce();
+  expect(reader.mock.calls[0][0] === upstream.response, '转发应直接读取派发返回的响应').toBe(true);
+  // Undici 发起请求时也可能拆分请求体，只检查本次上游响应及其正文。
+  expect(clone.mock.contexts).not.toContain(upstream.response);
+  expect(tee.mock.contexts).not.toContain(upstream.body);
 });
 
 for (const stream of [false, true]) {
