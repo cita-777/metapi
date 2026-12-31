@@ -20,7 +20,6 @@ import type {
   SchemaContractUnique,
 } from './schemaContract.js';
 import { resolveMigrationsFolder } from './schemaContract.js';
-import { installPostgresJsonTextParsers } from './postgresJsonTextParsers.js';
 import { buildMysqlConnectionOptions, buildPostgresConnectionOptions } from './databaseConnectionOptions.js';
 import {
   normalizeLogicalColumnType,
@@ -490,7 +489,6 @@ async function introspectMySqlSchema(input: SchemaIntrospectionInput): Promise<S
 }
 
 async function introspectPostgresSchema(input: SchemaIntrospectionInput): Promise<SchemaContract> {
-  installPostgresJsonTextParsers();
   const client = new pg.Client(buildPostgresConnectionOptions(input.connectionString, input.ssl));
   await client.connect();
 
@@ -735,7 +733,6 @@ async function applyPostgresStatements(
   statements: string[],
   resetSchema = false,
 ): Promise<void> {
-  installPostgresJsonTextParsers();
   const client = new pg.Client(buildPostgresConnectionOptions(connectionString, ssl));
   await client.connect();
   try {

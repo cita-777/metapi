@@ -14,7 +14,6 @@ import {
   allowsDetachedCheckinOwner,
   type MysqlIndexPrefixRequirementMap,
 } from './schemaArtifactGenerator.js';
-import { installPostgresJsonTextParsers } from './postgresJsonTextParsers.js';
 import { buildMysqlConnectionOptions, buildPostgresConnectionOptions } from './databaseConnectionOptions.js';
 import { introspectLiveSchema } from './schemaIntrospection.js';
 import { decodeSqliteIntegers } from './usageInteger.js';
@@ -309,7 +308,6 @@ async function resolveMySqlIndexPrefixRequirements(
 }
 
 async function createPostgresClient(connectionString: string, ssl: boolean): Promise<RuntimeSchemaClient> {
-  installPostgresJsonTextParsers();
   const client = new pg.Client(buildPostgresConnectionOptions(connectionString, ssl));
   await client.connect();
 
