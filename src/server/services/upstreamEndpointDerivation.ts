@@ -1,20 +1,17 @@
 import { concreteEndpoint, getPlatformEndpointOrder, type ProtocolSupport } from './channelProtocolSupport.js';
 import type { ProtocolRouting } from './downstreamPolicyTypes.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
-import {
-  rankConversationFileEndpoints,
-  type ConversationFileInputSummary,
-} from '../proxy-core/capabilities/conversationFileCapabilities.js';
+import { rankConversationFileEndpoints } from '../proxy-core/capabilities/conversationFileCapabilities.js';
 import type { UpstreamEndpoint } from '../proxy-core/orchestration/upstreamRequest.js';
 import { getAdapter } from './platforms/index.js';
 import { fetchModelPricingCatalog, getCachedModelEndpointTypes, type EstimateProxyCostInput } from './modelPricingService.js';
 import {
   applyUpstreamEndpointRuntimePreference,
   buildEndpointCapabilityProfile,
+  type EndpointRequestCapabilities,
+  type EndpointPreference,
 } from './upstreamEndpointRuntimeMemory.js';
-import type { DownstreamFormat } from '../transformers/shared/normalized.js';
 
-export type EndpointPreference = DownstreamFormat | 'responses';
 export type EndpointDerivationHints = {
   protocolRouting?: ProtocolRouting;
   protocolSupport?: ProtocolSupport;
@@ -84,10 +81,6 @@ function preferredEndpointOrder(
   const platform = normalizePlatformAlias(sitePlatform);
   const oauthProvider = hints?.oauthProvider?.trim().toLowerCase();
 
-  if (hints?.requestKind === 'responses-compact') {
-    return ['responses'];
-  }
-
   const declared = getPlatformEndpointOrder(platform);
   if (declared) return declared;
 
@@ -119,12 +112,7 @@ export async function resolveUpstreamEndpointCandidates(
   modelName: string,
   downstreamFormat: EndpointPreference,
   requestedModelHint?: string,
-  requestCapabilities?: {
-    hasNonImageFileInput?: boolean;
-    conversationFileSummary?: ConversationFileInputSummary;
-    wantsNativeResponsesReasoning?: boolean;
-    wantsContinuationAwareResponses?: boolean;
-  },
+  requestCapabilities?: EndpointRequestCapabilities,
   hints?: EndpointDerivationHints,
 ): Promise<UpstreamEndpoint[]> {
   const sitePlatform = normalizePlatformAlias(context.site.platform);

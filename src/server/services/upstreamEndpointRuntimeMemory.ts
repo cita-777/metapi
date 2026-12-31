@@ -1,6 +1,7 @@
 import { isClaudeFamilyModel } from '../../shared/modelBrand.js';
 import { classifyProxyEndpoint } from '../../shared/proxyLogMeta.js';
 import { createHash } from 'node:crypto';
+import type { UpstreamEndpoint } from '../proxy-core/orchestration/upstreamRequest.js';
 import type { ConversationFileInputSummary } from '../proxy-core/capabilities/conversationFileCapabilities.js';
 import { isModelUnsupportedErrorMessage, isProtocolEndpointFailureMessage } from '../proxy-core/orchestration/failureVocabulary.js';
 import type { DownstreamFormat } from '../transformers/shared/normalized.js';
@@ -13,21 +14,20 @@ import {
   parseEndpointErrorShape,
 } from '../transformers/shared/endpointCompatibility.js';
 
-export type UpstreamEndpointRuntimeEndpoint = 'chat' | 'messages' | 'responses';
-export type UpstreamEndpointRuntimePreference = DownstreamFormat | 'responses';
+export type EndpointPreference = DownstreamFormat | 'responses';
 export type UpstreamEndpointRuntimeMemoryWrite =
   | {
     action: 'success';
-    endpoint: UpstreamEndpointRuntimeEndpoint;
-    preferredEndpoint: UpstreamEndpointRuntimeEndpoint;
+    endpoint: UpstreamEndpoint;
+    preferredEndpoint: UpstreamEndpoint;
     stateKey: string;
     timestampMs: number;
   }
   | {
     action: 'failure';
-    endpoint: UpstreamEndpointRuntimeEndpoint;
-    blockedEndpoint: UpstreamEndpointRuntimeEndpoint;
-    preferredEndpoint: UpstreamEndpointRuntimeEndpoint | null;
+    endpoint: UpstreamEndpoint;
+    blockedEndpoint: UpstreamEndpoint;
+    preferredEndpoint: UpstreamEndpoint | null;
     stateKey: string;
     timestampMs: number;
   };
@@ -44,18 +44,40 @@ export type EndpointCapabilityProfile = {
 };
 
 type AccountEvidence = { support: 'supported' | 'unsupported'; expiresAt: number };
-type EndpointObservation = {
+
+export type EndpointRequestCapabilities = {
+  hasNonImageFileInput?: boolean;
+  conversationFileSummary?: ConversationFileInputSummary;
+  wantsNativeResponsesReasoning?: boolean;
+  wantsContinuationAwareResponses?: boolean;
+};
+
+type CapabilityInput = {
+  modelName?: string;
+  requestedModelHint?: string;
+  requestCapabilities?: EndpointRequestCapabilities;
+};
+
+type PreferenceScope = {
   siteId: number;
+  downstreamFormat: EndpointPreference;
+};
+
+export type EndpointRuntimeContext = PreferenceScope & CapabilityInput & {
   accountId?: number;
   identityRevision?: number;
-  endpoint: UpstreamEndpointRuntimeEndpoint;
+};
+
+type EndpointObservation = EndpointRuntimeContext & {
+  endpoint: UpstreamEndpoint;
   requestPath?: string;
 };
+
 type EndpointRuntimeState = {
-  preferredEndpoint: UpstreamEndpointRuntimeEndpoint | null;
+  preferredEndpoint: UpstreamEndpoint | null;
   preferredUpdatedAtMs: number;
   lastTouchedAtMs: number;
-  blockedUntilMsByEndpoint: Partial<Record<UpstreamEndpointRuntimeEndpoint, number>>;
+  blockedUntilMsByEndpoint: Partial<Record<UpstreamEndpoint, number>>;
 };
 
 const ENDPOINT_RUNTIME_PREFERRED_TTL_MS = 24 * 60 * 60 * 1000;
@@ -89,16 +111,7 @@ function normalizeEndpointRuntimeModelKey(...values: Array<string | undefined>):
   return boundEndpointRuntimeModelKey('unknown-model');
 }
 
-export function buildEndpointCapabilityProfile(input?: {
-  modelName?: string;
-  requestedModelHint?: string;
-  requestCapabilities?: {
-    hasNonImageFileInput?: boolean;
-    conversationFileSummary?: ConversationFileInputSummary;
-    wantsNativeResponsesReasoning?: boolean;
-    wantsContinuationAwareResponses?: boolean;
-  };
-}): EndpointCapabilityProfile {
+export function buildEndpointCapabilityProfile(input?: CapabilityInput): EndpointCapabilityProfile {
   const conversationFileSummary = input?.requestCapabilities?.conversationFileSummary;
   return {
     modelKey: normalizeEndpointRuntimeModelKey(input?.modelName, input?.requestedModelHint),
@@ -128,12 +141,7 @@ function shouldUseEndpointRuntimeMemory(capabilityProfile: EndpointCapabilityPro
   );
 }
 
-function buildEndpointRuntimeStateKey(input: {
-  siteId: number;
-  downstreamFormat: UpstreamEndpointRuntimePreference;
-  capabilityProfile: EndpointCapabilityProfile;
-}): string {
-  const capabilityProfile = input.capabilityProfile;
+function buildEndpointRuntimeStateKey(input: PreferenceScope, capabilityProfile: EndpointCapabilityProfile): string {
   return [
     String(input.siteId),
     input.downstreamFormat,
@@ -204,15 +212,15 @@ function maybeDeleteEndpointRuntimeState(key: string, nowMs = Date.now()): void 
 }
 
 function inferSuggestedEndpointFromError(
-  endpoint: UpstreamEndpointRuntimeEndpoint,
+  endpoint: UpstreamEndpoint,
   errorText?: string | null,
-): UpstreamEndpointRuntimeEndpoint | null {
+): UpstreamEndpoint | null {
   const suggestedEndpoint = inferSuggestedEndpointFromUpstreamError(errorText);
   return suggestedEndpoint && endpoint !== suggestedEndpoint ? suggestedEndpoint : null;
 }
 
 function shouldBlockEndpointByError(
-  endpoint: UpstreamEndpointRuntimeEndpoint,
+  endpoint: UpstreamEndpoint,
   status: number,
   errorText?: string | null,
 ): boolean {
@@ -230,7 +238,7 @@ function shouldBlockEndpointByError(
 }
 
 // 选路可因请求格式而暂避某个端点，展示“不支持”则需要端点本身被拒绝的依据。
-function isEndpointRejection(endpoint: UpstreamEndpointRuntimeEndpoint, status: number, errorText?: string | null) {
+function isEndpointRejection(endpoint: UpstreamEndpoint, status: number, errorText?: string | null) {
   if (![400, 403, 404, 405, 415, 422, 501].includes(status)) return false;
   if (isModelUnsupportedErrorMessage(errorText)) return false;
   if (status === 405 || status === 501) return true;
@@ -257,15 +265,15 @@ function isEndpointRejection(endpoint: UpstreamEndpointRuntimeEndpoint, status: 
   return status === 404 && /404 page not found|cannot post \/|invalid url \(post \/|(?:path|route) not found/.test(reason);
 }
 
-function shouldRememberSuccessfulEndpoint(input: {
-  endpoint: UpstreamEndpointRuntimeEndpoint;
-  downstreamFormat: UpstreamEndpointRuntimePreference;
-}): boolean {
+function shouldRememberSuccessfulEndpoint(input: EndpointObservation): boolean {
   if (input.downstreamFormat !== 'responses') return true;
   return input.endpoint === 'responses';
 }
 
-function accountEvidenceKey(input: EndpointObservation, modelKey: string) {
+function accountEvidenceKey(
+  input: Pick<EndpointObservation, 'siteId' | 'accountId' | 'identityRevision' | 'endpoint'>,
+  modelKey: string,
+) {
   return [input.siteId, input.accountId, input.identityRevision, input.endpoint, modelKey].join(':');
 }
 
@@ -291,36 +299,17 @@ export function getAccountEndpointEvidence(input: {
   accountId: number;
   identityRevision: number;
   modelName: string;
-  endpoint: UpstreamEndpointRuntimeEndpoint;
+  endpoint: UpstreamEndpoint;
 }) {
   const key = accountEvidenceKey(input, normalizeEndpointRuntimeModelKey(input.modelName));
   const evidence = accountEndpointEvidence.get(key);
   return evidence && evidence.expiresAt > Date.now() ? evidence.support : 'unknown';
 }
 
-export function getUpstreamEndpointRuntimeStateSnapshot(input: {
-  siteId: number;
-  downstreamFormat: UpstreamEndpointRuntimePreference;
-  modelName?: string;
-  requestedModelHint?: string;
-  requestCapabilities?: {
-    hasNonImageFileInput?: boolean;
-    conversationFileSummary?: ConversationFileInputSummary;
-    wantsNativeResponsesReasoning?: boolean;
-    wantsContinuationAwareResponses?: boolean;
-  };
-}) {
-  const capabilityProfile = buildEndpointCapabilityProfile({
-    modelName: input.modelName,
-    requestedModelHint: input.requestedModelHint,
-    requestCapabilities: input.requestCapabilities,
-  });
+export function getUpstreamEndpointRuntimeStateSnapshot(input: EndpointRuntimeContext) {
+  const capabilityProfile = buildEndpointCapabilityProfile(input);
   const enabled = shouldUseEndpointRuntimeMemory(capabilityProfile);
-  const stateKey = buildEndpointRuntimeStateKey({
-    siteId: input.siteId,
-    downstreamFormat: input.downstreamFormat,
-    capabilityProfile,
-  });
+  const stateKey = buildEndpointRuntimeStateKey(input, capabilityProfile);
   const nowMs = Date.now();
   const state = endpointRuntimeStates.get(stateKey);
   const preferredEndpoint = (
@@ -338,7 +327,7 @@ export function getUpstreamEndpointRuntimeStateSnapshot(input: {
     stateKey,
     preferredEndpoint,
     blockedEndpoints: enabled
-      ? (['chat', 'messages', 'responses'] as UpstreamEndpointRuntimeEndpoint[]).filter((endpoint) => {
+      ? (['chat', 'messages', 'responses'] as UpstreamEndpoint[]).filter((endpoint) => {
         const untilMs = state?.blockedUntilMsByEndpoint[endpoint];
         return typeof untilMs === 'number' && untilMs > nowMs;
       })
@@ -347,28 +336,20 @@ export function getUpstreamEndpointRuntimeStateSnapshot(input: {
 }
 
 export function applyUpstreamEndpointRuntimePreference(
-  candidates: UpstreamEndpointRuntimeEndpoint[],
-  input: {
-    siteId: number;
-    downstreamFormat: UpstreamEndpointRuntimePreference;
-    capabilityProfile: EndpointCapabilityProfile;
-  },
+  candidates: UpstreamEndpoint[],
+  input: PreferenceScope & { capabilityProfile: EndpointCapabilityProfile },
   nowMs = Date.now(),
-): UpstreamEndpointRuntimeEndpoint[] {
+): UpstreamEndpoint[] {
   if (!shouldUseEndpointRuntimeMemory(input.capabilityProfile)) {
     return candidates;
   }
 
-  const key = buildEndpointRuntimeStateKey({
-    siteId: input.siteId,
-    downstreamFormat: input.downstreamFormat,
-    capabilityProfile: input.capabilityProfile,
-  });
+  const key = buildEndpointRuntimeStateKey(input, input.capabilityProfile);
   const state = endpointRuntimeStates.get(key);
   if (!state || candidates.length <= 1) return candidates;
   state.lastTouchedAtMs = nowMs;
 
-  const blocked = new Set<UpstreamEndpointRuntimeEndpoint>();
+  const blocked = new Set<UpstreamEndpoint>();
   for (const endpoint of candidates) {
     const untilMs = state.blockedUntilMsByEndpoint[endpoint];
     if (typeof untilMs === 'number' && untilMs > nowMs) {
@@ -401,32 +382,14 @@ export function resetUpstreamEndpointRuntimeState(): void {
   accountEndpointEvidence.clear();
 }
 
-export function recordUpstreamEndpointSuccess(input: EndpointObservation & {
-  downstreamFormat: UpstreamEndpointRuntimePreference;
-  modelName?: string;
-  requestedModelHint?: string;
-  requestCapabilities?: {
-    hasNonImageFileInput?: boolean;
-    conversationFileSummary?: ConversationFileInputSummary;
-    wantsNativeResponsesReasoning?: boolean;
-    wantsContinuationAwareResponses?: boolean;
-  };
-}): UpstreamEndpointRuntimeMemoryWrite | null {
-  const capabilityProfile = buildEndpointCapabilityProfile({
-    modelName: input.modelName,
-    requestedModelHint: input.requestedModelHint,
-    requestCapabilities: input.requestCapabilities,
-  });
+export function recordUpstreamEndpointSuccess(input: EndpointObservation): UpstreamEndpointRuntimeMemoryWrite | null {
+  const capabilityProfile = buildEndpointCapabilityProfile(input);
   if (!shouldUseEndpointRuntimeMemory(capabilityProfile)) return null;
   const nowMs = Date.now();
   recordAccountEvidence(input, capabilityProfile.modelKey, 'supported', nowMs + ENDPOINT_RUNTIME_PREFERRED_TTL_MS);
   if (!shouldRememberSuccessfulEndpoint(input)) return null;
 
-  const key = buildEndpointRuntimeStateKey({
-    siteId: input.siteId,
-    downstreamFormat: input.downstreamFormat,
-    capabilityProfile,
-  });
+  const key = buildEndpointRuntimeStateKey(input, capabilityProfile);
   const state = getOrCreateEndpointRuntimeState(key, nowMs);
   state.preferredEndpoint = input.endpoint;
   state.preferredUpdatedAtMs = nowMs;
@@ -441,23 +404,10 @@ export function recordUpstreamEndpointSuccess(input: EndpointObservation & {
 }
 
 export function recordUpstreamEndpointFailure(input: EndpointObservation & {
-  downstreamFormat: UpstreamEndpointRuntimePreference;
   status: number;
   errorText?: string | null;
-  modelName?: string;
-  requestedModelHint?: string;
-  requestCapabilities?: {
-    hasNonImageFileInput?: boolean;
-    conversationFileSummary?: ConversationFileInputSummary;
-    wantsNativeResponsesReasoning?: boolean;
-    wantsContinuationAwareResponses?: boolean;
-  };
 }): UpstreamEndpointRuntimeMemoryWrite | null {
-  const capabilityProfile = buildEndpointCapabilityProfile({
-    modelName: input.modelName,
-    requestedModelHint: input.requestedModelHint,
-    requestCapabilities: input.requestCapabilities,
-  });
+  const capabilityProfile = buildEndpointCapabilityProfile(input);
   if (!shouldUseEndpointRuntimeMemory(capabilityProfile)) return null;
   const nowMs = Date.now();
   if (isEndpointRejection(input.endpoint, input.status, input.errorText)) {
@@ -465,11 +415,7 @@ export function recordUpstreamEndpointFailure(input: EndpointObservation & {
   }
   if (!shouldBlockEndpointByError(input.endpoint, input.status, input.errorText)) return null;
 
-  const key = buildEndpointRuntimeStateKey({
-    siteId: input.siteId,
-    downstreamFormat: input.downstreamFormat,
-    capabilityProfile,
-  });
+  const key = buildEndpointRuntimeStateKey(input, capabilityProfile);
   const state = getOrCreateEndpointRuntimeState(key, nowMs);
   state.blockedUntilMsByEndpoint[input.endpoint] = nowMs + ENDPOINT_RUNTIME_BLOCK_TTL_MS;
 

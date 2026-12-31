@@ -164,7 +164,6 @@ export async function handleChatSurfaceRequest(
     }
   }
   const conversationFileSummary = summarizeConversationFileInputsInOpenAiBody(resolvedOpenAiBody);
-  const hasNonImageFileInput = conversationFileSummary.hasDocument;
   const wantsContinuationAwareResponses = (
     downstreamFormat === 'claude'
     && shouldPreferResponsesForAnthropicContinuation(claudeOriginalBody)
@@ -268,7 +267,12 @@ export async function handleChatSurfaceRequest(
       rules: config.openAiServiceTierRules,
     });
     const isCodexSite = selected.site.platform.trim().toLowerCase() === 'codex';
-    let endpointCandidates = [
+    const requestCapabilities = {
+      hasNonImageFileInput: conversationFileSummary.hasDocument,
+      conversationFileSummary,
+      wantsContinuationAwareResponses,
+    };
+    const endpointCandidates = [
       ...await resolveUpstreamEndpointCandidates(
         {
           site: selected.site,
@@ -277,11 +281,7 @@ export async function handleChatSurfaceRequest(
         modelName,
         downstreamFormat,
         requestedModel,
-        {
-          hasNonImageFileInput,
-          conversationFileSummary,
-          wantsContinuationAwareResponses,
-        },
+        requestCapabilities,
         {
           oauthProvider: oauth?.provider,
           protocolRouting: downstreamPolicy.protocolRouting,
@@ -296,11 +296,7 @@ export async function handleChatSurfaceRequest(
       modelName,
       downstreamFormat,
       requestedModelHint: requestedModel,
-      requestCapabilities: {
-        hasNonImageFileInput,
-        conversationFileSummary,
-        wantsContinuationAwareResponses,
-      },
+      requestCapabilities,
     };
     await safeUpdateSurfaceProxyDebugCandidates(debugTrace, {
       endpointCandidates,

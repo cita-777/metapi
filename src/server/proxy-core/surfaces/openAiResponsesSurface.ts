@@ -425,51 +425,27 @@ export async function handleOpenAiResponsesSurfaceRequest(
       );
       let openAiBody = toOpenAiBody(normalizedResponsesBody);
       const conversationFileSummary = summarizeConversationFileInputsInOpenAiBody(openAiBody);
-      const hasNonImageFileInput = conversationFileSummary.hasDocument;
-      const prefersNativeResponsesReasoning = wantsNativeResponsesReasoning(normalizedResponsesBody);
+      const requestCapabilities = {
+        hasNonImageFileInput: conversationFileSummary.hasDocument,
+        conversationFileSummary,
+        wantsNativeResponsesReasoning: wantsNativeResponsesReasoning(normalizedResponsesBody),
+      };
       const responsesConversationFileSummary = summarizeConversationFileInputsInResponsesBody(normalizedResponsesBody);
       const requiresNativeResponsesFileUrl = responsesConversationFileSummary.hasRemoteDocumentUrl
         || carriesResponsesFileUrlInput(normalizedResponsesBody.input);
-      let endpointCandidates: UpstreamEndpoint[] = isCompactRequest
-        ? await resolveUpstreamEndpointCandidates(
-          {
-            site: selected.site,
-            account: selected.account,
-          },
-          modelName,
-          'responses',
-          requestedModel,
-          {
-            hasNonImageFileInput,
-            conversationFileSummary,
-            wantsNativeResponsesReasoning: prefersNativeResponsesReasoning,
-          },
-          {
-            requestKind: 'responses-compact',
-            requiresNativeResponsesFileUrl,
-            protocolRouting: downstreamPolicy.protocolRouting,
-            protocolSupport: selected.protocolSupport,
-          },
-        )
-        : await resolveUpstreamEndpointCandidates(
-          {
-            site: selected.site,
-            account: selected.account,
-          },
-          modelName,
-          'responses',
-          requestedModel,
-          {
-            hasNonImageFileInput,
-            conversationFileSummary,
-            wantsNativeResponsesReasoning: prefersNativeResponsesReasoning,
-          },
-          {
-            requiresNativeResponsesFileUrl,
-            protocolRouting: downstreamPolicy.protocolRouting,
-            protocolSupport: selected.protocolSupport,
-          },
-        );
+      let endpointCandidates: UpstreamEndpoint[] = await resolveUpstreamEndpointCandidates(
+        { site: selected.site, account: selected.account },
+        modelName,
+        'responses',
+        requestedModel,
+        requestCapabilities,
+        {
+          requestKind: isCompactRequest ? 'responses-compact' : 'default',
+          requiresNativeResponsesFileUrl,
+          protocolRouting: downstreamPolicy.protocolRouting,
+          protocolSupport: selected.protocolSupport,
+        },
+      );
       // 重连首轮要等 HTTP 选定实际账号后才能查缓存。缓存没有对应的本地历史，也必须保留 ID。
       let requiredPreviousId = websocketTurn?.requiredPreviousId;
       if (websocketTurn?.first && codexSessionStoreKey && !requiredPreviousId) {
@@ -488,11 +464,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
         modelName,
         downstreamFormat: 'responses' as const,
         requestedModelHint: requestedModel,
-        requestCapabilities: {
-          hasNonImageFileInput,
-          conversationFileSummary,
-          wantsNativeResponsesReasoning: prefersNativeResponsesReasoning,
-        },
+        requestCapabilities,
       };
       await safeUpdateSurfaceProxyDebugCandidates(debugTrace, {
         endpointCandidates,
