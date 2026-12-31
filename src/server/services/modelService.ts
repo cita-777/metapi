@@ -18,6 +18,7 @@ import {
   isMaskedPendingAccountToken,
   isMaskedTokenValue,
   isUsableAccountToken,
+  lockActiveAccountTokens,
   syncTokensFromUpstream,
   withAccountTokenSyncLock,
 } from './accountTokenService.js';
@@ -707,6 +708,20 @@ export async function refreshModelsForAccount(
   }
 }
 
+// 控制 IN 和批量插入的参数数量。只处理已锁定的令牌，避免误删新加入的记录。
+const TOKEN_MODEL_BATCH_SIZE = 500;
+
+async function clearTokenModels(database: typeof db, ids: number[], capture = false) {
+  const snapshots: Array<Array<typeof schema.tokenModelAvailability.$inferSelect>> = [];
+  const table = schema.tokenModelAvailability;
+  for (let offset = 0; offset < ids.length; offset += TOKEN_MODEL_BATCH_SIZE) {
+    const where = inArray(table.tokenId, ids.slice(offset, offset + TOKEN_MODEL_BATCH_SIZE));
+    if (capture) snapshots.push(await database.select().from(table).where(where).orderBy(table.tokenId, table.id).all());
+    await database.delete(table).where(where).run();
+  }
+  return snapshots.flat();
+}
+
 async function refreshAccountModelAvailability(
   accountId: number,
   options?: ModelRefreshOptions,
@@ -745,44 +760,31 @@ async function refreshAccountModelAvailability(
     eq(schema.accountTokens.accountIdentityRevision, account.identityRevision),
     eq(schema.accountTokens.identityStatus, 'active'),
   );
-  const lockTokenRevision = async (database: typeof db, token: { id: number; revision: number }) => {
-    const locked = await database.update(schema.accountTokens).set({ updatedAt: new Date().toISOString() })
-      .where(and(ownedTokens, eq(schema.accountTokens.id, token.id), eq(schema.accountTokens.revision, token.revision))).run();
-    return locked.changes === 1;
-  };
+  const lockTokenRevision = async (database: typeof db, token: { id: number; revision: number }) =>
+    (await lockActiveAccountTokens(database, account, token)).length === 1;
 
   const clearAvailability = async (database: typeof db) => {
     const accountRows: Array<typeof schema.modelAvailability.$inferSelect> = restoreAvailabilityOnFailure
       ? await database.select().from(schema.modelAvailability).where(automaticModels).all() : [];
     await database.delete(schema.modelAvailability).where(automaticModels).run();
-    const tokens = await database.select({ id: schema.accountTokens.id, revision: schema.accountTokens.revision })
-      .from(schema.accountTokens).where(ownedTokens).all();
-    const tokenSnapshots: Array<{
-      id: number; revision: number; rows: Array<typeof schema.tokenModelAvailability.$inferSelect>;
-    }> = [];
-    for (const token of tokens) {
-      if (!await lockTokenRevision(database, token)) continue;
-      const tokenRows = eq(schema.tokenModelAvailability.tokenId, token.id);
-      if (restoreAvailabilityOnFailure) {
-        const rows = await database.select().from(schema.tokenModelAvailability).where(tokenRows).all();
-        tokenSnapshots.push({ ...token, rows });
-      }
-      await database.delete(schema.tokenModelAvailability).where(tokenRows).run();
-    }
-    return { accountRows, tokenSnapshots };
+    const tokens = await lockActiveAccountTokens(database, account);
+    const tokenRows = await clearTokenModels(database, tokens.map(token => token.id), restoreAvailabilityOnFailure);
+    if (!restoreAvailabilityOnFailure) return null;
+    return { accountRows, tokenRows, revisions: new Map(tokens.map(token => [token.id, token.revision])) };
   };
   const previous = replaceOnSuccess ? null : await withAvailabilityWrite(clearAvailability);
 
   const restorePreviousAvailability = async () => {
-    if (!restoreAvailabilityOnFailure || !previous) return;
+    if (!previous) return;
     await withAvailabilityWrite(async (database) => {
       await restoreAutomaticModelAvailability(database, accountId, previous.accountRows);
-      for (const token of previous.tokenSnapshots) {
-        if (!await lockTokenRevision(database, token)) continue;
-        await database.delete(schema.tokenModelAvailability).where(eq(schema.tokenModelAvailability.tokenId, token.id)).run();
-        if (token.rows.length) {
-          await database.insert(schema.tokenModelAvailability).values(token.rows.map(({ id: _id, ...row }) => row)).run();
-        }
+      // 探测期间可能有令牌被移动、停用或编辑。只恢复身份与版本均未改变的行。
+      const tokens = await lockActiveAccountTokens(database, account);
+      const ids = new Set(tokens.filter(token => previous.revisions.get(token.id) === token.revision).map(token => token.id));
+      await clearTokenModels(database, [...ids]);
+      const rows = previous.tokenRows.filter(row => ids.has(row.tokenId)).map(({ id: _id, ...row }) => row);
+      for (let offset = 0; offset < rows.length; offset += TOKEN_MODEL_BATCH_SIZE) {
+        await database.insert(schema.tokenModelAvailability).values(rows.slice(offset, offset + TOKEN_MODEL_BATCH_SIZE)).run();
       }
     });
   };

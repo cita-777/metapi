@@ -113,6 +113,28 @@ describe('refreshModelsForAccount credential discovery', () => {
     expect(getModelContextLength('new-model', buildAccountModelContextLengthScope(account.id))).toBe(4096);
   });
 
+  it('刷新期间手动停用令牌，丢弃旧探测结果且不改动其他令牌的更新时间', async () => {
+    const site = await db.insert(schema.sites).values({ name: 'race', url: 'https://race.invalid', platform: 'new-api' }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'session', apiToken: 'sk-local' }).returning().get();
+    const updatedAt = '2020-01-01T00:00:00.000Z';
+    const [current, sibling] = await db.insert(schema.accountTokens).values([
+      { accountId: account.id, name: 'current', token: 'sk-local', isDefault: true, updatedAt },
+      { accountId: account.id, name: 'other', token: 'sk-sibling', enabled: false, updatedAt },
+    ]).returning().all();
+    getModelsMock.mockImplementation(async (_url: string, credential: string) => {
+      if (credential !== current.token) return [];
+      await db.update(schema.accountTokens).set({ enabled: false, revision: current.revision + 1 })
+        .where(eq(schema.accountTokens.id, current.id)).run();
+      return ['obsolete'];
+    });
+
+    expect(await refreshModelsForAccount(account.id)).toMatchObject({ status: 'failed', tokenScanned: 0 });
+    expect(await db.select().from(schema.tokenModelAvailability).all()).toEqual([]);
+    expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, current.id)).get())
+      .toMatchObject({ enabled: false, revision: current.revision + 1 });
+    expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, sibling.id)).get()).toEqual(sibling);
+  });
+
   it('discovers models from account session credential without account_tokens', async () => {
     getApiTokenMock.mockResolvedValue(null);
     getModelsMock.mockImplementation(async (_baseUrl: string, token: string) => (
@@ -324,10 +346,7 @@ describe('refreshModelsForAccount credential discovery', () => {
     getApiTokenMock.mockResolvedValue(null);
 
     const seenScopes: string[] = [];
-    let releaseGate: (() => void) | null = null;
-    const gate = new Promise<void>((resolve) => {
-      releaseGate = resolve;
-    });
+    const { promise: gate, resolve: releaseGate } = Promise.withResolvers<void>();
 
     getModelsMock.mockImplementation(async (_baseUrl: string, token: string, _platformUserId: unknown, contextScope?: string) => {
       if (token === 'shared-session-token' && contextScope) {
@@ -359,7 +378,7 @@ describe('refreshModelsForAccount credential discovery', () => {
     const secondRefresh = refreshModelsForAccount(account.id);
     await vi.waitFor(() => expect(seenScopes).toHaveLength(1));
     expect(getModelsMock).toHaveBeenCalledTimes(1);
-    releaseGate?.();
+    releaseGate();
 
     const [firstResult, secondResult] = await Promise.all([firstRefresh, secondRefresh]);
 
@@ -462,10 +481,7 @@ describe('refreshModelsForAccount credential discovery', () => {
   it('reuses one in-flight full refresh when concurrent callers request a rebuild', async () => {
     getApiTokenMock.mockResolvedValue(null);
 
-    let releaseGate: (() => void) | null = null;
-    const gate = new Promise<void>((resolve) => {
-      releaseGate = resolve;
-    });
+    const { promise: gate, resolve: releaseGate } = Promise.withResolvers<void>();
 
     getModelsMock.mockImplementation(async () => {
       await gate;
@@ -501,7 +517,7 @@ describe('refreshModelsForAccount credential discovery', () => {
     const secondRefresh = refreshModelsAndRebuildRoutes();
     await Promise.resolve();
     await Promise.resolve();
-    releaseGate?.();
+    releaseGate();
 
     const results = await Promise.allSettled([firstRefresh, secondRefresh]);
     expect(results.every((item) => item.status === 'fulfilled')).toBe(true);

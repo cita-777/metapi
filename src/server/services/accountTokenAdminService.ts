@@ -131,7 +131,7 @@ export async function setAdminDefaultToken(input: unknown) {
       if (!token) throw new KeyAdminError('not_found');
       checkTarget(token, owner, target);
       if (!isUsableAccountToken(token)) throw new KeyAdminError('disabled');
-      await setDefaultInTransaction(tx, token);
+      await setDefaultInTransaction(tx, token, owner.apiToken);
     });
   } catch (error) {
     throw tokenFailure(error);
@@ -252,7 +252,7 @@ async function syncFromPanel(
   }
 
   const imported = await withPanelTokenOwner(account, site, (tx, current) =>
-    syncTokensFromUpstreamInTransaction(account.id, tokens, tx, current, requested));
+    syncTokensFromUpstreamInTransaction(tx, current, tokens, requested));
   // 仅保存了创建限制，不能报告已同步到上游列表。
   if (!tokens.length) return { accountId: account.id, status: 'skipped' as const, reason: 'no_upstream_tokens' as const };
   return { accountId: account.id, status: 'synced' as const, ...imported };

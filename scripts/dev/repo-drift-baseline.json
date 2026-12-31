@@ -14,9 +14,6 @@
     "src/server/routes/api/accountTokens.batch.test.ts": {
       "any": 1
     },
-    "src/server/routes/api/accountTokens.sync.test.ts": {
-      "any": 18
-    },
     "src/server/routes/api/accounts.credentialMode.test.ts": {
       "any": 3
     },
