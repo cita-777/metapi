@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
  * owns lifecycle concerns (abort, stale-result protection and UI state) and
  * does not cache domain data.
  */
-export type AsyncLoadContext = {
+type AsyncLoadContext = {
   silent: boolean;
   /** Whether the caller explicitly requested a server-side cache refresh. */
   forceRefresh: boolean;
@@ -18,9 +18,9 @@ export type AsyncLoader<T> = (
   context: AsyncLoadContext,
 ) => Promise<T>;
 
-export type AsyncErrorKind = 'none' | 'abort' | 'timeout' | 'error';
+type AsyncErrorKind = 'none' | 'abort' | 'timeout' | 'error';
 
-export type AsyncReloadOptions = {
+type AsyncReloadOptions = {
   /** Keep the current data visible while the request is running. */
   silent?: boolean;
   /** Reuse the current request instead of aborting and starting another one. */
@@ -76,13 +76,13 @@ export function isAbortError(value: unknown): boolean {
 }
 
 /** API timeout errors are intentionally kept distinct from user cancellation. */
-export function isTimeoutError(value: unknown): boolean {
+function isTimeoutError(value: unknown): boolean {
   const name = errorName(value);
   if (name === 'TimeoutError') return true;
   return /(?:timeout|timed out|超时)/i.test(errorMessage(value));
 }
 
-export function classifyAsyncError(value: unknown): AsyncErrorKind {
+function classifyAsyncError(value: unknown): AsyncErrorKind {
   if (isAbortError(value)) return 'abort';
   if (isTimeoutError(value)) return 'timeout';
   return 'error';

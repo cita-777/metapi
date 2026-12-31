@@ -15,7 +15,7 @@ import { RowFailure, type Failure } from './RowFailure';
 import { RowMenu, type RowAction } from './RowMenu';
 
 /** 右侧的一栏。宽度写在 className 里，各行才能对齐。 */
-export interface LedgerCell {
+interface LedgerCell {
   id: string;
   content: ReactNode;
   className?: string;

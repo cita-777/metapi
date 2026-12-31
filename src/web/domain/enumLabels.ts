@@ -1,6 +1,6 @@
 import type { EnumTranslationContext } from './enumTranslations';
 
-export type EnumTone = 'success' | 'warning' | 'destructive' | 'secondary';
+type EnumTone = 'success' | 'warning' | 'destructive' | 'secondary';
 export type EnumLabel = { label: string; translate: boolean; tone: EnumTone; context?: EnumTranslationContext };
 
 // 这里只描述显示语义；请求参数、过滤值和后端原始记录保持原值。

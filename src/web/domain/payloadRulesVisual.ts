@@ -1,6 +1,6 @@
 import { asTrimmedString, isRecord } from '../valueHelpers.js';
 export type PayloadRuleAction = 'default' | 'default-raw' | 'override' | 'override-raw' | 'filter';
-export type VisualPayloadRuleValueMode = 'text' | 'json';
+type VisualPayloadRuleValueMode = 'text' | 'json';
 
 export type VisualPayloadRule = {
   id: string;
@@ -43,7 +43,7 @@ export function createVisualPayloadRule(input: Partial<VisualPayloadRule> = {}):
   };
 }
 
-export function isVisualPayloadRuleBlank(rule: VisualPayloadRule): boolean {
+function isVisualPayloadRuleBlank(rule: VisualPayloadRule): boolean {
   return !rule.modelPattern.trim()
     && !rule.protocol.trim()
     && !rule.path.trim()
