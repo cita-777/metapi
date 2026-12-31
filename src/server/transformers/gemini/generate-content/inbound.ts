@@ -102,7 +102,7 @@ function selectContent(content: unknown, target: Target): unknown {
   return { ...content, parts };
 }
 
-export type GeminiGenerateContentRequest = GeminiRecord;
+type GeminiGenerateContentRequest = GeminiRecord;
 
 export function selectGeminiRequestFields(body: GeminiRecord, target: Target, includeContents = true): GeminiRecord {
   const next = selectFields(body, REQUEST_FIELDS, target);

@@ -28,14 +28,14 @@ export function isCodexResponsesSurface(headers?: Record<string, unknown>): bool
   });
 }
 
-export function getCodexSessionId(headers?: Record<string, unknown>): string | null {
+function getCodexSessionId(headers?: Record<string, unknown>): string | null {
   return getHeaderValue(headers, 'session_id')
     || getHeaderValue(headers, 'session-id')
     || getHeaderValue(headers, 'conversation_id')
     || getHeaderValue(headers, 'conversation-id');
 }
 
-export function isCodexRequest(input: DetectCliProfileInput): boolean {
+function isCodexRequest(input: DetectCliProfileInput): boolean {
   if (!isCodexPath(input.downstreamPath)) return false;
   const headers = input.headers;
   if (!headers) return false;

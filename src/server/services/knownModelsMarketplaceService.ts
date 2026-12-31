@@ -1,7 +1,7 @@
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
-import type { MarketplaceAccount, MarketplaceModel } from '../shared/modelsMarketplace.js';
+import type { MarketplaceAccount, MarketplaceModel } from '../../shared/modelsMarketplace.js';
 import {
   getCredentialModeFromExtraConfig,
   supportsDirectAccountRoutingConnection,

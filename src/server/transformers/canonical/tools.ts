@@ -5,7 +5,7 @@ export type CanonicalFunctionTool = {
   inputSchema?: Record<string, unknown> | null;
 };
 
-export type CanonicalRawTool = {
+type CanonicalRawTool = {
   type: string;
   raw: Record<string, unknown>;
 };

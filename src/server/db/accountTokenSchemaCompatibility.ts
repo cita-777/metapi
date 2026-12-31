@@ -1,5 +1,5 @@
 import { executeAddColumn } from './schemaSql.js';
-export type AccountTokenSchemaDialect = 'sqlite' | 'mysql' | 'postgres';
+type AccountTokenSchemaDialect = 'sqlite' | 'mysql' | 'postgres';
 
 export interface AccountTokenSchemaInspector {
   dialect: AccountTokenSchemaDialect;

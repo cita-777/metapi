@@ -20,13 +20,7 @@ import {
   shouldRetryNormalizedMessagesBody,
 } from './compatibility.js';
 export {
-  ANTHROPIC_RAW_SSE_EVENT_NAMES,
-  consumeAnthropicSseEvent,
-  isAnthropicRawSseEventName,
   serializeAnthropicFinalAsStream,
-  serializeAnthropicUpstreamFinalAsStream,
-  serializeAnthropicRawSseEvent,
-  syncAnthropicRawStreamStateFromEvent,
 } from './streamBridge.js';
 
 export const anthropicMessagesTransformer = {

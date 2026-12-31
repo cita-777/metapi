@@ -4,7 +4,7 @@ export type CliProfileId =
   | 'claude_code'
   | 'gemini_cli';
 
-export type CliProfileCapabilities = {
+type CliProfileCapabilities = {
   supportsResponsesCompact: boolean;
   supportsResponsesWebsocketIncremental: boolean;
   preservesContinuation: boolean;

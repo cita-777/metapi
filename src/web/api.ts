@@ -39,8 +39,8 @@ import {
 export type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsightResponse } from '../shared/routingInsights';
 import { batchOutcomeSchema, parseBatchResult, runIdBatches, type BatchOutcome, type BatchResult } from '../shared/batchWrite.js';
 import * as routing from '../shared/routingManagement.js';
-export type { RouteSummary, RoutingStrategy, RoutingPreset, RoutingWeights, RouteRoutingConfig, ManagedRoute, ManagedRouteChannel, RouteWritePayload, RouteDraftPreview } from '../shared/routingManagement';
-export type { ModelsMarketplaceResponse, MarketplaceModel, MarketplaceAccount, ModelPricingSource } from '../shared/modelsMarketplace';
+export type { RouteSummary, RoutingStrategy, RoutingPreset, ManagedRoute, ManagedRouteChannel, RouteWritePayload, RouteDraftPreview } from '../shared/routingManagement';
+export type { ModelsMarketplaceResponse, MarketplaceModel } from '../shared/modelsMarketplace';
 import type { ManagementAccountsResponse } from '../shared/managementResources.js';
 import type { AdminHttpOperations } from '../shared/generated/adminHttp.js';
 import { adminAccountSchemas } from '../shared/adminAccountSchemas.js';

@@ -88,7 +88,7 @@ export function reasoningEffortToGeminiThinkingConfig(
   return { thinkingBudget: reasoningEffortToThinkingBudget(effort) };
 }
 
-export function thinkingBudgetToGeminiThinkingConfig(
+function thinkingBudgetToGeminiThinkingConfig(
   model: string,
   thinkingBudget: unknown,
 ): GeminiThinkingConfig | null {

@@ -6,8 +6,8 @@ import type {
   CliProfileId,
 } from './cliProfiles/types.js';
 
-export type DownstreamClientKind = CliProfileId;
-export type DownstreamClientConfidence = CliProfileClientConfidence;
+type DownstreamClientKind = CliProfileId;
+type DownstreamClientConfidence = CliProfileClientConfidence;
 
 export type DownstreamClientContext = {
   clientKind: DownstreamClientKind;

@@ -265,7 +265,7 @@ async function readUpstreamSse(input: {
   }
 }
 
-export function getGeminiStreamError(events: unknown[]): string | undefined {
+function getGeminiStreamError(events: unknown[]): string | undefined {
   for (const event of events) {
     if (!isRecord(event)) continue;
     if (isRecord(event.error)) return asNonEmptyString(event.error.message) ?? 'Gemini upstream stream failed';
@@ -457,22 +457,12 @@ export const geminiGenerateContentStream = {
 };
 
 export {
-  applyParsedPayloadToAggregate,
   applyJsonPayloadToAggregate,
   applySsePayloadsToAggregate,
   parseGeminiStreamPayload,
-  parseJsonArrayPayload,
-  parseSsePayloads,
   serializeAggregateJsonPayload,
   serializeAggregatePayload,
   serializeAggregateSsePayload,
   serializeUpstreamJsonPayload,
-  serializeSsePayload,
   consumeUpstreamSseBuffer,
-};
-export type {
-  AppliedGeminiStreamPayloads,
-  GeminiGenerateContentStreamFormat,
-  ParsedGeminiStreamPayload,
-  ParsedSsePayloads,
 };

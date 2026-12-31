@@ -2,7 +2,7 @@ import { asTrimmedString } from '../../shared/values.js';
 const TOOL_NAME_LIMIT = 64;
 const MCP_PREFIX = 'mcp__';
 
-export function shortenToolNameIfNeeded(name: string): string {
+function shortenToolNameIfNeeded(name: string): string {
   const trimmed = asTrimmedString(name);
   if (trimmed.length <= TOOL_NAME_LIMIT) return trimmed;
   if (trimmed.startsWith(MCP_PREFIX)) {

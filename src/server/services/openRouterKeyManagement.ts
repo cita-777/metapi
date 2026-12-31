@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
-import type { OpenRouterKey, OpenRouterKeyAction, OpenRouterKeyResult, OpenRouterKeyScope } from '../shared/managementResources.js';
+import type { OpenRouterKey, OpenRouterKeyAction, OpenRouterKeyResult, OpenRouterKeyScope } from '../../shared/managementResources.js';
 import { readModelKeyLinks, recordModelKeyLink } from './managedModelKeyService.js';
 import { getProxyUrlFromExtraConfig, hasOauthProvider, isApiKeyConnection } from './accountExtraConfig.js';
 import { refreshAccountIdentityCoverage, ResourceIdentityError } from './accountIdentityService.js';

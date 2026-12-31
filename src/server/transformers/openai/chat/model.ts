@@ -5,7 +5,7 @@ import type {
 } from '../../shared/normalized.js';
 import type { ProtocolRequestEnvelope } from '../../shared/protocolModel.js';
 
-export type OpenAiChatAudioRequest = {
+type OpenAiChatAudioRequest = {
   format?: string;
   voice?: string;
   [key: string]: unknown;
@@ -32,10 +32,9 @@ export type OpenAiChatUsageDetails = {
   completion_tokens_details?: Record<string, number>;
 };
 
-export type OpenAiChatParsedRequest = ParsedDownstreamChatRequest;
 export type OpenAiChatRequestEnvelope = ProtocolRequestEnvelope<
   'openai/chat',
-  OpenAiChatParsedRequest,
+  ParsedDownstreamChatRequest,
   OpenAiChatRequestMetadata
 >;
 

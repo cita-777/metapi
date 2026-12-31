@@ -1,4 +1,4 @@
-import type { MarketplaceAccount, MarketplaceModel } from '../../../../../server/shared/modelsMarketplace';
+import type { MarketplaceAccount, MarketplaceModel } from '../../../../../shared/modelsMarketplace';
 
 /** 测试用的合成记录：默认由一个可用的连接提供，没有价格和路由。 */
 export function marketplaceAccount(value: Partial<MarketplaceAccount> = {}): MarketplaceAccount {

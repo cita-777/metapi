@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 export const RELEASE_CHECKSUM_SIGNATURE_ASSET = 'checksums.txt.sigstore.json';
-export const UPDATE_CENTER_COSIGN = '/usr/local/bin/cosign';
+const UPDATE_CENTER_COSIGN = '/usr/local/bin/cosign';
 const GITHUB_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';
 const OFFICIAL_RELEASE_WORKFLOW = 'https://github.com/cita-777/metapi/.github/workflows/release.yml';
 

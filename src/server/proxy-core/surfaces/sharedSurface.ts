@@ -189,7 +189,7 @@ export async function acquireSurfaceChannelLease(input: {
   return channelLeaseResult;
 }
 
-export function buildSurfaceChannelBusyMessage(waitMs: number): string {
+function buildSurfaceChannelBusyMessage(waitMs: number): string {
   return waitMs > 0
     ? `Channel busy: waited ${waitMs}ms for an available session slot`
     : 'Channel busy: no session slot available';

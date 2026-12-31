@@ -95,7 +95,7 @@ export function getLocalHourAnchor(now = new Date()): Date {
   );
 }
 
-export function toLocalHourBucketStartUtc(raw: StoredUtcDateTimeInput): string | null {
+function toLocalHourBucketStartUtc(raw: StoredUtcDateTimeInput): string | null {
   const parsed = parseStoredUtcDateTime(raw);
   if (!parsed) return null;
   return formatUtcSqlDateTime(getLocalHourAnchor(parsed));

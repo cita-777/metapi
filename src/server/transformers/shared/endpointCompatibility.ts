@@ -5,7 +5,7 @@ import { isClaudeFamilyModel } from '../../../shared/modelBrand.js';
 import type { DownstreamFormat } from './normalized.js';
 
 export type CompatibilityEndpoint = 'chat' | 'messages' | 'responses';
-export type CompatibilityEndpointPreference = DownstreamFormat | 'responses';
+type CompatibilityEndpointPreference = DownstreamFormat | 'responses';
 
 type ParsedEndpointErrorShape = {
   code: string;
@@ -190,7 +190,7 @@ export function promoteRequiredEndpointCandidateAfterProtocolError(
   endpointCandidates.splice(currentIndex + 1, 0, requiredEndpoint);
 }
 
-export function shouldPreferResponsesAfterLegacyChatError(
+function shouldPreferResponsesAfterLegacyChatError(
   input: PreferResponsesAfterLegacyChatErrorInput,
 ): boolean {
   if (input.status < 400) return false;
