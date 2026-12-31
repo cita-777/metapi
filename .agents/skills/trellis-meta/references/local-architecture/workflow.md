@@ -31,11 +31,12 @@ When changing local AI behavior, update the routing descriptions in `workflow.md
 
 ## Workflow-State Prompt Blocks
 
-The Codex hook reads the status blocks in the Phase Index of `workflow.md`. Sessions without a task follow the root `AGENTS.md` without any extra prompt.
+The Codex hook reads the status blocks in the Phase Index of `workflow.md`. If the session file is missing, unreadable, or has no task pointer, the session follows the root `AGENTS.md` without any extra prompt.
 
 | State | Meaning |
 | --- | --- |
-| `task_error` | A task is selected but its record is unreadable. |
+| `stale_session` | The session points to an invalid task directory. The hook shows a generic reminder to consult `workflow.md`. |
+| `task_error` | The task directory exists, but `task.json` is missing, unreadable, or lacks a valid status. |
 | `planning` | The task is still in requirements, research, or context configuration. |
 | `in_progress` | The task has entered implementation and checking. |
 | `completed` | The task is complete and waiting for wrap-up or archive. |

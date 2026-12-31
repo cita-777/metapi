@@ -2,7 +2,9 @@
 """Report the workflow step only for an active Trellis task.
 
 Ordinary requests follow the root AGENTS.md without extra context.
-Unreadable and stale task pointers still get an explicit diagnostic.
+The hook stays silent if the session file is unreadable or has no task pointer.
+A pointer to an invalid task directory yields stale_session. A missing or
+invalid task.json in an existing task directory yields task_error.
 Active-task prompts come from the workflow-state blocks in workflow.md.
 """
 from __future__ import annotations
