@@ -81,6 +81,26 @@ describe('runtime schema bootstrap live upgrade path', { timeout: 120_000 }, () 
   for (const dialect of ['mysql', 'postgres'] as const) {
     const isMysql = dialect === 'mysql';
     const run = isMysql ? mysqlRuntime : postgresRuntime;
+    run(`${dialect} 在已有视图的库中首次建表和再次启动都保留视图`, async () => {
+      const connectionString = isMysql ? process.env.DB_PARITY_MYSQL_URL! : process.env.DB_PARITY_POSTGRES_URL!;
+      const input = { dialect, connectionString };
+      await (isMysql ? resetMySqlSchema : resetPostgresSchema)(connectionString);
+      const client = await createRuntimeSchemaClient(input);
+      try {
+        await client.execute('CREATE VIEW test_runtime_status AS SELECT 7 AS probe_id');
+        try {
+          await bootstrapRuntimeDatabaseSchema(input);
+          await bootstrapRuntimeDatabaseSchema(input);
+          expect(await introspectLiveSchema(input)).toEqual(currentContract);
+          expect(await client.queryScalar('SELECT probe_id FROM test_runtime_status')).toBe(7);
+        } finally {
+          await client.execute('DROP VIEW test_runtime_status');
+        }
+      } finally {
+        await client.close();
+      }
+    });
+
     run(`${dialect} 拒绝复制到已有数据的旧库后列类型未变`, async () => {
       await migrateTestDb();
       const { migrateCurrentDatabase } = await import('../services/databaseMigrationService.js');
