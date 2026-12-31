@@ -100,7 +100,7 @@
     "electron-updater": "^6.8.11",
     "fastify": "^5.12.10",
     "marked": "^18.4.4",
-    "minimatch": "^11.0.22",
+    "minimatch": "^11.0.31",
     "mysql2": "^3.27.0",
     "node-cron": "^4.6.1",
     "nodemailer": "^10.6.11",
@@ -108,7 +108,7 @@
     "pg-connection-string": "^2.14.1",
     "rate-limiter-flexible": "^11.9.0",
     "socks": "^2.8.11",
-    "tar": "8.2.2",
+    "tar": "8.2.3",
     "undici": "^6.29.2",
     "ws": "^8.23.4",
     "zod": "^4.6.7"
