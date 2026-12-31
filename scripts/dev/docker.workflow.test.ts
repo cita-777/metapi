@@ -148,11 +148,16 @@ describe.runIf(image)('Docker upgrade entrypoint', () => {
   }, 90_000);
 
   function run(options: string[], ...command: string[]) {
+    // 创建容器时客户端超时，Docker 仍可能占用这个名字。
+    const name = `metapi-685-r2-test-${randomUUID()}`;
     const result = spawnSync('docker', [
-      'run', '--rm', '--pull=never', '--name', `metapi-685-r2-test-${process.pid}`,
+      'run', '--rm', '--pull=never', '--name', name,
       '--network', 'none', '--tmpfs', '/app/runtime:mode=755', ...options, image, ...command,
     ], { encoding: 'utf8', timeout: 15_000 });
-    if (result.error) throw result.error;
+    if (result.error) {
+      spawnSync('docker', ['rm', '-f', '-v', name], { timeout: 15_000 });
+      throw result.error;
+    }
     return result;
   }
 
