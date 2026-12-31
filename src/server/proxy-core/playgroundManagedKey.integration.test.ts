@@ -1,7 +1,7 @@
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { getRequiredRow, migrateTestDb } from '../test-fixtures/tempDb.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, assert, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 let app: FastifyInstance;
 let upstream: FastifyInstance;
@@ -79,7 +79,9 @@ afterAll(async () => {
 });
 
 const envelope = () => ({ method: 'POST', path: '/v1/embeddings', requestKind: 'json', downstreamKeyId: keyId, jsonBody: { model: 'embed-alias', input: 'integration request' } });
-const request = (payload = envelope()) => app.inject({ method: 'POST', url: '/api/trpc/playground.run', headers: { authorization: 'Bearer local-playground-admin' }, payload });
+const request = (payload: ReturnType<typeof envelope> & { forcedChannelId?: number } = envelope()) => app.inject({
+  method: 'POST', url: '/api/trpc/playground.run', headers: { authorization: 'Bearer local-playground-admin' }, payload,
+});
 
 describe('操练场真实下游 Key 回环', () => {
   it('一格并发下只鉴权计数一次，以实际模型执行白名单并结算一次费用', async () => {
@@ -88,13 +90,15 @@ describe('操练场真实下游 Key 回环', () => {
     expect(response.json().result.data.result).toMatchObject({ model: 'embed-real' });
     expect(calls).toEqual([{ authorization: 'Bearer sk-upstream-owned', model: 'embed-real' }]);
     await vi.waitFor(async () => {
-      const key = await database.db.select().from(database.schema.downstreamApiKeys).where(eq(database.schema.downstreamApiKeys.id, keyId)).get();
+      const key = await getRequiredRow(database.db.select().from(database.schema.downstreamApiKeys)
+        .where(eq(database.schema.downstreamApiKeys.id, keyId)));
       const logs = await database.db.select().from(database.schema.proxyLogs).all();
       expect(logs).toHaveLength(1);
       expect(logs[0]).toMatchObject({ downstreamApiKeyId: keyId, accountId, accessTypeSnapshot: 'account', terminationReason: 'completed', modelRequested: 'embed-alias', modelActual: 'embed-real' });
       expect(key.usedRequests).toBe(1);
       expect(key.usedCost).toBeGreaterThan(0);
-      expect(key.usedCost).toBeCloseTo(logs[0].estimatedCost!, 8);
+      assert(typeof logs[0].estimatedCost === 'number');
+      expect(key.usedCost).toBeCloseTo(logs[0].estimatedCost, 8);
     });
     expect((await request()).statusCode).toBe(403);
     expect(calls).toHaveLength(1);
@@ -117,7 +121,7 @@ describe('操练场真实下游 Key 回环', () => {
   it('拒绝停用密钥和混用固定通道，不使用管理员令牌绕过策略', async () => {
     await database.db.update(database.schema.downstreamApiKeys).set({ enabled: false }).where(eq(database.schema.downstreamApiKeys.id, keyId)).run();
     expect((await request()).statusCode).toBe(403);
-    expect((await request({ ...envelope(), forcedChannelId: channelId } as ReturnType<typeof envelope>)).statusCode).toBe(400);
+    expect((await request({ ...envelope(), forcedChannelId: channelId })).statusCode).toBe(400);
     expect(calls).toHaveLength(0);
     expect(await database.db.select().from(database.schema.downstreamApiKeys).where(eq(database.schema.downstreamApiKeys.id, keyId)).get()).toMatchObject({ usedRequests: 0, usedCost: 0 });
   });

@@ -11,8 +11,8 @@ import {
   resolveProxyUrlFromExtraConfig,
 } from './accountExtraConfig.js';
 import { AccountUpdateConflictError } from './accountIdentityTransaction.js';
-import { withUnchangedSite } from './siteWriteScope.js';
-import { withSiteRecordProxyRequestInit } from './siteProxy.js';
+import { type SiteSnapshot, withUnchangedSite } from './siteWriteScope.js';
+import { type SiteProxyConfigLike, withSiteRecordProxyRequestInit } from './siteProxy.js';
 import { normalizeSessionToken, parseSiteUrl, protectSessionHeaders } from './checkinPresets/transport.js';
 
 export const SUB2API_MANAGED_REFRESH_LEAD_MS = 120 * 1000;
@@ -121,8 +121,8 @@ export function isManagedSub2ApiTokenDue(
 }
 
 export async function refreshSub2ApiManagedSession(params: {
-  account: typeof schema.accounts.$inferSelect;
-  site: typeof schema.sites.$inferSelect;
+  account: Pick<typeof schema.accounts.$inferSelect, 'id' | 'identityRevision'>;
+  site: SiteSnapshot & SiteProxyConfigLike;
   currentAccessToken: string;
   currentExtraConfig: string | null;
 }): Promise<{ accessToken: string; extraConfig: string }> {

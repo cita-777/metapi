@@ -1,11 +1,11 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { createRouteApp, getRequiredRow, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { keyRpc, editToken, tokenBatch, tokenTarget, syncResult } from '../../test-fixtures/keyRpc.js';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { eq, sql } from 'drizzle-orm';
 import { adminAccountSchemas } from '../../../shared/adminAccountSchemas.js';
 import { getBrand } from '../../../shared/modelBrand.js';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, assert, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { detectPlatformByUrlHint, OPENROUTER_URL } from '../../../shared/platformIdentity.js';
 
 let getAdapter: typeof import('../../services/platforms/index.js').getAdapter;
@@ -112,7 +112,8 @@ const create = (body: Record<string, unknown> = {}) => post('/api/accounts', {
   siteId: 1, accessToken: management, credentialMode: 'session',
   ...(body.autoCreateModelKey === true ? { creationId: randomUUID() } : {}), ...body,
 });
-const account = async (id: number) => database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, id)).get();
+const readSite = () => getRequiredRow(database.db.select().from(database.schema.sites).where(eq(database.schema.sites.id, 1)));
+const account = (id: number) => getRequiredRow(database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, id)));
 const tokens = async () => database.db.select().from(database.schema.accountTokens).all();
 const finish = async (response: { statusCode: number; body: string; json(): unknown }) => {
   expect(response.statusCode).toBe(201);
@@ -156,7 +157,7 @@ describe('OpenRouter', () => {
     await expect(adapter.createApiToken(plain, management)).rejects.toThrow(hint);
     expect(sent).toBe(0);
     const { db, schema } = database;
-    const site = await db.select().from(schema.sites).where(eq(schema.sites.id, 1)).get();
+    const site = await readSite();
     for (const allowed of [url, 'http://localhost:4000', 'http://[::1]:8000', 'https://proxy.example.org/router']) {
       expect(await requireSiteApiBaseUrl({ ...site, url: allowed })).toBe(allowed);
     }
@@ -201,7 +202,7 @@ describe('OpenRouter', () => {
   it('端点池在排序前排除遗留的明文地址，全部不合规时明确提示 HTTPS', async () => {
     const { requireSiteApiBaseUrl, runWithSiteApiEndpointPool } = await import('../../services/siteApiEndpointService.js');
     const { db, schema } = database;
-    const site = await db.select().from(schema.sites).where(eq(schema.sites.id, 1)).get();
+    const site = await readSite();
     const plain = 'http://plain.example.org';
     const allowed = 'https://proxy.example.org/api/v1';
     await db.insert(schema.siteApiEndpoints).values([
@@ -298,7 +299,8 @@ describe('OpenRouter', () => {
     const blocked = await edit('openrouter');
     expect(blocked.statusCode).toBe(409);
     expect(blocked.json()).toMatchObject({ code: 'SITE_CONFLICT', message: '已有连接的站点不能直接切换管理 Key 类型，请新建站点' });
-    expect((await db.select().from(schema.sites).where(eq(schema.sites.id, 2)).get()).platform).toBe('anyrouter');
+    expect(await db.select().from(schema.sites).where(eq(schema.sites.id, 2)).get())
+      .toMatchObject({ platform: 'anyrouter' });
   });
 
   it('其他 API Key 连接不新增余额请求', async () => {
@@ -448,8 +450,9 @@ describe('OpenRouter', () => {
     expect((await refreshModelsForAccount(id)).refreshed).toBe(true);
     expect((await create(input)).statusCode).toBe(409);
     expect(calls.filter((item) => item.includes('POST'))).toHaveLength(1);
-    const operation = await database.db.select().from(database.schema.resourceIdentityOperations)
-      .where(eq(database.schema.resourceIdentityOperations.operationKey, 'model-key:' + input.creationId)).get();
+    const { db, schema } = database;
+    const operation = await getRequiredRow(db.select().from(schema.resourceIdentityOperations)
+      .where(eq(schema.resourceIdentityOperations.operationKey, 'model-key:' + input.creationId)));
     expect(JSON.parse(operation.afterIdentity)).toMatchObject({ accountId: id, hash: 'example-id' });
     expect(JSON.stringify(operation).includes(modelKey) || JSON.stringify(operation).includes(management)).toBe(false);
     const result = await keyRpc(app, 'accountTokens.sync', { accountId: id, expectedIdentityRevision: 1 });
@@ -721,8 +724,7 @@ describe('OpenRouter', () => {
   it('适配器在请求前拒绝无效限额时释放登记，修正限额后可用同一 ID 提交', async () => {
     const { createManagedModelKey } = await import('../../services/managedModelKeyService.js');
     const accountId = await finish(await create());
-    const { db, schema } = database;
-    const site = await db.select().from(schema.sites).where(eq(schema.sites.id, 1)).get();
+    const site = await readSite();
     const creationId = randomUUID();
     await expect(createManagedModelKey({
       site, adapter: typed, managementKey: management, account: await account(accountId), creationId, limitUsd: 0,
@@ -755,8 +757,7 @@ describe('OpenRouter', () => {
   it('不勾选时可保存管理 Key，不尝试模型探测。令牌页新建、手填、移除只影响本地记录', async () => {
     const accountId = await finish(await create({ autoCreateModelKey: false }));
     await refreshModelsForAccount(accountId);
-    const { db, schema } = database;
-    const site = await db.select().from(schema.sites).where(eq(schema.sites.id, 1)).get();
+    const site = await readSite();
     const owner = await account(accountId);
     const { probeRuntimeModel } = await import('../../services/runtimeModelProbe.js');
     expect(await probeRuntimeModel({ site, account: owner, modelName: model, timeoutMs: 1000, tokenValue: management }))
@@ -877,8 +878,8 @@ describe('OpenRouter', () => {
     const rows = await tokens();
     expect(rows.find((row) => row.token === modelKey)?.identityStatus).toBe('quarantined');
     const fresh = rows.find((row) => row.token === otherModelKey);
-    expect(fresh?.accountIdentityRevision).toBe(2);
-    expect(fresh?.isDefault).toBe(true);
+    assert.isDefined(fresh);
+    expect(fresh).toMatchObject({ accountIdentityRevision: 2, isDefault: true });
     expect((await tokenBatch(app, [fresh.id], 'delete')).statusCode).toBe(200);
     expect((await account(id)).apiToken).toBeNull();
   });
@@ -1223,7 +1224,7 @@ describe('OpenRouter', () => {
     const result = await keyRpc(app, 'accountTokens.createUpstream', { expectedIdentityRevision: 1, ...input });
     expect(result.json().message).toContain('已创建模型 Key「example」');
     expect(result.json().message).toContain('请到 OpenRouter 核对并移除');
-    const operation = await db.select().from(schema.resourceIdentityOperations).get();
+    const operation = await getRequiredRow(db.select().from(schema.resourceIdentityOperations));
     expect(JSON.parse(operation.result).submitted).toBe(true);
     expect(result.body.includes(modelKey)).toBe(false);
     expect((await keyRpc(app, 'accountTokens.createUpstream', { expectedIdentityRevision: 1, ...input })).json().data.reason).toBe('conflict');

@@ -1,4 +1,4 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { createRouteApp, getRequiredRow, migrateTestDb, parseStoredJson } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
@@ -35,23 +35,13 @@ describe('V2 routing persistence and preview', () => {
     const createdCost = (
       await app.inject({ method: 'POST', url: '/api/trpc/routes.create', payload: { modelPattern: 'model-b' } })
     ).json().result.data;
-    const cost = await db.select().from(schema.tokenRoutes)
-      .where(eq(schema.tokenRoutes.id, createdCost.result.items[0].id)).get();
+    const readRoute = (id: number) => getRequiredRow(db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, id)));
+    const cost = await readRoute(createdCost.result.items[0].id);
     expect(cost.routingStrategy).toBe('weighted');
-    expect(JSON.parse(cost.routingConfig).weights).toMatchObject({
-      costWeight: 1,
-      balanceWeight: 0,
-      usageWeight: 0,
+    expect(parseStoredJson(cost.routingConfig)).toMatchObject({
+      weights: { costWeight: 1, balanceWeight: 0, usageWeight: 0 },
     });
-    expect(
-      (
-        await db
-          .select()
-          .from(schema.tokenRoutes)
-          .where(eq(schema.tokenRoutes.id, balanced.result.items[0].id))
-          .get()
-      ).routingConfig,
-    ).toBeNull();
+    expect((await readRoute(balanced.result.items[0].id)).routingConfig).toBeNull();
     const conflict = await app.inject({
       method: 'POST',
       url: '/api/trpc/routes.create',
@@ -61,19 +51,13 @@ describe('V2 routing persistence and preview', () => {
     const copied = (
       await app.inject({ method: 'POST', url: '/api/trpc/routes.copy', payload: JSON.stringify(cost.id), headers: { 'content-type': 'application/json' } })
     ).json().result.data;
-    expect(
-      (await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, copied.id)).get())
-        .routingConfig,
-    ).toBe(cost.routingConfig);
+    expect((await readRoute(copied.id)).routingConfig).toBe(cost.routingConfig);
     await app.inject({
       method: 'POST',
       url: '/api/trpc/routes.update',
       payload: { id: cost.id, routingStrategy: 'round_robin' },
     });
-    expect(
-      (await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, cost.id)).get())
-        .routingConfig,
-    ).toBeNull();
+    expect((await readRoute(cost.id)).routingConfig).toBeNull();
   });
 
   it('keeps the saved cost weights when the management editor resubmits the preset on rename', async () => {
@@ -143,9 +127,9 @@ describe('V2 routing persistence and preview', () => {
   }
 
   it('persists same-priority ordering and previews isolated round-robin without changing live timestamps or logs', async () => {
-    const { route, channels } = await seed();
-    await db.insert(schema.tokenModelAvailability).values(channels.map(channel => ({
-      tokenId: channel.tokenId, modelName: 'actual-model', available: true,
+    const { route, channels, token, tokenTwo } = await seed();
+    await db.insert(schema.tokenModelAvailability).values([token, tokenTwo].map(({ id }) => ({
+      tokenId: id, modelName: 'actual-model', available: true,
     }))).run();
     await app.inject({
       method: 'POST',

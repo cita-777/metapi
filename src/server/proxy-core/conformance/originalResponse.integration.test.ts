@@ -1,11 +1,12 @@
 import { downstreamFormats, downstreamPath, useProxyConformance, type DownstreamFormat } from '../../test-fixtures/proxyConformance.js';
+import { getRequiredRow, parseStoredJson } from '../../test-fixtures/tempDb.js';
 import { eq } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type ServerResponse } from 'node:http';
 import { gzipSync } from 'node:zlib';
 import { Readable } from 'node:stream';
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, assert, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 
 const harness = useProxyConformance();
@@ -168,7 +169,8 @@ for (const stream of [false, true]) {
   });
 
   it.each(downstreamFormats)('%s 关闭时沿用原' + (stream ? '流式' : '非流式') + '响应', async (format) => {
-    using clock = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    using clock = vi.spyOn(Date, 'now');
+    clock.mockReturnValue(1_700_000_000_000);
     const f = await fixture(format, false);
     respond = (res) => {
       writeHeaders(res, stream);
@@ -222,7 +224,7 @@ for (const retry of [false, true]) {
       channelId, status: index === 0 ? 'failed' : 'success', estimatedCost: 0.000008, ...usage,
     })));
     for (const row of rows) {
-      expect(JSON.parse(row.billingDetails!)).toMatchObject({ usage, breakdown: { totalCost: 0.000008 } });
+      expect(parseStoredJson(row.billingDetails)).toMatchObject({ usage, breakdown: { totalCost: 0.000008 } });
     }
     const channels = await db.select().from(schema.routeChannels).orderBy(schema.routeChannels.id).all();
     expect(channels[0]).toMatchObject({ failCount: 1, successCount: 0, totalCost: 0 });
@@ -417,7 +419,7 @@ it.each(['client_abort', 'upstream_error', 'timeout'])('Messages 传输中断 %s
   const { db, schema } = await import('../../db/index.js');
   const { proxyChannelCoordinator } = await import('../../services/proxyChannelCoordinator.js');
   await db.update(schema.sites).set({ maxConcurrency: 1 }).run();
-  const site = (await db.select().from(schema.sites).get())!;
+  const site = await getRequiredRow(db.select().from(schema.sites));
   const leases = () => proxyChannelCoordinator.getSiteLoadSnapshot({ siteId: site.id }).activeLeaseCount;
   let upstream!: ServerResponse;
   let closed = false;
@@ -528,7 +530,8 @@ it.each(['session', 'oauth', 'protocol', 'stream', 'aggregate', 'array', 'array-
   const stream = reason === 'stream' || reason === 'sse-as-array';
   const upstreamStream = reason === 'aggregate' || reason === 'array-as-sse';
   const results = [];
-  using clock = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+  using clock = vi.spyOn(Date, 'now');
+  clock.mockReturnValue(1_700_000_000_000);
   for (const enabled of [false, true]) {
     const f = await harness.fixture(format === 'gemini' ? 'gemini' : 'openai', [
       { url, sourceModel: 'up-model', preserveOriginalContent: enabled },
@@ -604,13 +607,16 @@ it.each([
   const makeWriter = writers.createSurfaceStreamWriter;
   let reads = 0;
   const blocked = Promise.withResolvers<ServerResponse>();
-  using readSpy = vi.spyOn(runtime, 'getRuntimeResponseReader').mockImplementationOnce((response) => {
-    const reader = getReader(response)!;
+  using readSpy = vi.spyOn(runtime, 'getRuntimeResponseReader');
+  readSpy.mockImplementationOnce((response) => {
+    const reader = getReader(response);
+    assert.isDefined(reader);
     const read = reader.read.bind(reader);
     vi.spyOn(reader, 'read').mockImplementation(() => { reads++; return read(); });
     return reader;
   });
-  using writerSpy = vi.spyOn(writers, 'createSurfaceStreamWriter').mockImplementationOnce((raw) => {
+  using writerSpy = vi.spyOn(writers, 'createSurfaceStreamWriter');
+  writerSpy.mockImplementationOnce((raw) => {
     const write = raw.write.bind(raw);
     vi.spyOn(raw, 'write').mockImplementationOnce((bytes: Uint8Array) => {
       write(bytes);
@@ -642,8 +648,10 @@ it('Chat 提交首个有效内容前中断仍能换通道，不把前一站的�
   const runtime = await import('../executors/types.js');
   const getReader = runtime.getRuntimeResponseReader;
   const first = Promise.withResolvers<void>();
-  using readSpy = vi.spyOn(runtime, 'getRuntimeResponseReader').mockImplementationOnce((response) => {
-    const reader = getReader(response)!;
+  using readSpy = vi.spyOn(runtime, 'getRuntimeResponseReader');
+  readSpy.mockImplementationOnce((response) => {
+    const reader = getReader(response);
+    assert.isDefined(reader);
     const read = reader.read.bind(reader);
     vi.spyOn(reader, 'read').mockImplementationOnce(async () => {
       const chunk = await read();
@@ -696,10 +704,11 @@ it.each(['policy', 'files'])('请求经过 %s 处理时响应仍原样，调试�
   expect(await response.text()).toBe(json.chat);
   const [log] = await f.logs();
   expect(parseProxyLogMetadata(log.errorMessage!).protocol?.dispatches).toMatchObject([{ requestBody: kind }]);
-  const detail = (await getProxyDebugTraceDetail((await listProxyDebugTraces({}))[0].id))!;
+  const detail = await getProxyDebugTraceDetail((await listProxyDebugTraces({}))[0].id);
+  assert.isNotNull(detail);
   expect(detail.attempts).toMatchObject([{ responseBodyJson: null }]);
-  expect(JSON.parse(detail.attempts[0].memoryWriteJson!)).toMatchObject({ responseBodyMode: 'original' });
-  expect(JSON.parse(detail.trace.finalResponseBodyJson!)).toMatchObject({ model: 'up-model' });
+  expect(parseStoredJson(detail.attempts[0].memoryWriteJson)).toMatchObject({ responseBodyMode: 'original' });
+  expect(parseStoredJson(detail.trace.finalResponseBodyJson)).toMatchObject({ model: 'up-model' });
   expect(JSON.stringify(detail)).not.toMatch(/private-|set-cookie|fixture-matrix-/);
 });
 
@@ -858,7 +867,8 @@ it('客户端暂停消费时实测 HTTP 背压，恢复后校验整个长流', a
   const writers = await import('../surfaces/surfaceStreamWriter.js');
   const makeWriter = writers.createSurfaceStreamWriter;
   let downstream!: ServerResponse;
-  using writerSpy = vi.spyOn(writers, 'createSurfaceStreamWriter').mockImplementationOnce((raw) => {
+  using writerSpy = vi.spyOn(writers, 'createSurfaceStreamWriter');
+  writerSpy.mockImplementationOnce((raw) => {
     downstream = raw;
     return makeWriter(raw);
   });

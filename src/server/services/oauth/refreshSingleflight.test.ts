@@ -1,4 +1,4 @@
-import { migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { getRequiredRow, migrateTestDb, parseStoredJson } from '../../test-fixtures/tempDb.js';
 import { eq, sql } from 'drizzle-orm';
 import { beforeAll, expect, it, vi } from 'vitest';
 
@@ -149,7 +149,7 @@ it.each(['主体不符', '恢复状态失败'])('额度先换新，导入和模�
     finish.resolve();
     const [quotaResult, importResult, discoveryResult] = await results;
     expect(refresh).toHaveBeenCalledTimes(1);
-    const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    const saved = await getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)));
     if (mismatch) {
       expect(saved).toEqual(account);
       for (const result of [quotaResult, importResult, discoveryResult]) {
@@ -160,7 +160,7 @@ it.each(['主体不符', '恢复状态失败'])('额度先换新，导入和模�
       expect(importResult).toEqual(quotaResult);
       expect(discoveryResult.status).toBe('rejected');
       expect(saved).toMatchObject({ status: 'expired', accessToken: 'fresh', oauthAccountKey: 'subject' });
-      expect(JSON.parse(saved.extraConfig).oauth.refreshToken).toBe('rotated');
+      expect(parseStoredJson(saved.extraConfig)).toHaveProperty('oauth.refreshToken', 'rotated');
     }
   } finally {
     if (!mismatch) await db.run(sql`DROP TRIGGER reject_recovery`);
@@ -186,9 +186,9 @@ it('同代次刷新凭据时保留新到的额度和用户停用状态', async (
     return { accessToken: 'fresh', refreshToken: 'rotated' };
   });
   await service.refreshOauthAccessTokenSingleflight(account.id, account.identityRevision);
-  const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+  const saved = await getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)));
   expect(saved).toMatchObject({ status: 'disabled', accessToken: 'fresh', identityRevision: account.identityRevision });
-  expect(JSON.parse(saved.extraConfig).oauth).toMatchObject({
-    refreshToken: 'rotated', quota: { windows: { fiveHour: { used: 25 } } },
+  expect(parseStoredJson(saved.extraConfig)).toMatchObject({
+    oauth: { refreshToken: 'rotated', quota: { windows: { fiveHour: { used: 25 } } } },
   });
 });

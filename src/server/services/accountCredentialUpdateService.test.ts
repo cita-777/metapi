@@ -1,4 +1,4 @@
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { getRequiredRow, migrateTestDb } from '../test-fixtures/tempDb.js';
 import { fetchMock } from '../test-fixtures/undiciMock.js';
 import { eq } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -154,7 +154,7 @@ describe('manual credential generation and ownership', () => {
     mocks.verify.mockRejectedValueOnce(new Error('访问令牌已过期，请在站点重新创建'));
     await expect(credentials.updateAccountSessionCredentials(account, site, { accessToken: 'expired' }))
       .rejects.toMatchObject({ statusCode: 400, message: '访问令牌已过期，请在站点重新创建' });
-    expect((await database.db.select().from(database.schema.accounts).get()).accessToken).toBe('old-session');
+    expect(await database.db.select().from(database.schema.accounts).get()).toMatchObject({ accessToken: 'old-session' });
   });
 
   it('isolates a different verified principal and does not carry the old API token or login password', async () => {
@@ -175,7 +175,7 @@ describe('manual credential generation and ownership', () => {
       return { tokenType: 'session', platformUserId: 7, userInfo: { username: 'alice' } };
     });
     await expect(credentials.updateAccountSessionCredentials(account, site, { accessToken: 'late-session', reactivate: true })).rejects.toMatchObject({ statusCode: 409 });
-    const saved = await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, account.id)).get();
+    const saved = await getRequiredRow(database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, account.id)));
     expect(saved.accessToken).not.toBe('late-session');
     if (kind === 'metadata') expect(saved.extraConfig).toBe('{"note":"new edit"}');
     if (kind === 'disabled') expect(saved.status).toBe('disabled');
@@ -196,7 +196,7 @@ describe('manual credential generation and ownership', () => {
       return { tokenType: 'session', platformUserId: 7, userInfo: { username: 'alice' } };
     });
     await expect(credentials.updateAccountSessionCredentials(account, site, { accessToken: 'late-session' })).rejects.toMatchObject({ statusCode: 409 });
-    expect((await database.db.select().from(database.schema.accounts).get()).accessToken).toBe(account.accessToken);
+    expect(await database.db.select().from(database.schema.accounts).get()).toMatchObject({ accessToken: account.accessToken });
   });
 
   it('does not make a disabled credential the default during convergence', async () => {
@@ -215,6 +215,6 @@ describe('manual credential generation and ownership', () => {
   it('rejects changing the legacy OAuth identity through ordinary metadata', async () => {
     const { account } = await fixture();
     await expect(updates.applyAccountUpdateWorkflow({ accountId: account.id, expectedAccount: account, updates: { extraConfig: '{"credentialMode":"session","platformUserId":7,"oauth":{"provider":"codex","accountId":"different-user"}}' }, refreshModels: false })).rejects.toMatchObject({ statusCode: 409 });
-    expect((await database.db.select().from(database.schema.accounts).get()).extraConfig).toBe(account.extraConfig);
+    expect(await database.db.select().from(database.schema.accounts).get()).toMatchObject({ extraConfig: account.extraConfig });
   });
 });

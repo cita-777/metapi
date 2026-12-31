@@ -1,4 +1,4 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { createRouteApp, getRequiredRow, migrateTestDb, parseStoredJson } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -56,6 +56,11 @@ describe('account creation proxy configuration', () => {
     return app.inject({ method: 'POST', url, remoteAddress: `198.51.100.${requestId}`, payload: { siteId, ...payload } });
   }
 
+  async function readAccountConfig() {
+    const account = await getRequiredRow(database.db.select().from(database.schema.accounts));
+    return parseStoredJson(account.extraConfig);
+  }
+
   function expectAccountProxy() {
     const dispatcher = proxy.withSiteRecordProxyRequestInit(siteProxy).dispatcher!;
     expect(mocks.dispatcherUrls.get(dispatcher)).toBe(proxyUrl);
@@ -72,10 +77,11 @@ describe('account creation proxy configuration', () => {
     const creation = await request('/api/accounts', payload);
     expect(creation.statusCode).toBe(201);
     expect(creation.body).not.toContain(proxyUrl);
-    expect(JSON.parse((await database.db.select().from(database.schema.accounts).get()).extraConfig)).toMatchObject({ proxyUrl, credentialMode });
-    if (credentialMode === 'session') expect(JSON.parse((await database.db.select().from(database.schema.accounts).get()).extraConfig).platformUserId).toBe(5566);
+    const config = await readAccountConfig();
+    expect(config).toMatchObject({ proxyUrl, credentialMode });
 
     if (credentialMode === 'session') {
+      expect(config).toHaveProperty('platformUserId', 5566);
       mocks.getApiTokens.mockImplementation(async () => { expectAccountProxy(); return []; });
       const initialize = mocks.background.mock.calls[0][1] as () => Promise<unknown>;
       await initialize();
@@ -90,7 +96,7 @@ describe('account creation proxy configuration', () => {
     const response = await request('/api/trpc/accounts.login', { username: 'alice', password: 'fixture-password', proxyUrl });
     expect(response.statusCode).toBe(200);
     expect(response.json().result.data.success).toBe(true);
-    expect(JSON.parse((await database.db.select().from(database.schema.accounts).get()).extraConfig)).toMatchObject({ proxyUrl });
+    expect(await readAccountConfig()).toMatchObject({ proxyUrl });
   });
 
   it('uses the chosen proxy when diagnosing verification failure', async () => {
@@ -119,6 +125,6 @@ describe('account creation proxy configuration', () => {
     });
     const response = await request('/api/accounts', { accessToken: 'fixture-key', credentialMode: 'session' });
     expect(response.statusCode).toBe(201);
-    expect(JSON.parse((await database.db.select().from(database.schema.accounts).get()).extraConfig).proxyUrl).toBeUndefined();
+    expect(await readAccountConfig()).not.toHaveProperty('proxyUrl');
   });
 });

@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import type { ClientRequest, IncomingHttpHeaders, ServerResponse } from 'node:http';
 import { eq } from 'drizzle-orm';
 import Fastify from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, assert, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import WebSocket from 'ws';
 import { startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
 import { createRouteApp } from '../../test-fixtures/tempDb.js';
@@ -535,6 +535,7 @@ it.each([
     expect(upstream.requests).toEqual([]);
     const { db, schema } = await import('../../db/index.js');
     const [log] = await db.select().from(schema.proxyLogs).where(eq(schema.proxyLogs.downstreamApiKeyId, key.id)).all();
+    assert(typeof log.errorMessage === 'string');
     expect(parseProxyLogMetadata(log.errorMessage).protocol).toMatchObject({
       downstreamTransport: 'websocket', downstreamProtocol: 'responses', dispatchCount: 0,
     });
@@ -875,13 +876,14 @@ it('严格模式刷新 OAuth 后仍向同一个 Messages 端点发送，日志�
     await db.update(schema.accounts).set({ extraConfig, oauthProvider: 'claude' }).run();
     const [account] = await db.select().from(schema.accounts).all();
     refresh.mockResolvedValue({
-      accountId: account.id, identityRevision: account.identityRevision, accessToken: 'refreshed', extraConfig,
+      accountId: account.id, identityRevision: account.identityRevision, accessToken: 'refreshed', accountKey: undefined, extraConfig,
     });
     const response = await harness.send('messages', model, key.key);
     expect(response.status, await response.text()).toBe(200);
     expect(requests.map((path) => path.split('?')[0])).toEqual(['/v1/messages', '/v1/messages']);
     expect(refresh).toHaveBeenCalledTimes(1);
     const [entry] = await logs();
+    assert(typeof entry.errorMessage === 'string');
     expect(parseProxyLogMetadata(entry.errorMessage).protocol).toMatchObject({
       upstreamProtocol: 'messages', dispatchCount: 2, retryReasons: ['oauth_refresh'],
       dispatches: [{ requestBody: 'credentials' }, { retryReason: 'oauth_refresh', requestBody: 'credentials' }],

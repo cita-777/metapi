@@ -133,10 +133,7 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
     expect(secondEndpoint?.lastSelectedAt).toBeTruthy();
   });
 
-  it.each([
-    ['读取失败', '目标 API Key 模型获取失败，身份未变更'],
-    ['返回空目录', '目标 API Key 未返回可用模型，身份未变更'],
-  ])('用 API Key 变更身份时模型目录%s，端点仍按原策略切换并返回 422，原身份不变', async (scenario, message) => {
+  it.each(['读取失败', '返回空目录'])('用 API Key 变更身份时模型目录%s，端点仍按原策略切换并返回 422，原身份不变', async (scenario) => {
     const site = await db.insert(schema.sites).values({ name: 'panel', url: 'https://panel.example.test', platform: 'new-api' }).returning().get();
     const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'old-session', apiToken: 'sk-old' }).returning().get();
     const token = await db.insert(schema.accountTokens).values({ accountId: account.id, name: 'old', token: 'sk-old', isDefault: true }).returning().get();
@@ -154,6 +151,7 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
     });
     expect(response.statusCode).toBe(422);
     expect(response.json().error.data.code).toBe('UNPROCESSABLE_CONTENT');
+    expect(response.body).not.toMatch(/private detail|sk-target/);
     expect(getModelsMock.mock.calls.map(([url]) => url)).toEqual(urls);
     expect(getModelsMock.mock.calls.map((call) => call[4])).toEqual([site, site]);
     const [first, second] = await db.select().from(schema.siteApiEndpoints).orderBy(schema.siteApiEndpoints.sortOrder).all();

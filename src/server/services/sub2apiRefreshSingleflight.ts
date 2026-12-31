@@ -1,13 +1,6 @@
-import type { schema } from '../db/index.js';
 import { refreshSub2ApiManagedSession } from './sub2apiManagedAuth.js';
 
-type RefreshParams = {
-  account: typeof schema.accounts.$inferSelect;
-  site: typeof schema.sites.$inferSelect;
-  currentAccessToken: string;
-  currentExtraConfig: string | null;
-};
-
+type RefreshParams = Parameters<typeof refreshSub2ApiManagedSession>[0];
 const refreshInFlight = new Map<string, Promise<Awaited<ReturnType<typeof refreshSub2ApiManagedSession>>>>();
 
 export async function refreshSub2ApiManagedSessionSingleflight(params: RefreshParams) {

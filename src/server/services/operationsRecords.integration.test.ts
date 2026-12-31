@@ -1,20 +1,27 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
 import Database from 'better-sqlite3';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
-import { beforeAll, beforeEach, afterAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
 let database: typeof import('../db/index.js');
 let messages: typeof import('./messageRecordService.js');
 let records: typeof import('./checkinLogQueryService.js');
-let app:FastifyInstance;
-const originalDataDir=process.env.DATA_DIR;
-beforeAll(async()=>{
-  process.env.DATA_DIR=mkdtempSync(join(tmpdir(),'metapi-operations-records-'));await import('../db/migrate.js');database=await import('../db/index.js');records=await import('./checkinLogQueryService.js');messages=await import('./messageRecordService.js');app=Fastify();await app.register((await import('../trpc/index.js')).registerAdminRpc);
+let app: FastifyInstance;
+
+beforeAll(async () => {
+  database = await migrateTestDb();
+  records = await import('./checkinLogQueryService.js');
+  messages = await import('./messageRecordService.js');
+  app = await createRouteApp((await import('../trpc/index.js')).registerAdminRpc);
 });
-beforeEach(async()=>{const {db,schema}=database;await db.delete(schema.events).run();await db.delete(schema.accounts).run();await db.delete(schema.sites).run();});
-afterAll(async()=>{await app.close();if(originalDataDir===undefined){delete process.env.DATA_DIR;return;}process.env.DATA_DIR=originalDataDir;});
+
+beforeEach(async () => {
+  const { db, schema } = database;
+  await db.delete(schema.events).run();
+  await db.delete(schema.accounts).run();
+  await db.delete(schema.sites).run();
+});
 
 describe('operation record queries',()=>{
   it('filters historical check-ins by frozen identity and retries only the latest eligible failure',async()=>{
@@ -88,7 +95,7 @@ describe('operation record queries',()=>{
   it('paginates searched announcements and preserves the explicit current-page read scope',async()=>{
     const {db,schema}=database;await db.insert(schema.sites).values({id:1,name:'site',url:'https://site.example',platform:'new-api'}).run();await db.insert(schema.siteAnnouncements).values(Array.from({length:37},(_,index)=>({id:index+1,siteId:1,platform:'new-api',sourceKey:String(index),title:'notice',content:index%2?'needle':'other',level:'info'}))).run();
     const response=await app.inject({method:'POST',url:'/api/trpc/messages.announcements',payload:{q:'needle',limit:5,offset:5,read:false}});expect(response.statusCode).toBe(200);const result=response.json().result.data as {total:number;items:Array<{id:number}>};expect(result.total).toBe(18);expect(result.items).toHaveLength(5);
-    const marked=await app.inject({method:'POST',url:'/api/trpc/messages.read',payload:{kind:'announcements',ids:result.items.map((row)=>row.id)}});expect(marked.json().result.data.affected).toBe(5);const unread=await db.select().from(schema.siteAnnouncements).where(eq(schema.siteAnnouncements.id,1)).get();expect(unread.readAt).toBeNull();
+    const marked=await app.inject({method:'POST',url:'/api/trpc/messages.read',payload:{kind:'announcements',ids:result.items.map((row)=>row.id)}});expect(marked.json().result.data.affected).toBe(5);const unread=await db.select().from(schema.siteAnnouncements).where(eq(schema.siteAnnouncements.id,1)).get();expect(unread).toMatchObject({ readAt: null });
   });
   it('签到事件的新旧标题用哪种写法都能搜到',async()=>{
     const {db,schema}=database;const titles=['checkin success','签到成功','checkin summary','签到汇总','余额已刷新'];

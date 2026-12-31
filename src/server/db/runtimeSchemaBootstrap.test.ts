@@ -1,5 +1,4 @@
-import baselineContract from './generated/fixtures/2026-03-14-baseline.schemaContract.json' with { type: 'json' };
-import currentContractJson from './generated/schemaContract.json' with { type: 'json' };
+import { baselineContract, currentContract } from '../test-fixtures/schemaContracts.js';
 import { classifyLegacyCompatMutation } from './legacySchemaCompat.js';
 import { generateUpgradeSql } from './schemaArtifactGenerator.js';
 import type { SchemaContract, SchemaContractColumn } from './schemaContract.js';
@@ -13,11 +12,11 @@ import {
   type RuntimeSchemaDialect,
 } from './runtimeSchemaBootstrap.js';
 
-const currentContract = currentContractJson as SchemaContract;
-
 function createStubClient(dialect: RuntimeSchemaDialect, executedSql: string[]): RuntimeSchemaClient {
   return {
     dialect,
+    connectionString: '',
+    ssl: false,
     begin: async () => {},
     commit: async () => {},
     rollback: async () => {},

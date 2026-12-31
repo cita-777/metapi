@@ -259,7 +259,8 @@ it.each([200, 404])('删除上游（%i）保留本地记录，处理重复值，
   const response = await remove(ref);
   expect(response.json()).toMatchObject({ item: null, missing: status === 404 });
   expect(await local()).toMatchObject([{ enabled: false }, { enabled: false }, { enabled: true }, { enabled: true, isDefault: true }]);
-  expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, 1)).get()).apiToken).toBe('other');
+  expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, 1)).get())
+    .toMatchObject({ apiToken: 'other' });
 });
 
 it('已关联的手填 Key 经备份恢复后列表缺失，须以单条 404 为准；改值后不能沿用旧关联', async () => {

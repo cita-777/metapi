@@ -1,7 +1,7 @@
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { getRequiredRow, migrateTestDb } from '../test-fixtures/tempDb.js';
 import { withConfig } from '../test-fixtures/withConfig.js';
 import { createServer, type ServerResponse } from 'node:http';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
 
 const resolveUpstreamEndpointCandidatesMock = vi.fn();
@@ -236,7 +236,7 @@ describe('modelAvailabilityProbeService', () => {
       results: [{ accountId, items: [{ status: 'supported' }] }],
     });
     expect(JSON.stringify([error, finished])).not.toContain('private-');
-    expect((await db.select().from(schema.modelAvailability).get()).available).toBe(true);
+    expect(await db.select().from(schema.modelAvailability).get()).toMatchObject({ available: true });
     expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(1);
     expect(rebuildRoutesOnlyMock).toHaveBeenCalledTimes(1);
   });
@@ -307,7 +307,7 @@ describe('modelAvailabilityProbeService', () => {
     }
     expect(await pending).toMatchObject({ outcome: 'cancelled', summary: { updatedRows: 0 } });
     expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(1);
-    expect((await db.select().from(schema.modelAvailability).get()).available).toBe(false);
+    expect(await db.select().from(schema.modelAvailability).get()).toMatchObject({ available: false });
     expect(() => manualProbe(other)).toThrow('模型探测服务正在关闭');
     withConfig({ modelAvailabilityProbeEnabled: true });
     expect(probeModule.startModelAvailabilityProbeScheduler().enabled).toBe(false);
@@ -358,7 +358,7 @@ describe('modelAvailabilityProbeService', () => {
     });
     const result = await executeModelAvailabilityProbe({ accountId });
     expect(result.summary).toMatchObject({ updatedRows: 0, skippedModels: 1 });
-    expect((await db.select().from(schema.modelAvailability).get()).available).toBe(false);
+    expect(await db.select().from(schema.modelAvailability).get()).toMatchObject({ available: false });
     expect(rebuildRoutesOnlyMock).not.toHaveBeenCalled();
   });
 
@@ -408,7 +408,8 @@ describe('modelAvailabilityProbeService', () => {
   it('切换默认令牌但账号身份版本未变时，拒绝旧凭据的探测结果', async () => {
     const { setDefaultToken } = await import('./accountTokenService.js');
     const accountId = await seedAccount();
-    const account = await db.select().from(schema.accounts).get();
+    const account = await getRequiredRow(db.select().from(schema.accounts));
+    assert(typeof account.apiToken === 'string');
     const token = await db.insert(schema.accountTokens).values({
       accountId, name: 'replacement', token: account.apiToken.toUpperCase(), enabled: true, valueStatus: 'ready',
     }).returning().get();
@@ -448,7 +449,7 @@ describe('modelAvailabilityProbeService', () => {
   it('探测期间从站点禁用列表移除的模型不会被迟到的不可用结果覆盖', async () => {
     const { replaceSiteDisabledModels } = await import('./siteConfigurationService.js');
     const accountId = await seedAccount(['gpt-ghost']);
-    const { siteId } = await db.select().from(schema.accounts).get();
+    const { siteId } = await getRequiredRow(db.select().from(schema.accounts));
     await db.insert(schema.siteDisabledModels).values({ siteId, modelName: 'gpt-ghost' }).run();
     dispatchRuntimeRequestMock.mockImplementationOnce(async () => {
       await replaceSiteDisabledModels(siteId, [], false);
@@ -464,7 +465,7 @@ describe('modelAvailabilityProbeService', () => {
   it('HTTP 200 首块成功后正文中断时，站点探测保留模型，批量探测不写入', async () => {
     const { probeSiteModels } = await import('./modelService.js');
     const accountId = await seedAccount();
-    const { siteId } = await db.select().from(schema.accounts).get();
+    const { siteId } = await getRequiredRow(db.select().from(schema.accounts));
     await db.update(schema.modelAvailability).set({ available: true }).run();
     dispatchRuntimeRequestMock.mockImplementation(async () => new Response(new ReadableStream({
       start(controller) {
@@ -486,7 +487,7 @@ describe('modelAvailabilityProbeService', () => {
     const { probeSiteModels } = await import('./modelService.js');
     const runtime = await import('../proxy-core/executors/types.js');
     const accountId = await seedAccount();
-    const { siteId } = await db.select().from(schema.accounts).get();
+    const { siteId } = await getRequiredRow(db.select().from(schema.accounts));
     await db.update(schema.modelAvailability).set({ available: true }).run();
     withConfig({ modelAvailabilityProbeTimeoutMs: 15_000 });
     const draining = Promise.withResolvers<void>();
@@ -528,7 +529,7 @@ describe('modelAvailabilityProbeService', () => {
   it('站点探测的端点解析异常不把站点密钥或其他凭据带入详情和进度', async () => {
     const { probeSiteModels } = await import('./modelService.js');
     const accountId = await seedAccount();
-    const { siteId } = await db.select().from(schema.accounts).get();
+    const { siteId } = await getRequiredRow(db.select().from(schema.accounts));
     const apiKey = 'private-site-key';
     await db.update(schema.sites).set({ apiKey }).run();
     await db.update(schema.modelAvailability).set({ available: true }).run();

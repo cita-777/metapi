@@ -1,4 +1,4 @@
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { getRequiredRow, migrateTestDb, parseStoredJson } from '../test-fixtures/tempDb.js';
 import { eq } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -46,8 +46,8 @@ describe('account login persistence', () => {
     login.mockResolvedValue({ success: true, accessToken: 'new' });
     const result = await workflow.loginAndPersistAccount(input);
     expect(result.success).toBe(true);
-    const saved = await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, input.accountId)).get();
-    expect(JSON.parse(saved.extraConfig).sub2apiAuth).toBeUndefined();
+    const saved = await getRequiredRow(database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, input.accountId)));
+    expect(parseStoredJson(saved.extraConfig)).not.toHaveProperty('sub2apiAuth');
   });
 
   it('重绑期间账号身份已替换时保留新凭据并返回登录冲突', async () => {

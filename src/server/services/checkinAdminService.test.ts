@@ -1,4 +1,4 @@
-import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
+import { createRouteApp, migrateTestDb, parseStoredJson } from '../test-fixtures/tempDb.js';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -618,7 +618,7 @@ describe('签到执行与观察', () => {
     const pending = await saveAdminSettings(interval, ip);
     expect(pending).toMatchObject({ ...interval, application: { state: 'pending' } });
     const rows = await db.select().from(schema.settings).all();
-    expect(Object.fromEntries(rows.map((row: { key: string; value: string }) => [row.key, JSON.parse(row.value)]))).toEqual({
+    expect(Object.fromEntries(rows.map(({ key, value }) => [key, parseStoredJson(value)]))).toEqual({
       checkin_cron: cron.checkinCron, checkin_schedule_mode: 'interval', checkin_interval_hours: 23,
     });
     expect(adapter.checkin).not.toHaveBeenCalled();

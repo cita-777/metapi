@@ -1,3 +1,4 @@
+import { Response } from 'undici';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { BuiltEndpointRequest } from './endpointFlow.js';
@@ -5,10 +6,10 @@ import type { BuiltEndpointRequest } from './endpointFlow.js';
 // 本组只运行注入的 dispatch，不需要启动数据库或读取站点代理设置。
 vi.mock('../../services/siteProxy.js', () => ({ withSiteProxyRequestInit: vi.fn() }));
 
-function requestFor(path: string): BuiltEndpointRequest {
+function requestFor(endpoint: BuiltEndpointRequest['endpoint']): BuiltEndpointRequest {
   return {
-    endpoint: 'responses',
-    path,
+    endpoint,
+    path: endpoint === 'chat' ? '/v1/chat/completions' : '/v1/' + endpoint,
     headers: { 'content-type': 'application/json' },
     body: { model: 'gpt-5.2', input: 'hello' },
   };
@@ -58,15 +59,13 @@ describe('executeEndpointFlow first-byte timeout', () => {
           status: 200,
           headers: { 'content-type': 'application/json' },
         })
-    ) as unknown as Awaited<ReturnType<typeof import('undici').fetch>>;
+    );
 
     const failures: string[] = [];
     const result = await executeEndpointFlow({
       siteUrl: 'https://example.com',
       endpointCandidates: ['responses', 'chat'],
-      buildRequest: (endpoint: 'responses' | 'chat') => endpoint === 'responses'
-        ? requestFor('/v1/responses')
-        : { ...requestFor('/v1/chat/completions'), endpoint },
+      buildRequest: requestFor,
       dispatchRequest,
       firstByteTimeoutMs: 10,
       onAttemptFailure: (ctx: { errText: string }) => {
@@ -91,9 +90,7 @@ describe('executeEndpointFlow first-byte timeout', () => {
       siteUrl: 'https://example.com',
       endpointCandidates: ['responses', 'chat'],
       disableCrossProtocolFallback: true,
-      buildRequest: (endpoint: 'responses' | 'chat') => endpoint === 'responses'
-        ? requestFor('/v1/responses')
-        : { ...requestFor('/v1/chat/completions'), endpoint },
+      buildRequest: requestFor,
       dispatchRequest: async (
         request: BuiltEndpointRequest,
         _targetUrl?: string,
@@ -107,7 +104,7 @@ describe('executeEndpointFlow first-byte timeout', () => {
               status: 200,
               headers: { 'content-type': 'application/json' },
             })
-        ) as unknown as Awaited<ReturnType<typeof import('undici').fetch>>;
+        );
       },
       firstByteTimeoutMs: 10,
     });
@@ -126,9 +123,8 @@ describe('executeEndpointFlow first-byte timeout', () => {
     const result = await executeEndpointFlow({
       siteUrl: 'https://example.com',
       endpointCandidates: ['responses'],
-      buildRequest: () => requestFor('/v1/responses'),
-      dispatchRequest: async () => new Response('provider rejected request', { status: 408 }) as
-        Awaited<ReturnType<typeof import('undici').fetch>>,
+      buildRequest: requestFor,
+      dispatchRequest: async () => new Response('provider rejected request', { status: 408 }),
     });
     expect(result).toMatchObject({ ok: false, status: 408 });
     expect(result).not.toHaveProperty('attemptTimedOut');
@@ -139,9 +135,7 @@ describe('executeEndpointFlow first-byte timeout', () => {
     const result = await executeEndpointFlow({
       siteUrl: 'https://relay.example.test',
       endpointCandidates: ['responses', 'chat'],
-      buildRequest: (endpoint: 'responses' | 'chat') => endpoint === 'responses'
-        ? requestFor('/v1/responses')
-        : { ...requestFor('/v1/chat/completions'), endpoint },
+      buildRequest: requestFor,
       dispatchRequest: async (
         request: BuiltEndpointRequest,
         _targetUrl?: string,
@@ -153,7 +147,7 @@ describe('executeEndpointFlow first-byte timeout', () => {
             status: 404,
             headers: { 'content-type': 'application/json' },
           })
-      ) as unknown as Awaited<ReturnType<typeof import('undici').fetch>>,
+      ),
       firstByteTimeoutMs: 10,
     });
 

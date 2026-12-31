@@ -1,4 +1,4 @@
-import { migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { getRequiredRow, migrateTestDb, parseStoredJson } from '../../test-fixtures/tempDb.js';
 import { eq } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -132,9 +132,9 @@ describe('OAuth identity preparation', () => {
       oauth.updateOauthConnectionProxySettings({ accountId, expectedIdentityRevision: 1, proxyUrl: 'http://proxy.example.test:8080' }),
       oauth.updateOauthConnectionProxySettings({ accountId, expectedIdentityRevision: 1, useSystemProxy: true }),
     ]);
-    const saved = await database.db.select().from(database.schema.accounts)
-      .where(eq(database.schema.accounts.id, accountId)).get();
-    expect(JSON.parse(saved.extraConfig)).toMatchObject({ proxyUrl: 'http://proxy.example.test:8080', useSystemProxy: true });
+    const saved = await getRequiredRow(database.db.select().from(database.schema.accounts)
+      .where(eq(database.schema.accounts.id, accountId)));
+    expect(parseStoredJson(saved.extraConfig)).toMatchObject({ proxyUrl: 'http://proxy.example.test:8080', useSystemProxy: true });
   });
 
   it('OAuth 发现回滚只还原自动模型，保留用户在发现期间增删的手动模型', async () => {
@@ -218,15 +218,8 @@ describe('OAuth identity preparation', () => {
     expect(await oauth.readOauthSession(start.sessionId)).not.toHaveProperty('identityRevision');
     expect(JSON.stringify(await oauth.readOauthSession(start.sessionId))).not.toContain('secret');
     expect(await database.db.select().from(database.schema.accounts).all()).toHaveLength(1);
-    expect(
-      (
-        await database.db
-          .select()
-          .from(database.schema.accounts)
-          .where(eq(database.schema.accounts.id, account.id))
-          .get()
-      ).accessToken,
-    ).toBe('source-session');
+    expect(await database.db.select().from(database.schema.accounts)
+      .where(eq(database.schema.accounts.id, account.id)).get()).toMatchObject({ accessToken: 'source-session' });
     await expect(
       oauth.confirmOauthIdentityChange(start.sessionId, 'Bearer admin-b'),
     ).rejects.toMatchObject({ statusCode: 403 });
@@ -297,14 +290,7 @@ describe('OAuth identity preparation', () => {
         },
       }),
     ).rejects.toMatchObject({ statusCode: 422 });
-    expect(
-      (
-        await database.db
-          .select()
-          .from(database.schema.accounts)
-          .where(eq(database.schema.accounts.id, account.id))
-          .get()
-      ).accessToken,
-    ).toBe('source-session');
+    expect(await database.db.select().from(database.schema.accounts)
+      .where(eq(database.schema.accounts.id, account.id)).get()).toMatchObject({ accessToken: 'source-session' });
   });
 });

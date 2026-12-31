@@ -220,7 +220,7 @@ it('目标初始化期间原库租约被接管，保留原库数据和新租约�
   await db.insert(schema.sites).values({ name: 'source', url: 'https://example.test', platform: 'new-api' }).run();
   const source = new Database(join(dataDir, 'hub.db'), { fileMustExist: true });
   try {
-    const seed = vi.fn(async (tx: typeof db) => {
+    const seed = vi.fn(async (tx?: typeof db) => {
       source.exec("UPDATE analytics_projection_checkpoints SET lease_token = 'other', lease_expires_at = '2099-01-01T00:00:00.000Z'");
       return ensureDefaultSitesSeeded(tx);
     });

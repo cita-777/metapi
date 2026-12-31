@@ -68,12 +68,18 @@ describe('settings database migration api', () => {
     await expectSelfMigrationRejected('mysql', socketQuery(socket), socketQuery(alias));
   });
 
+  function withTransaction(transaction: DbModule['db']['transaction']) {
+    return new Proxy(db, {
+      get: (target, key) => key === 'transaction' ? transaction : Reflect.get(target, key),
+    });
+  }
+
   async function expectSelfMigrationRejected(dialect: 'postgres' | 'mysql', source: string, target: string) {
     const { migrateRuntimeDatabase } = await import('../services/adminDatabaseService.js');
     const database = await import('../db/index.js');
     const bootstrap = await import('../db/runtimeSchemaBootstrap.js');
     const transaction = vi.fn().mockRejectedValue(new Error('unexpected snapshot'));
-    const sourceDb = vi.spyOn(database, 'db', 'get').mockReturnValue({ transaction });
+    const sourceDb = vi.spyOn(database, 'db', 'get').mockReturnValue(withTransaction(transaction));
     const create = vi.spyOn(bootstrap, 'createRuntimeSchemaClient').mockRejectedValue(new Error('unexpected connection'));
     withConfig({ dbType: dialect, dbUrl: `${dialect}://app@localhost/metapi${source}` });
     const payload = { dialect, connectionString: `${dialect}://other@localhost/%6Detapi${target}`, overwrite: true };
@@ -114,7 +120,7 @@ describe('settings database migration api', () => {
         select,
         execute: vi.fn().mockResolvedValueOnce([{ db_name: dbName('metapi') }]).mockResolvedValueOnce(variables(source)),
       }));
-      vi.spyOn(database, 'db', 'get').mockReturnValue({ transaction, insert: db.insert });
+      vi.spyOn(database, 'db', 'get').mockReturnValue(withTransaction(transaction));
       const write = vi.fn();
       const client = {
         dialect: 'mysql' as const, connectionString: '', ssl: false,

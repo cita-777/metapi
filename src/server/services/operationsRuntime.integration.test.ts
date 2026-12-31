@@ -1,35 +1,61 @@
 /// <reference lib="es2024.promise" />
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { eq, sql } from 'drizzle-orm';
-import { beforeAll, beforeEach, afterAll, describe, expect, it, vi } from 'vitest';
-const effects = vi.hoisted(() => ({ checkin:vi.fn(), balance:vi.fn(), cleanup:vi.fn() }));
-vi.mock('./checkinScheduler.js',()=>({updateCheckinSchedule:effects.checkin,updateBalanceRefreshCron:effects.balance,updateLogCleanupSettings:effects.cleanup}));
-vi.mock('./modelAvailabilityProbeService.js',()=>({startModelAvailabilityProbeScheduler:vi.fn(),stopModelAvailabilityProbeScheduler:vi.fn()}));
+import { assert, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const effects = vi.hoisted(() => ({ checkin: vi.fn(), balance: vi.fn(), cleanup: vi.fn() }));
+vi.mock('./checkinScheduler.js', () => ({
+  updateCheckinSchedule: effects.checkin,
+  updateBalanceRefreshCron: effects.balance,
+  updateLogCleanupSettings: effects.cleanup,
+}));
+vi.mock('./modelAvailabilityProbeService.js', () => ({
+  startModelAvailabilityProbeScheduler: vi.fn(),
+  stopModelAvailabilityProbeScheduler: vi.fn(),
+}));
 vi.mock('./routeRefreshWorkflow.js', () => ({
   refreshModelsAndRebuildRoutes: vi.fn(),
   rebuildRoutesOnly: vi.fn(),
   queueModelRefreshAndRouteRebuild: vi.fn(() => ({ task: { id: 'fixture-refresh' }, reused: true })),
 }));
+
 let database: typeof import('../db/index.js');
 let config: typeof import('../config.js')['config'];
 let runtime: typeof import('./runtimeSettingsService.js');
 let backup: typeof import('./backupService.js');
-const baseline: {config?:typeof config} = {};
-const originalDataDir = process.env.DATA_DIR;
-beforeAll(async()=>{
-  process.env.DATA_DIR=mkdtempSync(join(tmpdir(),'metapi-operations-runtime-'));
-  await import('../db/migrate.js'); database=await import('../db/index.js'); config=(await import('../config.js')).config; runtime=await import('./runtimeSettingsService.js'); backup=await import('./backupService.js'); baseline.config=structuredClone(config);
-});
-beforeEach(async()=>{
-  const {db,schema}=database;
-  await db.run(sql`DROP TRIGGER IF EXISTS fail_settings`); await db.delete(schema.settings).run(); await db.delete(schema.events).run(); await db.delete(schema.accounts).run(); await db.delete(schema.sites).run();
-  Object.assign(config,structuredClone(baseline.config)); effects.checkin.mockReset();effects.balance.mockReset();effects.cleanup.mockReset(); await runtime.retryPendingRuntimeSettings();
-});
-afterAll(()=>{if(originalDataDir===undefined){delete process.env.DATA_DIR;return;}process.env.DATA_DIR=originalDataDir;});
+let baseline: typeof config;
 
-describe('operations runtime persistence',()=>{
+beforeAll(async () => {
+  database = await migrateTestDb();
+  config = (await import('../config.js')).config;
+  runtime = await import('./runtimeSettingsService.js');
+  backup = await import('./backupService.js');
+  baseline = structuredClone(config);
+});
+
+beforeEach(async () => {
+  const { db, schema } = database;
+  await db.run(sql`DROP TRIGGER IF EXISTS fail_settings`);
+  await db.delete(schema.settings).run();
+  await db.delete(schema.events).run();
+  await db.delete(schema.accounts).run();
+  await db.delete(schema.sites).run();
+  Object.assign(config, structuredClone(baseline));
+  effects.checkin.mockReset();
+  effects.balance.mockReset();
+  effects.cleanup.mockReset();
+  await runtime.retryPendingRuntimeSettings();
+});
+
+async function loadPersistedSettings() {
+  const { applyRuntimeSettings } = await import('../runtimeSettingsHydration.js');
+  const { db, schema } = database;
+  const rows = await db.select().from(schema.settings).all();
+  Object.assign(config, structuredClone(baseline));
+  applyRuntimeSettings(new Map(rows.map(({ key, value }) => [key, value ?? ''])));
+}
+
+describe('operations runtime persistence', () => {
   it('按每美元人民币设置折算汇率，偏好备份往返，旧偏好恢复默认值', async () => {
     expect(config.balanceCnyPerUsd).toBe(7);
     for (const value of [0, -1, 0.99, 100.01, Infinity, NaN, null, '7']) {
@@ -100,28 +126,37 @@ describe('operations runtime persistence',()=>{
     gate.resolve();
     expect((await tasks.waitForBackgroundTaskCompletion(task.id))?.status).toBe('succeeded');
   });
-  it('hydrates all new fields from persisted values and applies the same values from a backup',async()=>{
-    const fields={workspaceName:'science',balanceCnyPerUsd:7.35,checkinEnabled:false,notifyEnabled:false,notifyErrors:false,notifyBalance:true,notifyBalanceThresholdUsd:2.5,proxyRequestTimeoutSec:30,proxyGlobalConcurrencyLimit:3,proxyMaxChannelAttempts:1,defaultRoutePreset:'cost'};
-    await runtime.saveRuntimeSettings(fields,'127.0.0.1');const saved=await backup.exportBackup('preferences');
-    Object.assign(config,structuredClone(baseline.config));const hydration=await import('../runtimeSettingsHydration.js');
-    const rows:Array<{key:string;value:string}>=await database.db.select().from(database.schema.settings).all();hydration.applyRuntimeSettings(new Map(rows.map((row)=>[row.key,row.value])));expect(config).toMatchObject(fields);
-    Object.assign(config,structuredClone(baseline.config)); const result=await backup.importBackup(saved as unknown as Record<string,unknown>);expect(result.outcome).toBe('complete');expect(config).toMatchObject(fields);
+
+  it('hydrates all new fields from persisted values and applies the same values from a backup', async () => {
+    const fields = {
+      workspaceName: 'science', balanceCnyPerUsd: 7.35, checkinEnabled: false, notifyEnabled: false,
+      notifyErrors: false, notifyBalance: true, notifyBalanceThresholdUsd: 2.5, proxyRequestTimeoutSec: 30,
+      proxyGlobalConcurrencyLimit: 3, proxyMaxChannelAttempts: 1, defaultRoutePreset: 'cost',
+    };
+    await runtime.saveRuntimeSettings(fields, '127.0.0.1');
+    const saved = await backup.exportBackup('preferences');
+    await loadPersistedSettings();
+    expect(config).toMatchObject(fields);
+
+    Object.assign(config, structuredClone(baseline));
+    const result = await backup.importBackup(saved);
+    expect(result.outcome).toBe('complete');
+    expect(config).toMatchObject(fields);
   });
+
   it('协议选路与端点回退独立持久化，启动、备份和恢复默认都走同一注册表', async () => {
     const { db, schema } = database;
-    const { applyRuntimeSettings } = await import('../runtimeSettingsHydration.js');
     const { readProtocolRoutingMode } = await import('./channelProtocolSupport.js');
     const fields = { protocolRoutingMode: 'strict', disableCrossProtocolFallback: true };
     const result = await runtime.saveRuntimeSettings(fields, '127.0.0.1');
     expect(result).toMatchObject({
       ...fields, success: true, restartRequired: false, persistedValues: fields, effectiveValues: fields,
     });
-    expect((await db.select().from(schema.events).get()).message).toContain('协议选路');
+    expect(await db.select().from(schema.events).get()).toMatchObject({ message: expect.stringContaining('协议选路') });
     const saved = await backup.exportBackup('preferences');
-    expect(saved.preferences?.settings).toContainEqual({ key: 'protocol_routing_mode', value: 'strict' });
-    const rows: Array<{ key: string; value: string }> = await db.select().from(schema.settings).all();
-    Object.assign(config, structuredClone(baseline.config));
-    applyRuntimeSettings(new Map(rows.map(({ key, value }) => [key, value])));
+    assert('preferences' in saved);
+    expect(saved.preferences.settings).toContainEqual({ key: 'protocol_routing_mode', value: 'strict' });
+    await loadPersistedSettings();
     expect(readProtocolRoutingMode()).toBe('strict');
 
     await runtime.saveRuntimeSettings({ protocolRoutingMode: 'default' }, '127.0.0.1');
@@ -158,17 +193,18 @@ describe('operations runtime persistence',()=>{
     await db.insert(schema.accounts).values({ id: 1, siteId: 1, accessToken: 'old-session', identityRevision: 4 }).run();
     await db.insert(schema.accountTokens).values({ id: 1, accountId: 1, token: 'old-api', name: 'default', accountIdentityRevision: 4, isDefault: true }).run();
     const exported = await backup.exportBackup('accounts');
-    exported.accounts!.accounts[0].accessToken = 'restored-session';
-    exported.accounts!.accounts[0].identityRevision = 1;
-    exported.accounts!.accountTokens[0].accountIdentityRevision = 1;
-    await backup.importBackup(exported as unknown as Record<string, unknown>);
+    assert('accounts' in exported);
+    exported.accounts.accounts[0].accessToken = 'restored-session';
+    exported.accounts.accounts[0].identityRevision = 1;
+    exported.accounts.accountTokens[0].accountIdentityRevision = 1;
+    await backup.importBackup(exported);
     expect(await db.select().from(schema.accounts).get()).toMatchObject({ identityRevision: 5, accessToken: 'restored-session' });
     expect(await db.select().from(schema.accountTokens).get()).toMatchObject({ accountIdentityRevision: 5, revision: 2 });
     const staleTokenUpdate = await db.update(schema.accountTokens).set({ token: 'late-token' }).where(eq(schema.accountTokens.revision, 1)).run();
     expect(staleTokenUpdate.changes).toBe(0);
     const health = await import('./accountHealthService.js');
     expect(await health.setAccountRuntimeHealth(1, { state: 'unhealthy', expectedIdentityRevision: 4 })).toBeNull();
-    expect((await db.select().from(schema.accounts).get()).extraConfig).toBeNull();
+    expect(await db.select().from(schema.accounts).get()).toMatchObject({ extraConfig: null });
   });
   it('restores a disabled historical token association but rejects enabling that mismatched association', async () => {
     const { db, schema } = database;
@@ -178,10 +214,13 @@ describe('operations runtime persistence',()=>{
     await db.insert(schema.tokenRoutes).values({ id: 2, modelPattern: 'moved-model' }).run();
     await db.insert(schema.routeChannels).values({ id: 2, routeId: 2, accountId: 1, tokenId: 1, enabled: false }).run();
     const exported = await backup.exportBackup('accounts');
-    expect((await backup.importBackup(exported as unknown as Record<string, unknown>)).success).toBe(true);
+    assert('accounts' in exported);
+    expect((await backup.importBackup(exported)).success).toBe(true);
     expect(await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, 2)).get()).toMatchObject({ enabled: false, accountId: 1, tokenId: 1 });
-    exported.accounts!.routeChannels.find((row) => row.id === 2)!.enabled = true;
-    await expect(backup.importBackup(exported as unknown as Record<string, unknown>)).rejects.toMatchObject({ statusCode: 400, result: { committedSections: [] } });
+    const channel = exported.accounts.routeChannels.find(row => row.id === 2);
+    assert.isDefined(channel);
+    channel.enabled = true;
+    await expect(backup.importBackup(exported)).rejects.toMatchObject({ statusCode: 400, result: { committedSections: [] } });
   });
   it('rejects invalid preferences before changing accounts, then reports a database partial commit',async()=>{
     const payload={version:'2.1',timestamp:Date.now(),accounts:{sites:[{id:101,name:'imported',url:'https://imported.example',platform:'new-api'}],accounts:[],accountTokens:[],tokenRoutes:[],routeChannels:[],routeGroupSources:[]},preferences:{settings:[{key:'proxy_global_concurrency_limit',value:-1}]}};
@@ -211,7 +250,7 @@ describe('operations runtime persistence',()=>{
     const errorMessage = '[wire:1|chat|sse|timeout|/v1/responses,sse,] [downstream:/v1/chat/completions]';
     await db.insert(schema.proxyLogs).values({accountId:1,errorMessage,status:'failed',accessTypeSnapshot:'account',terminationReason:'timeout',sourceSnapshot:'{"version":1}',isStream:true,firstByteLatencyMs:30}).run();
     await db.insert(schema.insightDayUsage).values({localDay:'2026-12-01',model:'model-one',accessType:'account',successCount:4}).run();
-    const exported=await backup.exportBackup('accounts');const result=await backup.importBackup(exported as unknown as Record<string,unknown>);expect(result.success).toBe(true);
+    const exported=await backup.exportBackup('accounts');const result=await backup.importBackup(exported);expect(result.success).toBe(true);
     expect(result.routeRefresh).toEqual({ taskId: 'fixture-refresh', reused: true });
     expect(await db.select().from(schema.accountTokens).get()).toMatchObject({revision:2,accountIdentityRevision:1,identityStatus:'quarantined',enabled:false,isDefault:false,modelAllowlist:'["model-one"]'});
     expect(await db.select().from(schema.accounts).get()).toMatchObject({identityRevision:3});expect(await db.select().from(schema.tokenRoutes).get()).toMatchObject({routingConfig});expect(await db.select().from(schema.routeChannels).get()).toMatchObject({sortOrder:7,oauthRouteUnitId:1,enabled:false});

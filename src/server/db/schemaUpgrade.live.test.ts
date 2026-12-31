@@ -1,6 +1,5 @@
 import { isolateTestTmpdir } from '../test-fixtures/tempDir.js';
-import baselineContract from './generated/fixtures/2026-03-14-baseline.schemaContract.json' with { type: 'json' };
-import currentContract from './generated/schemaContract.json' with { type: 'json' };
+import { baselineContract, currentContract } from '../test-fixtures/schemaContracts.js';
 import { applyContractFixtureThenUpgrade, introspectLiveSchema } from './schemaIntrospection.js';
 import { describe, expect, it } from 'vitest';
 

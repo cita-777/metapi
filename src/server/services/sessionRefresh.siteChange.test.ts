@@ -1,4 +1,4 @@
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { getRequiredRow, migrateTestDb, parseStoredJson } from '../test-fixtures/tempDb.js';
 import { deferNextFetch, fetchMock } from '../test-fixtures/undiciMock.js';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -40,7 +40,7 @@ async function fixture(platform: 'new-api' | 'sub2api', due = false, status = 'e
         : { sub2apiAuth: { refreshToken: 'fixture-refresh', tokenExpiresAt: Date.now() + (due ? 60_000 : 600_000) } }),
     }),
   }).run();
-  const current = () => db.select().from(schema.accounts).where(eq(schema.accounts.id, 1)).get();
+  const current = () => getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, 1)));
   const account = await current();
   const adapter = (await import('./platforms/index.js')).getAdapter(platform)!;
   const balance = vi.spyOn(adapter, 'getBalance').mockResolvedValue({ balance: 10, used: 1, quota: 11, todayIncome: 1 });
@@ -66,7 +66,7 @@ it.each(['new-api', 'sub2api'] as const)('%s 站点未变更时正常更新会�
   expect(await refreshBalance(account.id)).toMatchObject({ balance: 10 });
   const saved = await current();
   expect(saved).toMatchObject({ accessToken: 'renewed-session', status: 'active', balance: 10 });
-  expect(JSON.parse(saved.extraConfig!)).toMatchObject(platform === 'new-api'
+  expect(parseStoredJson(saved.extraConfig)).toMatchObject(platform === 'new-api'
     ? { platformUserId: 99 } : { sub2apiAuth: { refreshToken: 'renewed-refresh' } });
   expect(balance.mock.calls.at(-1)?.[1]).toBe('renewed-session');
 });
@@ -150,9 +150,9 @@ describe.each(['地址', '平台', '未变更'] as const)('签到返回前站点
     const status = receipt.success ? 'success' : 'failed';
     expect(await checkinAccount(account.id)).toMatchObject({ status });
     expect(checkin).toHaveBeenCalledOnce();
-    const log = await db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).get();
+    const log = await getRequiredRow(db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)));
     expect(log).toMatchObject({ status, message: receipt.message, reward: receipt.success ? '2' : null });
-    expect(JSON.parse(log.identitySnapshot)).toMatchObject({
+    expect(parseStoredJson(log.identitySnapshot)).toMatchObject({
       accountId: account.id, accountIdentityRevision: account.identityRevision, siteId: account.siteId, platform: 'new-api',
     });
     expect(await db.select().from(schema.events).where(eq(schema.events.type, 'checkin')).all())
@@ -167,7 +167,7 @@ describe.each(['地址', '平台', '未变更'] as const)('签到返回前站点
     else {
       expect(saved).toMatchObject({ status: state === '凭据过期' ? 'expired' : 'active',
         balance: receipt.success ? 10 : 9, lastCheckinAt: receipt.success ? expect.any(String) : null });
-      expect(JSON.parse(saved.extraConfig).runtimeHealth.state).toBe(receipt.success ? 'healthy' : 'unhealthy');
+      expect(parseStoredJson(saved.extraConfig)).toHaveProperty('runtimeHealth.state', receipt.success ? 'healthy' : 'unhealthy');
     }
   });
 });
@@ -184,9 +184,9 @@ it.each(['领取', '刷新余额'])('签到%s期间删除连接时用原身份�
     return { balance: 11, used: 1, quota: 12, todayIncome: 2 };
   });
   expect(await checkinAccount(account.id)).toMatchObject({ status: 'success' });
-  const log = await db.select().from(schema.checkinLogs).get();
+  const log = await getRequiredRow(db.select().from(schema.checkinLogs));
   expect(log).toMatchObject({ accountId: null, status: 'success', reward: '2' });
-  expect(JSON.parse(log.identitySnapshot)).toMatchObject({ accountId: account.id, accountIdentityRevision: account.identityRevision });
+  expect(parseStoredJson(log.identitySnapshot)).toMatchObject({ accountId: account.id, accountIdentityRevision: account.identityRevision });
   expect(balance).toHaveBeenCalledTimes(stage === '领取' ? 0 : 1);
   expect(notify).not.toHaveBeenCalled();
 });
@@ -273,7 +273,7 @@ it('续期失败且连接未变时保留上游错误，不重复查询余额', a
   balance.mockRejectedValueOnce(new Error('HTTP 401: unauthorized'));
   fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));
   await expect(refreshBalance(account.id)).rejects.toThrow('HTTP 503');
-  expect(JSON.parse((await current()).extraConfig).runtimeHealth.state).toBe('unhealthy');
+  expect(parseStoredJson((await current()).extraConfig)).toHaveProperty('runtimeHealth.state', 'unhealthy');
   expect(balance).toHaveBeenCalledOnce();
   expect(fetchMock).toHaveBeenCalledOnce();
 });

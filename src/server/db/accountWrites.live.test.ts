@@ -2,7 +2,7 @@ import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import type { RemoteCallback } from 'drizzle-orm/mysql-proxy';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // 只控制两条连接执行 SQL 的先后顺序，查询结果、行锁和事务都由真实数据库提供。
 let beforeQuery: ((sql: string) => Promise<void>) | undefined;
@@ -120,9 +120,11 @@ for (const [dialect, url] of [
       const manual = { accountId: 1, modelName: 'Vendor/Model', available: false, isManual: true, latencyMs: 33 };
       await db.insert(s.modelAvailability).values(manual).run();
       const original = await db.select().from(s.modelAvailability).get();
+      assert.isDefined(original);
       const account = () => db.select().from(s.accounts).get();
       const deferred = platform === 'codex';
       const beforeRefresh = await account();
+      assert.isDefined(beforeRefresh);
       const result = await refreshModelsForAccount(1, { skipPostRefreshProbe: deferred });
       expect(result.status).toBe('success');
       if (result.status !== 'success') return;
@@ -130,6 +132,7 @@ for (const [dialect, url] of [
       if (deferred) {
         expect(probe).not.toHaveBeenCalled();
         const site = await db.select().from(s.sites).where(eq(s.sites.id, 1)).get();
+        assert.isDefined(site);
         // 导入保存时尚无发现列表，旧设置也不能改变本轮的范围、顺序和延迟判定。
         postProbe = await runCodexPostRefreshProbe(beforeRefresh, {
           ...site, postRefreshProbeScope: 'single', postRefreshProbeLatencyThresholdMs: 5,
@@ -142,7 +145,9 @@ for (const [dialect, url] of [
         { ...manual, id: original.id }, { modelName: 'other', available: true, isManual: false },
       ]);
       expect(await db.select().from(s.siteDisabledModels).all()).toMatchObject([{ siteId: 1, modelName: 'Vendor/Model' }]);
-      expect(JSON.parse((await account()).extraConfig).runtimeHealth).toMatchObject({
+      const refreshed = await account();
+      assert(typeof refreshed?.extraConfig === 'string');
+      expect(JSON.parse(refreshed.extraConfig).runtimeHealth).toMatchObject({
         state: 'unhealthy', source: 'post-refresh-probe', reason: expect.stringContaining('Vendor/Model'),
       });
     });
@@ -173,6 +178,8 @@ for (const [dialect, url] of [
       expect(result.status).toBe('success');
       if (result.status !== 'success') return;
       const account = await db.select().from(s.accounts).get();
+      assert.isDefined(account);
+      assert.isDefined(persistedSite);
       const run = () => runCodexPostRefreshProbe(account, persistedSite, result.catalogGeneration);
       const postProbe = await run();
       expect(await run()).toBeUndefined();
@@ -217,6 +224,7 @@ for (const [dialect, url] of [
         .toMatchObject({ modelName: 'other', available: true });
       expect(await db.select().from(s.siteDisabledModels).all()).toEqual([]);
       const saved = await db.select().from(s.accounts).get();
+      assert(typeof saved?.extraConfig === 'string');
       expect(JSON.parse(saved.extraConfig).runtimeHealth).toMatchObject({ state: 'healthy', source: 'model-discovery' });
     });
 
@@ -314,9 +322,10 @@ for (const [dialect, url] of [
         const { disableProbedModels } = await import('../services/modelAvailabilityWrites.js');
         await db.insert(s.modelAvailability).values({ accountId: 1, modelName: requested, available: true, checkedAt: null }).run();
         await expect(db.transaction(async (tx: typeof db) => {
-          const { modelName } = await tx.select().from(s.modelAvailability).get();
+          const model = await tx.select().from(s.modelAvailability).get();
+          assert.isDefined(model);
           await db.update(s.modelAvailability).set({ modelName: replacement, isManual: true }).run();
-          await disableProbedModels(tx, 1, 1, [modelName], new Date().toISOString());
+          await disableProbedModels(tx, 1, 1, [model.modelName], new Date().toISOString());
         })).rejects.toThrow('模型名称不匹配');
         expect(await db.select().from(s.modelAvailability).get()).toMatchObject({
           modelName: replacement, isManual: true, available: true, checkedAt: null,
@@ -398,6 +407,8 @@ for (const [dialect, url] of [
       const { updateSiteConfiguration } = await import('../services/siteConfigurationService.js');
       const source = await db.select().from(s.accounts).get();
       const target = await db.select().from(s.sites).where(eq(s.sites.id, 2)).get();
+      assert.isDefined(source);
+      assert.isDefined(target);
       const lockAttempt = Promise.withResolvers<void>();
       let change: ReturnType<typeof updateSiteConfiguration> | undefined;
       let unlocked: boolean | undefined;
@@ -405,8 +416,12 @@ for (const [dialect, url] of [
         if (!/from .sites. /i.test(sql)) return;
         afterQuery = undefined;
         // 在迁入方读完站点、尚未写账号时，从另一条连接检查锁并发起站点变更。
-        unlocked = await db.transaction(async (tx: typeof db) => Boolean(await tx.select({ id: s.sites.id })
-          .from(s.sites).where(eq(s.sites.id, 2)).for('update', { skipLocked: true }).get()));
+        unlocked = await db.transaction(async (tx) => {
+          const query = tx.select({ id: s.sites.id }).from(s.sites).where(eq(s.sites.id, 2));
+          // 公共类型以 SQLite 为准，只有这两个外部驱动支持 SKIP LOCKED。
+          assert('for' in query && typeof query.for === 'function');
+          return Boolean(await query.for('update', { skipLocked: true }).get());
+        });
         beforeQuery = async (statement) => {
           if (/from .sites. .*for update/i.test(statement)) lockAttempt.resolve();
         };
@@ -419,8 +434,8 @@ for (const [dialect, url] of [
       });
       expect(await change).toMatchObject({ success: false, reason: 'conflict' });
       expect(unlocked).toBe(false);
-      expect((await db.select().from(s.accounts).get()).siteId).toBe(2);
-      expect((await db.select().from(s.sites).where(eq(s.sites.id, 2)).get()).platform).toBe('openai');
+      expect(await db.select().from(s.accounts).get()).toMatchObject({ siteId: 2 });
+      expect(await db.select().from(s.sites).where(eq(s.sites.id, 2)).get()).toMatchObject({ platform: 'openai' });
     });
 
     it('导出期间提交创建结果，令牌和登记不能跨越两个快照', async () => {
