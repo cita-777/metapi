@@ -41,10 +41,18 @@ export function hasMeaningfulResponsesOutputItem(item: unknown): boolean {
   return itemType.length > 0;
 }
 
-export function hasMeaningfulResponsesPayloadOutput(payload: unknown): boolean {
+function hasMeaningfulResponsesPayloadOutput(payload: unknown): boolean {
   if (!isNonNullObject(payload)) return false;
   if (hasNonEmptyString(payload.output_text)) return true;
   return Array.isArray(payload.output) && payload.output.some((item) => hasMeaningfulResponsesOutputItem(item));
+}
+
+export function isEmptyResponsesCompletion(input: {
+  response: unknown;
+  hasOutput: boolean;
+  completionTokens: number;
+}): boolean {
+  return !input.hasOutput && !hasMeaningfulResponsesPayloadOutput(input.response) && input.completionTokens <= 0;
 }
 
 export function preserveMeaningfulResponsesTerminalPayload(

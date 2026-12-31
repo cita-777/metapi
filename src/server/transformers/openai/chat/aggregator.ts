@@ -150,6 +150,17 @@ function finishReasonFor(choice: ChoiceAggregate) {
   return choice.finishReason || (choice.toolCalls.size > 0 ? 'tool_calls' : 'stop');
 }
 
+export function hasMeaningfulChatAggregateOutput(chatAggregateState: OpenAiChatAggregateState | null) {
+  if (!chatAggregateState) return false;
+  for (const choice of chatAggregateState.choices.values()) {
+    if (choice.content.length > 0) return true;
+    if (choice.reasoning.length > 0) return true;
+    if (choice.finishReason === 'content_filter' || choice.hasRefusalOrAudio) return true;
+    if (choice.toolCalls.size > 0) return true;
+  }
+  return false;
+}
+
 export function hasIncompleteChatTool(
   state: OpenAiChatAggregateState,
   context: StreamTransformContext,
