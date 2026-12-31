@@ -355,6 +355,113 @@ describe('chatFormatsCore inline think parsing', () => {
     )).toEqual([{ id: 'shared', arguments: 'a' }, { id: 'call_B', arguments: 'b' }]);
   });
 
+  it.each([
+    {
+      type: 'function_call', declared: { id: 'fc_A' }, expected: 'fc_A',
+      delta: { type: 'response.function_call_arguments.delta', call_id: 'call_A', delta: '{"page":1}' },
+      snapshot: { arguments: { page: 1 } },
+    },
+    {
+      type: 'custom_tool_call', declared: { call_id: 'call_A' }, expected: 'call_A',
+      delta: { type: 'response.custom_tool_call_input.delta', item_id: 'fc_A', name: 'read', delta: 'raw' },
+      snapshot: { input: 'raw' },
+    },
+  ])('Responses $type 缺少下标的参数增量可补齐唯一调用的另一种 ID', ({ type, declared, delta, snapshot, expected }) => {
+    const item = { type, name: 'read', ...declared };
+    const done = { ...item, id: 'fc_A', call_id: 'call_A', ...snapshot };
+    expect(streamChatTools(
+      { type: 'response.output_item.added', output_index: 0, item },
+      delta,
+      { type: 'response.output_item.done', item: done },
+      { type: 'response.completed', response: { output: [done] } },
+    )).toEqual([{ id: expected, name: 'read', arguments: delta.delta }]);
+  });
+
+  it('Responses 重复终帧能识别仅在终帧出现的工具，重排后只补新调用', () => {
+    const context = createStreamTransformContext('test');
+    const send = (output: object[]) => {
+      const event = normalizeUpstreamStreamEvent({ type: 'response.completed', response: { output } }, context, 'test');
+      serializeNormalizedStreamEvent('openai', event, context, createClaudeDownstreamContext());
+      return event.toolCallDeltas;
+    };
+    const a = { type: 'function_call', call_id: 'call_A', name: 'read', arguments: { page: 1 } };
+    const b = { type: 'custom_tool_call', id: 'ct_B', name: 'write', input: 'raw' };
+    const c = { ...b, id: 'ct_C', input: 'next' };
+    expect(send([a, b])).toEqual([
+      { index: 0, id: 'call_A', name: 'read', argumentsDelta: '{"page":1}' },
+      { index: 1, id: 'ct_B', name: 'write', argumentsDelta: 'raw' },
+    ]);
+    expect(send([a, b])).toBeUndefined();
+    expect(send([b, c, a])).toEqual([{ index: 2, id: 'ct_C', name: 'write', argumentsDelta: 'next' }]);
+  });
+
+  it('Responses 同帧首次出现的跨字段重名不能作为别名，重放后仍保留两项', () => {
+    const a = { type: 'function_call', id: 'shared', arguments: { a: 1 } };
+    const b = { type: 'custom_tool_call', id: 'ct_B', call_id: 'shared', input: 'b' };
+    const end = { type: 'response.completed', response: { output: [a, b] } };
+    expect(streamChatTools(end, end).map((tool) => tool.arguments)).toEqual(['{"a":1}', 'b']);
+  });
+
+  it('Responses 新下标的参数即使只有另一种 ID，也不属于已声明的调用', () => {
+    const item = { type: 'custom_tool_call', id: 'ct_A', name: 'read' };
+    const type = 'response.custom_tool_call_input.delta';
+    expect(streamChatTools(
+      { type: 'response.output_item.added', item },
+      { type, call_id: 'call_B', output_index: 1, delta: 'b' },
+      { type, item_id: 'ct_A', delta: 'a' },
+    )).toEqual([{ id: 'ct_A', name: 'read', arguments: 'a' }, { id: 'call_B', arguments: 'b' }]);
+  });
+
+  it('Responses 后续确认两种 ID 属于不同工具时，增量只交付给实际调用', () => {
+    const first = { type: 'custom_tool_call', id: 'ct_A', name: 'read' };
+    const second = { type: 'custom_tool_call', id: 'ct_B', call_id: 'call_B', name: 'write' };
+    const type = 'response.custom_tool_call_input.delta';
+    expect(streamChatTools(
+      { type: 'response.output_item.added', output_index: 0, item: first },
+      { type, call_id: 'call_B', delta: 'b' },
+      { type, call_id: 'call_B', delta: '!' },
+      { type: 'response.completed', response: { output: [{ ...first, call_id: 'call_A', input: 'a' }, second] } },
+    )).toEqual([{ id: 'ct_A', name: 'read', arguments: 'a' }, { id: 'call_B', name: 'write', arguments: 'b!' }]);
+  });
+
+  it.each(['id', 'call_id'] as const)('Responses 多个工具只声明 %s 时，按后续配对归属交错的另一种 ID 增量', (field) => {
+    const type = 'custom_tool_call';
+    const items = ['A', 'B'].map((id) => ({ type, name: 'read', id, call_id: 'call_' + id }));
+    const part = (item: typeof items[number], delta: string) => ({
+      type: 'response.custom_tool_call_input.delta', delta,
+      ...(field === 'id' ? { call_id: item.call_id } : { item_id: item.id }),
+    });
+    expect(streamChatTools(
+      ...items.map((item, index) => ({
+        type: 'response.output_item.added', output_index: index * 2 + 1, item: { type, name: item.name, [field]: item[field] },
+      })),
+      part(items[1], 'b'), part(items[0], 'a'), part(items[1], '!'), part(items[0], '?'),
+      { type: 'response.output_item.done', item: items[1] },
+      { type: 'response.completed', response: { output: items } },
+    )).toEqual(items.map((item, i) => ({ id: item[field], name: 'read', arguments: i ? 'b!' : 'a?' })));
+  });
+
+  it.each(['completed', 'incomplete', 'failed'])('Responses %s 无完整配对时，保留唯一调用的参数增量', (status) => {
+    const item = { type: 'function_call', id: 'fc_A', name: 'read' };
+    expect(streamChatTools(
+      { type: 'response.output_item.added', output_index: 0, item },
+      { type: 'response.function_call_arguments.delta', call_id: 'call_A', delta: '{"page":1}' },
+      { type: 'response.' + status, response: { output: [] } },
+    )).toEqual([{ id: 'fc_A', name: 'read', arguments: '{"page":1}' }]);
+  });
+
+  it.each(['item', 'completed', 'empty'])('Responses 仅增量有工具名称时，%s 收尾仍交付名称', (end) => {
+    const item = { type: 'function_call', id: 'fc_A' };
+    const done = { ...item, call_id: 'call_A' };
+    expect(streamChatTools(
+      { type: 'response.output_item.added', output_index: 0, item },
+      { type: 'response.function_call_arguments.delta', call_id: 'call_A', name: 'read', delta: '{"page":1}' },
+      end === 'item'
+        ? { type: 'response.output_item.done', item: done }
+        : { type: 'response.completed', response: { output: end === 'empty' ? [] : [done] } },
+    )).toEqual([{ id: 'fc_A', name: 'read', arguments: '{"page":1}' }]);
+  });
+
   it.each([1, 2])('Responses 终帧省略首个调用时，新工具不会覆盖已交付的 %i 个调用', (count) => {
     const context = createStreamTransformContext('test');
     const items = ['a', 'b', 'c'].slice(0, count + 1).map((input) => ({
