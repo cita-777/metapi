@@ -12,11 +12,11 @@ export {
   resolveGeminiNativeBaseUrl,
 } from './urlResolver.js';
 
-export function resolveGeminiProxyApiVersion(params: { geminiApiVersion?: unknown } | null | undefined): string {
+function resolveGeminiProxyApiVersion(params: { geminiApiVersion?: unknown } | null | undefined): string {
   return (typeof params?.geminiApiVersion === 'string' ? params.geminiApiVersion.trim() : '') || 'v1beta';
 }
 
-export function parseGeminiProxyRequestPath(input: {
+function parseGeminiProxyRequestPath(input: {
   rawUrl?: string | null;
   params?: { geminiApiVersion?: unknown } | null;
 }): {
@@ -103,13 +103,6 @@ export const geminiGenerateContentTransformer = {
 };
 
 export {
-  geminiGenerateContentInbound,
-  geminiGenerateContentStream,
-  createGeminiGenerateContentAggregateState,
-  applyGeminiGenerateContentAggregate,
-  geminiGenerateContentUsage,
   reasoningEffortToGeminiThinkingConfig,
   geminiThinkingConfigToReasoning,
-  buildOpenAiBodyFromGeminiRequest,
-  serializeNormalizedFinalToGemini,
 };

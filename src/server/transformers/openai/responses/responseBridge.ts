@@ -47,7 +47,7 @@ export type ResponsesUsageSummary = {
   outputTokensDetails?: Record<string, unknown>;
 };
 
-export type ResponsesToolCall = {
+type ResponsesToolCall = {
   id: string;
   name: string;
   arguments: string;

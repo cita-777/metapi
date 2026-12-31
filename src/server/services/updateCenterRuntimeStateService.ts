@@ -9,12 +9,12 @@ import { config } from '../config.js';
 import { parseReleaseVersion } from '../../../scripts/runtime/update-contract.mjs';
 import type { UpdateCenterVersionCandidate, UpdateCenterVersionSource } from './updateCenterVersionService.js';
 
-export const UPDATE_CENTER_RUNTIME_STATE_FILE = 'state.json';
-export const UPDATE_CENTER_PENDING_STATE_FILE = 'pending.json';
-export const UPDATE_CENTER_RUNTIME_PERSISTENT_MARKER = '.persistent';
-export const UPDATE_CENTER_RUNTIME_SCHEMA_VERSION = 1;
+const UPDATE_CENTER_RUNTIME_STATE_FILE = 'state.json';
+const UPDATE_CENTER_PENDING_STATE_FILE = 'pending.json';
+const UPDATE_CENTER_RUNTIME_PERSISTENT_MARKER = '.persistent';
+const UPDATE_CENTER_RUNTIME_SCHEMA_VERSION = 1;
 
-export type UpdateCenterUpdateState =
+type UpdateCenterUpdateState =
   | 'idle'
   | 'checking'
   | 'downloading'
@@ -52,7 +52,7 @@ export type UpdateCenterPendingState = {
  * check without contacting GitHub.  The index signature allows status owners
  * to add presentation-only fields without making this file a deployment API.
  */
-export type UpdateCenterStatusSnapshot = {
+type UpdateCenterStatusSnapshot = {
   channel?: 'stable' | 'development';
   githubRelease: UpdateCenterVersionCandidate | null;
   installedVersions: string[];
@@ -128,11 +128,11 @@ export function isUpdateCenterRuntimePersistent(runtimeDir = resolveUpdateCenter
   }
 }
 
-export function getUpdateCenterRuntimeStatePath(runtimeDir = resolveUpdateCenterRuntimeDir()): string {
+function getUpdateCenterRuntimeStatePath(runtimeDir = resolveUpdateCenterRuntimeDir()): string {
   return join(runtimeDir, UPDATE_CENTER_RUNTIME_STATE_FILE);
 }
 
-export function getUpdateCenterPendingStatePath(runtimeDir = resolveUpdateCenterRuntimeDir()): string {
+function getUpdateCenterPendingStatePath(runtimeDir = resolveUpdateCenterRuntimeDir()): string {
   return join(runtimeDir, UPDATE_CENTER_PENDING_STATE_FILE);
 }
 
@@ -263,7 +263,7 @@ function normalizePendingNotification(input: unknown): UpdateCenterRuntimeState[
   return channels.length ? { candidateKey: record.candidateKey, failedChannels: channels } : null;
 }
 
-export function normalizeUpdateCenterRuntimeState(input: unknown): UpdateCenterRuntimeState {
+function normalizeUpdateCenterRuntimeState(input: unknown): UpdateCenterRuntimeState {
   const defaults = getDefaultUpdateCenterRuntimeState();
   const record = asRecordOrEmpty(input);
   const source = record.lastResolvedSource === 'github-release' ? 'github-release' : null;

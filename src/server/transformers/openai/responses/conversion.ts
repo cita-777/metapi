@@ -184,7 +184,7 @@ function normalizeResponsesRequestFieldParity(
   return normalized;
 }
 
-export function extractTextContent(value: unknown): string {
+function extractTextContent(value: unknown): string {
   if (typeof value === 'string') return value;
   if (Array.isArray(value)) {
     return value

@@ -6,14 +6,14 @@ import { parseTokenExpiresAt } from './providerPayload.js';
 import { createPkceChallenge } from './sessionStore.js';
 import type { OAuthProviderDefinition } from './providers.js';
 
-export const CLAUDE_OAUTH_PROVIDER = 'claude';
-export const CLAUDE_AUTH_URL = 'https://claude.ai/oauth/authorize';
-export const CLAUDE_TOKEN_URL = 'https://api.anthropic.com/v1/oauth/token';
-export const CLAUDE_CLIENT_ID = config.claudeClientId;
-export const CLAUDE_LOOPBACK_CALLBACK_PORT = 54545;
-export const CLAUDE_LOOPBACK_CALLBACK_PATH = '/callback';
-export const CLAUDE_LOOPBACK_REDIRECT_URI = `http://localhost:${CLAUDE_LOOPBACK_CALLBACK_PORT}${CLAUDE_LOOPBACK_CALLBACK_PATH}`;
-export const CLAUDE_UPSTREAM_BASE_URL = 'https://api.anthropic.com';
+const CLAUDE_OAUTH_PROVIDER = 'claude';
+const CLAUDE_AUTH_URL = 'https://claude.ai/oauth/authorize';
+const CLAUDE_TOKEN_URL = 'https://api.anthropic.com/v1/oauth/token';
+const CLAUDE_CLIENT_ID = config.claudeClientId;
+const CLAUDE_LOOPBACK_CALLBACK_PORT = 54545;
+const CLAUDE_LOOPBACK_CALLBACK_PATH = '/callback';
+const CLAUDE_LOOPBACK_REDIRECT_URI = `http://localhost:${CLAUDE_LOOPBACK_CALLBACK_PORT}${CLAUDE_LOOPBACK_CALLBACK_PATH}`;
+const CLAUDE_UPSTREAM_BASE_URL = 'https://api.anthropic.com';
 export const CLAUDE_DEFAULT_ANTHROPIC_VERSION = '2023-06-01';
 
 function requireClaudeClientId(): string {

@@ -2,7 +2,7 @@ import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { inferInputFileMimeType, normalizeInputFileBlock } from '../../transformers/shared/inputFile.js';
 import { classifyConversationFileMimeType } from '../../../shared/conversationFileTypes.js';
 
-export type ConversationFileTransport = 'unsupported' | 'inline_only' | 'native';
+type ConversationFileTransport = 'unsupported' | 'inline_only' | 'native';
 export type ConversationFileEndpoint = 'chat' | 'messages' | 'responses';
 
 export type ConversationFileInputSummary = {

@@ -12,15 +12,15 @@ import {
 } from './providerPayload.js';
 import type { OAuthProviderDefinition } from './providers.js';
 
-export const ANTIGRAVITY_OAUTH_PROVIDER = 'antigravity';
-export const ANTIGRAVITY_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
-export const ANTIGRAVITY_TOKEN_URL = 'https://oauth2.googleapis.com/token';
-export const ANTIGRAVITY_USERINFO_URL = 'https://www.googleapis.com/oauth2/v1/userinfo?alt=json';
-export const ANTIGRAVITY_CLIENT_ID = '1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com';
-export const ANTIGRAVITY_CLIENT_SECRET = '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';
-export const ANTIGRAVITY_LOOPBACK_CALLBACK_PORT = 51121;
-export const ANTIGRAVITY_LOOPBACK_CALLBACK_PATH = '/oauth-callback';
-export const ANTIGRAVITY_LOOPBACK_REDIRECT_URI = `http://localhost:${ANTIGRAVITY_LOOPBACK_CALLBACK_PORT}${ANTIGRAVITY_LOOPBACK_CALLBACK_PATH}`;
+const ANTIGRAVITY_OAUTH_PROVIDER = 'antigravity';
+const ANTIGRAVITY_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
+const ANTIGRAVITY_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const ANTIGRAVITY_USERINFO_URL = 'https://www.googleapis.com/oauth2/v1/userinfo?alt=json';
+const ANTIGRAVITY_CLIENT_ID = '1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com';
+const ANTIGRAVITY_CLIENT_SECRET = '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';
+const ANTIGRAVITY_LOOPBACK_CALLBACK_PORT = 51121;
+const ANTIGRAVITY_LOOPBACK_CALLBACK_PATH = '/oauth-callback';
+const ANTIGRAVITY_LOOPBACK_REDIRECT_URI = `http://localhost:${ANTIGRAVITY_LOOPBACK_CALLBACK_PORT}${ANTIGRAVITY_LOOPBACK_CALLBACK_PATH}`;
 export const ANTIGRAVITY_UPSTREAM_BASE_URL = 'https://cloudcode-pa.googleapis.com';
 export const ANTIGRAVITY_DAILY_UPSTREAM_BASE_URL = 'https://daily-cloudcode-pa.googleapis.com';
 export const ANTIGRAVITY_SANDBOX_DAILY_UPSTREAM_BASE_URL = 'https://daily-cloudcode-pa.sandbox.googleapis.com';
@@ -28,9 +28,9 @@ export const ANTIGRAVITY_GOOGLE_API_CLIENT = 'google-cloud-sdk vscode_cloudshell
 export const ANTIGRAVITY_USER_AGENT = 'google-api-nodejs-client/9.15.1';
 export const ANTIGRAVITY_MODELS_USER_AGENT = 'antigravity/1.19.6 darwin/arm64';
 export const ANTIGRAVITY_CLIENT_METADATA = '{"ideType":"IDE_UNSPECIFIED","platform":"PLATFORM_UNSPECIFIED","pluginType":"GEMINI"}';
-export const ANTIGRAVITY_INTERNAL_API_VERSION = 'v1internal';
-export const ANTIGRAVITY_ONBOARD_POLL_INTERVAL_MS = 2_000;
-export const ANTIGRAVITY_ONBOARD_MAX_ATTEMPTS = 5;
+const ANTIGRAVITY_INTERNAL_API_VERSION = 'v1internal';
+const ANTIGRAVITY_ONBOARD_POLL_INTERVAL_MS = 2_000;
+const ANTIGRAVITY_ONBOARD_MAX_ATTEMPTS = 5;
 
 const ANTIGRAVITY_SCOPES = [
   'https://www.googleapis.com/auth/cloud-platform',

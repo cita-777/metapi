@@ -35,10 +35,7 @@ import {
 import { createResponsesEndpointStrategy } from './routeCompatibility.js';
 import { openAiResponsesStream } from './streamBridge.js';
 import { openAiResponsesUsage } from './usage.js';
-import type {
-  OpenAiResponsesParsedRequest as OpenAiResponsesParsedRequestModel,
-  OpenAiResponsesRequestEnvelope as OpenAiResponsesRequestEnvelopeModel,
-} from './model.js';
+import type { OpenAiResponsesRequestEnvelope } from './model.js';
 
 export const openAiResponsesTransformer = {
   protocol: 'openai/responses' as const,
@@ -85,7 +82,7 @@ export const openAiResponsesTransformer = {
   transformRequest(
     body: unknown,
     options?: { defaultEncryptedReasoningInclude?: boolean },
-  ): { value?: OpenAiResponsesRequestEnvelopeModel; error?: { statusCode: number; payload: unknown } } {
+  ): { value?: OpenAiResponsesRequestEnvelope; error?: { statusCode: number; payload: unknown } } {
     return openAiResponsesInbound.parse(body, options);
   },
   createStreamContext(modelName: string): StreamTransformContext {
@@ -109,15 +106,4 @@ export const openAiResponsesTransformer = {
       normalized,
     });
   },
-};
-
-export type OpenAiResponsesParsedRequest = OpenAiResponsesParsedRequestModel;
-export type OpenAiResponsesRequestEnvelope = OpenAiResponsesRequestEnvelopeModel;
-export {
-  convertOpenAiBodyToResponsesBody,
-  convertResponsesBodyToOpenAiBody,
-  normalizeResponsesInputForCompatibility,
-  normalizeResponsesMessageContent,
-  normalizeResponsesMessageItem,
-  sanitizeResponsesBodyForProxy,
 };

@@ -8,8 +8,7 @@ import { saveRouteDecisionSnapshots } from './routeDecisionSnapshotStore.js';
 import { matchesModelPattern, tokenRouter } from './tokenRouter.js';
 import { ROUTE_DECISION_REFRESH_TASK_TYPE } from '../../shared/tokenRouteContract.js';
 
-export { ROUTE_DECISION_REFRESH_TASK_TYPE };
-export const ROUTE_DECISION_REFRESH_DEDUPE_KEY = 'refresh-route-decision-snapshots';
+const ROUTE_DECISION_REFRESH_DEDUPE_KEY = 'refresh-route-decision-snapshots';
 
 function normalizeModels(models: string[]): string[] {
   return Array.from(new Set(
@@ -32,7 +31,7 @@ type RefreshOptions = {
   onProgress?: (message: string) => void;
 };
 
-export async function refreshAllRouteDecisionSnapshots(options: RefreshOptions = {}): Promise<{
+async function refreshAllRouteDecisionSnapshots(options: RefreshOptions = {}): Promise<{
   exactModelCount: number;
   wildcardRouteCount: number;
 }> {

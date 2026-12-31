@@ -9,16 +9,16 @@ import { withExplicitProxyRequestInit } from '../siteProxy.js';
 import { createPkceChallenge } from './sessionStore.js';
 import type { OAuthProviderDefinition } from './providers.js';
 
-export const CODEX_OAUTH_PROVIDER = 'codex';
-export const CODEX_AUTH_URL = 'https://auth.openai.com/oauth/authorize';
-export const CODEX_TOKEN_URL = 'https://auth.openai.com/oauth/token';
+const CODEX_OAUTH_PROVIDER = 'codex';
+const CODEX_AUTH_URL = 'https://auth.openai.com/oauth/authorize';
+const CODEX_TOKEN_URL = 'https://auth.openai.com/oauth/token';
 const CODEX_TOKEN_TIMEOUT_MS = 12_000;
 export const CODEX_TOKEN_TIMEOUT_MESSAGE = `Codex 令牌交换超时（${CODEX_TOKEN_TIMEOUT_MS / 1000} 秒），请检查此连接使用的代理`;
-export const CODEX_CLIENT_ID = config.codexClientId;
-export const CODEX_LOOPBACK_CALLBACK_PATH = '/auth/callback';
-export const CODEX_LOOPBACK_CALLBACK_PORT = 1455;
-export const CODEX_LOOPBACK_REDIRECT_URI = `http://localhost:${CODEX_LOOPBACK_CALLBACK_PORT}${CODEX_LOOPBACK_CALLBACK_PATH}`;
-export const CODEX_UPSTREAM_BASE_URL = 'https://chatgpt.com/backend-api/codex';
+const CODEX_CLIENT_ID = config.codexClientId;
+const CODEX_LOOPBACK_CALLBACK_PATH = '/auth/callback';
+const CODEX_LOOPBACK_CALLBACK_PORT = 1455;
+const CODEX_LOOPBACK_REDIRECT_URI = `http://localhost:${CODEX_LOOPBACK_CALLBACK_PORT}${CODEX_LOOPBACK_CALLBACK_PATH}`;
+const CODEX_UPSTREAM_BASE_URL = 'https://chatgpt.com/backend-api/codex';
 
 function requireCodexClientId(): string {
   if (!CODEX_CLIENT_ID) {
@@ -27,7 +27,7 @@ function requireCodexClientId(): string {
   return CODEX_CLIENT_ID;
 }
 
-export type CodexTokenExchangeResult = {
+type CodexTokenExchangeResult = {
   accessToken: string;
   refreshToken: string;
   idToken: string;
@@ -37,7 +37,7 @@ export type CodexTokenExchangeResult = {
   tokenExpiresAt: number;
 };
 
-export async function buildCodexAuthorizationUrl(input: {
+async function buildCodexAuthorizationUrl(input: {
   state: string;
   redirectUri: string;
   codeVerifier: string;
@@ -112,7 +112,7 @@ async function exchangeCodexToken(
   }, CODEX_TOKEN_TIMEOUT_MS, CODEX_TOKEN_TIMEOUT_MESSAGE).finally(() => controller.abort());
 }
 
-export async function exchangeCodexAuthorizationCode(input: {
+async function exchangeCodexAuthorizationCode(input: {
   code: string;
   codeVerifier: string;
   redirectUri: string;
@@ -127,7 +127,7 @@ export async function exchangeCodexAuthorizationCode(input: {
   }), input.proxyUrl);
 }
 
-export async function refreshCodexTokens(
+async function refreshCodexTokens(
   refreshToken: string,
   proxyUrl?: string | null,
 ): Promise<CodexTokenExchangeResult> {

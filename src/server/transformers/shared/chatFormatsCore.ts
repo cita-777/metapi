@@ -137,7 +137,7 @@ function ensureIntegerTimestamp(value: unknown, fallback: number): number {
 }
 
 // 推理字段单独读取，不能把整条消息交给正文的跨块标签解析器。
-export function getChatMessageContent(message: unknown): unknown {
+function getChatMessageContent(message: unknown): unknown {
   if (!isNonNullObject(message)) return '';
   return message.content ?? message.text ?? message.output_text ?? (Array.isArray(message.parts) ? message.parts : '');
 }
@@ -535,7 +535,7 @@ export function isEmptyArgumentsObject(value: unknown): boolean {
   return typeof value === 'string' && /^\{\s*\}$/.test(value.trim());
 }
 
-export function isEmptyFunctionArguments(value: unknown): boolean {
+function isEmptyFunctionArguments(value: unknown): boolean {
   return (typeof value === 'string' && !value.trim()) || isEmptyArgumentsObject(value);
 }
 

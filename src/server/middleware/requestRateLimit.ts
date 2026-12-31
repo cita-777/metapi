@@ -23,7 +23,7 @@ const MAX_ENTRIES = 50_000;
 const windows = new Map<number, Map<string, RateLimitEntry>>();
 
 // 只对限流键聚合网段，可信代理和白名单仍使用原始客户端地址。
-export function rateLimitClientKey(clientIp: string): string {
+function rateLimitClientKey(clientIp: string): string {
   const ip = normalizeIp(clientIp) || 'unknown';
   if (!isIPv6(ip)) return ip;
   const canonical = new SocketAddress({ family: 'ipv6', address: ip.split('%')[0] }).address;

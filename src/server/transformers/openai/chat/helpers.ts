@@ -110,7 +110,7 @@ function collectToolCallDeltas(value: unknown): OpenAiChatChoiceDelta['toolCallD
   return deltas.length > 0 ? deltas : undefined;
 }
 
-export function dedupeAnnotations(input: unknown): Array<Record<string, unknown>> {
+function dedupeAnnotations(input: unknown): Array<Record<string, unknown>> {
   if (!Array.isArray(input)) return [];
   const seen = new Set<string>();
   const result: Array<Record<string, unknown>> = [];
@@ -126,7 +126,7 @@ export function dedupeAnnotations(input: unknown): Array<Record<string, unknown>
   return result;
 }
 
-export function dedupeCitations(input: unknown): string[] {
+function dedupeCitations(input: unknown): string[] {
   const citations = new Set<string>();
 
   for (const citation of toStringArray(input)) {
@@ -144,7 +144,7 @@ export function dedupeCitations(input: unknown): string[] {
   return Array.from(citations);
 }
 
-export function extractChoiceAnnotations(choice: unknown): Array<Record<string, unknown>> {
+function extractChoiceAnnotations(choice: unknown): Array<Record<string, unknown>> {
   if (!isRecord(choice)) return [];
   const choiceMessage = asRecord(choice.message);
   const choiceDelta = asRecord(choice.delta);
@@ -155,7 +155,7 @@ export function extractChoiceAnnotations(choice: unknown): Array<Record<string, 
   ]);
 }
 
-export function extractChoiceCitations(
+function extractChoiceCitations(
   choice: unknown,
   sharedCitations: Iterable<string> = [],
 ): string[] {
@@ -303,7 +303,7 @@ function extractCitationsFromPayload(
   return Array.from(citations);
 }
 
-export function extractChatUsageDetails(payload: Record<string, unknown>): OpenAiChatUsageDetails | undefined {
+function extractChatUsageDetails(payload: Record<string, unknown>): OpenAiChatUsageDetails | undefined {
   const usage = asRecord(payload.usage) ?? asRecord(asRecord(payload.response)?.usage);
   if (!usage) return undefined;
 
@@ -352,7 +352,7 @@ export function mergeChatUsageDetails(
   };
 }
 
-export function extractUsagePayload(payload: Record<string, unknown>): Record<string, unknown> | undefined {
+function extractUsagePayload(payload: Record<string, unknown>): Record<string, unknown> | undefined {
   const usage = asRecord(payload.usage) ?? asRecord(asRecord(payload.response)?.usage);
   if (!usage) return undefined;
   const mappedUsage = cloneJsonValue(usage);

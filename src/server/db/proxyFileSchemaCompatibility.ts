@@ -1,5 +1,5 @@
 import { normalizeSchemaErrorMessage } from './schemaSql.js';
-export type ProxyFileSchemaDialect = 'sqlite' | 'mysql' | 'postgres';
+type ProxyFileSchemaDialect = 'sqlite' | 'mysql' | 'postgres';
 
 export interface ProxyFileSchemaInspector {
   dialect: ProxyFileSchemaDialect;

@@ -1,5 +1,5 @@
 import { asTrimmedString } from './values.js';
-export interface BrandMatchContext {
+interface BrandMatchContext {
   raw: string;
   cleaned: string;
   segments: string[];
@@ -12,7 +12,7 @@ export interface BrandInfo {
   color: string;
 }
 
-export type BrandMatchMode = 'includes' | 'startsWith' | 'segment' | 'boundary';
+type BrandMatchMode = 'includes' | 'startsWith' | 'segment' | 'boundary';
 
 type BrandRule = {
   keyword: string;
@@ -693,7 +693,7 @@ const BRAND_DEFINITIONS: BrandDefinition[] = [
   },
 ];
 
-export function stripCommonWrappers(value: string): string {
+function stripCommonWrappers(value: string): string {
   return value
     .replace(/^(?:\[[^\]]+\]|【[^】]+】)\s*/g, '')
     .replace(/^re:\s*/g, '')
@@ -702,7 +702,7 @@ export function stripCommonWrappers(value: string): string {
     .trim();
 }
 
-export function collectBrandCandidates(modelName: string): string[] {
+function collectBrandCandidates(modelName: string): string[] {
   const queue: string[] = [];
   const seen = new Set<string>();
   const push = (value: string) => {
@@ -801,7 +801,7 @@ function toBrandInfo(brand: BrandDefinition): BrandInfo {
   };
 }
 
-export function getMatchingBrands(modelName: string): BrandInfo[] {
+function getMatchingBrands(modelName: string): BrandInfo[] {
   const context = buildMatchContext(modelName);
   const matches: BrandInfo[] = [];
   const seen = new Set<string>();

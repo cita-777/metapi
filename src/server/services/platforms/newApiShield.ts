@@ -17,7 +17,7 @@ export function isNewApiCookieCredential(token: string): boolean {
   return /(^|;\s*)(session|token|auth_token|access_token|jwt|jwt_token)=/i.test(token);
 }
 
-export function buildNewApiCookieCandidates(token: string): string[] {
+function buildNewApiCookieCandidates(token: string): string[] {
   const trimmed = token.trim();
   if (!trimmed || isNewApiAccessToken(trimmed)) return [];
 

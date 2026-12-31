@@ -25,7 +25,7 @@ function createResponsesMcpCompatEnvelope(
   };
 }
 
-export function toResponsesMcpCompatToolName(itemType: string): string {
+function toResponsesMcpCompatToolName(itemType: string): string {
   const normalizedType = asTrimmedString(itemType).toLowerCase();
   return `${RESPONSES_MCP_COMPAT_PREFIX}${normalizedType || 'item'}`;
 }

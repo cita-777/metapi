@@ -22,17 +22,17 @@ export function hasLegacyPayloadProtocol(site: { id: number; platform: string })
   return normalizePlatformAlias(site.platform) === 'new-api' && isLegacyPayloadSite(site.id);
 }
 
-export type PayloadRuleModel = {
+type PayloadRuleModel = {
   name: string;
   protocol?: string;
 };
 
-export type PayloadValueRule = {
+type PayloadValueRule = {
   models: PayloadRuleModel[];
   params: Record<string, unknown>;
 };
 
-export type PayloadFilterRule = {
+type PayloadFilterRule = {
   models: PayloadRuleModel[];
   params: string[];
 };

@@ -10,7 +10,7 @@ import { isCurrentDatabase } from './runtimeDatabaseIdentity.js';
 import { invalidateSiteProxyCache } from './siteProxy.js';
 import { clearUsageAggregationData, serializeUsageAggregationMaintenance } from './usageAggregationService.js';
 
-export const FACTORY_RESET_ADMIN_TOKEN = 'change-me-admin-token';
+const FACTORY_RESET_ADMIN_TOKEN = 'change-me-admin-token';
 
 type FactoryResetDependencies = {
   switchRuntimeDatabase?: typeof switchRuntimeDatabase;

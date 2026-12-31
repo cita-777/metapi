@@ -27,7 +27,7 @@ export type UpdateCenterVersionCandidate = {
   assets: UpdateCenterReleaseAsset[];
 };
 
-export type GitHubReleaseAssetRecord = {
+type GitHubReleaseAssetRecord = {
   name?: string | null;
   browser_download_url?: string | null;
   size?: number | null;
@@ -44,12 +44,12 @@ export type GitHubReleaseRecord = {
   assets?: GitHubReleaseAssetRecord[];
 };
 
-export const UPDATE_CENTER_RELEASE_REPOSITORY = 'cita-777/metapi';
-export const UPDATE_CENTER_GITHUB_RELEASES_URL = `https://api.github.com/repos/${UPDATE_CENTER_RELEASE_REPOSITORY}/releases`;
-export const UPDATE_CENTER_GITHUB_RELEASE_BY_TAG_URL = (tag: string) =>
+const UPDATE_CENTER_RELEASE_REPOSITORY = 'cita-777/metapi';
+const UPDATE_CENTER_GITHUB_RELEASES_URL = `https://api.github.com/repos/${UPDATE_CENTER_RELEASE_REPOSITORY}/releases`;
+const UPDATE_CENTER_GITHUB_RELEASE_BY_TAG_URL = (tag: string) =>
   `https://api.github.com/repos/${UPDATE_CENTER_RELEASE_REPOSITORY}/releases/tags/${encodeURIComponent(tag)}`;
-export const UPDATE_CENTER_RELEASE_FETCH_TIMEOUT_MS = 5_000;
-export const UPDATE_CENTER_SERVER_ARCHIVE_PREFIX = 'metapi-server-v';
+const UPDATE_CENTER_RELEASE_FETCH_TIMEOUT_MS = 5_000;
+const UPDATE_CENTER_SERVER_ARCHIVE_PREFIX = 'metapi-server-v';
 
 function normalizeReleaseAsset(input: GitHubReleaseAssetRecord): UpdateCenterReleaseAsset | null {
   const name = asTrimmedString(input.name);
@@ -127,7 +127,7 @@ function normalizeFetchError(error: unknown, label: string): Error {
 }
 
 let githubRetryAt = 0;
-export class UpdateCenterGitHubRateLimitError extends Error {
+class UpdateCenterGitHubRateLimitError extends Error {
   constructor(public readonly retryAt: number) { super(`GitHub Release 请求触发限流，将于 ${new Date(retryAt).toISOString()} 后重试`); }
 }
 

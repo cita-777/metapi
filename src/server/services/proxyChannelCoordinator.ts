@@ -44,14 +44,14 @@ export type ProxyChannelLoadSnapshot = {
   saturated: boolean;
 };
 
-export type ProxyChannelLease = {
+type ProxyChannelLease = {
   channelId: number;
   isActive(): boolean;
   release(): void;
   touch(): void;
 };
 
-export type AcquireProxyChannelLeaseResult =
+type AcquireProxyChannelLeaseResult =
   | { status: 'acquired'; lease: ProxyChannelLease }
   | { status: 'timeout'; waitMs: number; scope?: 'channel' };
 
@@ -64,7 +64,7 @@ export type ProxySiteLease = {
   pauseKeepalive(): void;
 };
 
-export type AcquireProxySiteLeaseResult =
+type AcquireProxySiteLeaseResult =
   | { status: 'acquired'; lease: ProxySiteLease }
   | { status: 'timeout'; waitMs: number; scope: 'site' };
 

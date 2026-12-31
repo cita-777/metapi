@@ -23,7 +23,7 @@ const NETWORK_FAILURE_PATTERNS = [
   ...RETRYABLE_TIMEOUT_PATTERNS,
 ];
 
-export const SITE_API_ENDPOINT_COOLDOWN_MS = 5 * 60 * 1000;
+const SITE_API_ENDPOINT_COOLDOWN_MS = 5 * 60 * 1000;
 
 type SiteRow = typeof schema.sites.$inferSelect;
 type SiteApiEndpointRow = typeof schema.siteApiEndpoints.$inferSelect;
@@ -43,7 +43,7 @@ export interface SiteApiEndpointFailureInput {
   error?: unknown;
 }
 
-export interface SiteApiEndpointFailureDisposition {
+interface SiteApiEndpointFailureDisposition {
   retryable: boolean;
   rotateToNextEndpoint: boolean;
   failureReason: string;
@@ -240,7 +240,7 @@ function formatFailureReason(status: number | null, message: string): string {
   return message || 'endpoint failure';
 }
 
-export function classifySiteApiEndpointFailure(
+function classifySiteApiEndpointFailure(
   input: SiteApiEndpointFailureInput,
 ): SiteApiEndpointFailureDisposition {
   const message = extractFailureMessage(input);
@@ -320,7 +320,7 @@ export async function selectSiteApiEndpointTarget(
   };
 }
 
-export async function resolveSiteApiBaseUrl(
+async function resolveSiteApiBaseUrl(
   site: SiteRow,
   now?: string | Date,
 ): Promise<string | null> {
