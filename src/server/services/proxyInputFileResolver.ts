@@ -1,17 +1,19 @@
-import { asTrimmedString, isRecord, cloneJsonValue } from '../shared/values.js';
+import { isRecord, cloneJsonValue } from '../shared/values.js';
 import type { ProxyResourceOwner } from '../middleware/auth.js';
 import { getProxyFileByPublicIdForOwner, LOCAL_PROXY_FILE_ID_PREFIX } from './proxyFileStore.js';
 import { toChatImage } from '../transformers/canonical/images.js';
 import { cloneChatContentBlock } from '../transformers/canonical/toolResults.js';
-import { ensureBase64DataUrl } from '../transformers/shared/inputFile.js';
+import {
+  ensureBase64DataUrl,
+  normalizeInputFileBlock,
+  splitBase64DataUrl,
+  toOpenAiChatFileBlock,
+  toResponsesInputFileBlock,
+} from '../transformers/shared/inputFile.js';
 import {
   isSupportedConversationFileMimeType,
   resolveConversationFileMimeType,
 } from '../../shared/conversationFileTypes.js';
-
-function isSupportedMimeType(mimeType: string): boolean {
-  return isSupportedConversationFileMimeType(mimeType);
-}
 
 function audioFormatFromMimeType(mimeType: string, filename: string): string {
   const normalized = mimeType.toLowerCase();
@@ -19,21 +21,12 @@ function audioFormatFromMimeType(mimeType: string, filename: string): string {
   if (normalized === 'audio/wav' || normalized === 'audio/x-wav') return 'wav';
   if (normalized === 'audio/mp4' || normalized === 'audio/x-m4a') return 'm4a';
   if (normalized === 'audio/ogg') return 'ogg';
+  if (normalized === 'audio/flac') return 'flac';
+  if (normalized === 'audio/aac') return 'aac';
   if (normalized === 'audio/webm') return 'webm';
   const extension = filename.split('.').pop()?.trim().toLowerCase();
   return extension || 'mp3';
 }
-
-function isLocalProxyFileId(fileId: string): boolean {
-  return fileId.startsWith(LOCAL_PROXY_FILE_ID_PREFIX);
-}
-
-type InputFileLike = {
-  fileId?: string;
-  filename?: string;
-  fileData?: string;
-  mimeType?: string;
-};
 
 export class ProxyInputFileResolutionError extends Error {
   statusCode: number;
@@ -52,182 +45,68 @@ export class ProxyInputFileResolutionError extends Error {
   }
 }
 
-function normalizeInputFileLike(item: Record<string, unknown>): InputFileLike | null {
-  const type = asTrimmedString(item.type).toLowerCase();
-  if (type !== 'file' && type !== 'input_file') return null;
+type FileProtocol = 'chat' | 'responses';
 
-  const source = type === 'file' && isRecord(item.file)
-    ? item.file
-    : item;
+async function resolveBlock(item: unknown, owner: ProxyResourceOwner, protocol: FileProtocol) {
+  if (!isRecord(item)) return null;
+  const file = normalizeInputFileBlock(item);
+  if (!file) return null;
 
-  const fileId = asTrimmedString(source.file_id ?? item.file_id);
-  const filename = asTrimmedString(source.filename ?? item.filename);
-  const fileData = asTrimmedString(source.file_data ?? item.file_data);
-  const mimeType = asTrimmedString(source.mime_type ?? source.mimeType ?? item.mime_type ?? item.mimeType);
-  if (!fileId && !fileData) return null;
-  return {
-    ...(fileId ? { fileId } : {}),
-    ...(filename ? { filename } : {}),
-    ...(fileData ? { fileData } : {}),
-    ...(mimeType ? { mimeType } : {}),
-  };
-}
-
-async function resolveInputFileLike(fileLike: InputFileLike, owner: ProxyResourceOwner): Promise<{
-  fileId?: string;
-  filename: string;
-  fileData: string;
-  mimeType: string;
-}> {
-  if (fileLike.fileData) {
-    const filename = fileLike.filename || 'upload.bin';
-    const mimeType = resolveConversationFileMimeType(fileLike.mimeType, filename);
-    if (!isSupportedMimeType(mimeType)) {
-      throw new ProxyInputFileResolutionError(400, `unsupported file mime type: ${mimeType}`);
-    }
-    return {
-      ...(fileLike.fileId ? { fileId: fileLike.fileId } : {}),
-      filename,
-      fileData: fileLike.fileData,
-      mimeType,
-    };
-  }
-
-  if (fileLike.fileId) {
-    const stored = await getProxyFileByPublicIdForOwner(fileLike.fileId, owner);
+  let filename: string;
+  let fileData: string;
+  let mimeType: string;
+  if (file.fileData) {
+    filename = file.filename || 'upload.bin';
+    fileData = splitBase64DataUrl(file.fileData)?.data ?? file.fileData;
+    mimeType = resolveConversationFileMimeType(file.mimeType, filename);
+  } else if (file.fileId?.startsWith(LOCAL_PROXY_FILE_ID_PREFIX)) {
+    const stored = await getProxyFileByPublicIdForOwner(file.fileId, owner);
     if (!stored) {
-      throw new ProxyInputFileResolutionError(404, `file not found: ${fileLike.fileId}`, 'not_found_error');
+      throw new ProxyInputFileResolutionError(404, `file not found: ${file.fileId}`, 'not_found_error');
     }
-    const mimeType = resolveConversationFileMimeType(
-      fileLike.mimeType || stored.mimeType,
-      stored.filename,
-    );
-    if (!isSupportedMimeType(mimeType)) {
-      throw new ProxyInputFileResolutionError(400, `unsupported file mime type: ${mimeType}`);
-    }
-    return {
-      filename: fileLike.filename || stored.filename,
-      fileData: stored.contentBase64,
-      mimeType,
-    };
+    filename = file.filename || stored.filename;
+    fileData = stored.contentBase64;
+    mimeType = resolveConversationFileMimeType(file.mimeType || stored.mimeType, stored.filename);
+  } else if (file.fileUrl && ('file_id' in item || (isRecord(item.file) && 'file_id' in item.file))) {
+    return protocol === 'chat' ? toOpenAiChatFileBlock(file) : toResponsesInputFileBlock(file);
+  } else {
+    // 上游 ID 和单独的文件地址按原协议透传。
+    return null;
   }
 
-  const filename = fileLike.filename || 'upload.bin';
-  const mimeType = resolveConversationFileMimeType(fileLike.mimeType, filename);
-  if (!fileLike.fileData) {
-    throw new ProxyInputFileResolutionError(400, `file_data is required for inline file block: ${filename}`);
-  }
-  if (!isSupportedMimeType(mimeType)) {
+  if (!isSupportedConversationFileMimeType(mimeType)) {
     throw new ProxyInputFileResolutionError(400, `unsupported file mime type: ${mimeType}`);
   }
-  return {
-    filename,
-    fileData: fileLike.fileData,
-    mimeType,
-  };
-}
-
-function shouldResolveInlineFileLike(fileLike: InputFileLike): boolean {
-  if (fileLike.fileData) return true;
-  if (!fileLike.fileId) return false;
-  return isLocalProxyFileId(fileLike.fileId);
-}
-
-function toOpenAiResolvedBlock(file: { fileId?: string; filename: string; fileData: string; mimeType: string }): Record<string, unknown> {
-  if (file.mimeType.startsWith('image/')) {
-    return toChatImage({ type: 'image', url: ensureBase64DataUrl(file.fileData, file.mimeType) });
+  if (mimeType.startsWith('image/')) {
+    const url = ensureBase64DataUrl(fileData, mimeType);
+    return protocol === 'chat' ? toChatImage({ type: 'image', url }) : { type: 'input_image', image_url: url };
   }
-  if (file.mimeType.startsWith('audio/')) {
+  if (mimeType.startsWith('audio/')) {
     return {
       type: 'input_audio',
-      input_audio: {
-        data: file.fileData,
-        format: audioFormatFromMimeType(file.mimeType, file.filename),
-      },
+      input_audio: { data: fileData, format: audioFormatFromMimeType(mimeType, filename) },
     };
+  }
+  if (protocol === 'responses') {
+    return { type: 'input_file', filename, file_data: ensureBase64DataUrl(fileData, mimeType) };
   }
   return {
     type: 'file',
-    file: {
-      ...(file.fileId ? { file_id: file.fileId } : {}),
-      filename: file.filename,
-      file_data: file.fileData,
-      mime_type: file.mimeType,
-    },
+    file: { filename, file_data: fileData, mime_type: mimeType },
   };
 }
 
-function toResponsesResolvedBlock(file: { fileId?: string; filename: string; fileData: string; mimeType: string }): Record<string, unknown> {
-  if (file.mimeType.startsWith('image/')) {
-    return {
-      type: 'input_image',
-      image_url: `data:${file.mimeType};base64,${file.fileData}`,
-    };
+async function resolveContent(content: unknown, owner: ProxyResourceOwner, protocol: FileProtocol) {
+  if (!Array.isArray(content)) {
+    const block = await resolveBlock(content, owner, protocol);
+    return block ? [block] : null;
   }
-  if (file.mimeType.startsWith('audio/')) {
-    return {
-      type: 'input_audio',
-      input_audio: {
-        data: file.fileData,
-        format: audioFormatFromMimeType(file.mimeType, file.filename),
-      },
-    };
-  }
-  return {
-    type: 'input_file',
-    ...(!file.fileData && file.fileId ? { file_id: file.fileId } : {}),
-    filename: file.filename,
-    file_data: ensureBase64DataUrl(file.fileData, file.mimeType),
-  };
-}
-
-async function resolveOpenAiMessageContent(content: unknown[], owner: ProxyResourceOwner): Promise<unknown> {
-  return Promise.all(content.map(async (item) => {
-    if (!isRecord(item)) return cloneJsonValue(item);
-    const fileLike = normalizeInputFileLike(item);
-    if (!fileLike || !shouldResolveInlineFileLike(fileLike)) return cloneChatContentBlock(item);
-    return toOpenAiResolvedBlock(await resolveInputFileLike(fileLike, owner));
+  return Promise.all(content.map(async (item: unknown) => {
+    const block = await resolveBlock(item, owner, protocol);
+    if (block) return block;
+    if (protocol === 'responses') return item;
+    return isRecord(item) ? cloneChatContentBlock(item) : cloneJsonValue(item);
   }));
-}
-
-async function resolveResponsesMessageContent(content: unknown, owner: ProxyResourceOwner): Promise<unknown> {
-  if (!Array.isArray(content)) return content;
-  return Promise.all(content.map(async (item) => {
-    if (!isRecord(item)) return cloneJsonValue(item);
-    const fileLike = normalizeInputFileLike(item);
-    if (!fileLike || !shouldResolveInlineFileLike(fileLike)) return cloneJsonValue(item);
-    return toResponsesResolvedBlock(await resolveInputFileLike(fileLike, owner));
-  }));
-}
-
-export async function inlineLocalInputFileReferences(
-  value: unknown,
-  owner: ProxyResourceOwner,
-): Promise<unknown> {
-  if (Array.isArray(value)) {
-    return Promise.all(value.map((item) => inlineLocalInputFileReferences(item, owner)));
-  }
-
-  if (!isRecord(value)) return cloneJsonValue(value);
-
-  const fileLike = normalizeInputFileLike(value);
-  if (fileLike && shouldResolveInlineFileLike(fileLike)) {
-    const resolved = await resolveInputFileLike(fileLike, owner);
-    const type = asTrimmedString(value.type).toLowerCase();
-    if (type === 'file') {
-      return toOpenAiResolvedBlock(resolved);
-    }
-    if (type === 'input_file') {
-      return toResponsesResolvedBlock(resolved);
-    }
-  }
-
-  const entries = await Promise.all(
-    Object.entries(value).map(async ([key, entryValue]) => (
-      [key, await inlineLocalInputFileReferences(entryValue, owner)] as const
-    )),
-  );
-  return Object.fromEntries(entries);
 }
 
 export async function resolveOpenAiBodyInputFiles(
@@ -236,24 +115,11 @@ export async function resolveOpenAiBodyInputFiles(
 ): Promise<Record<string, unknown>> {
   const { messages, ...fields } = body;
   if (!Array.isArray(messages)) return cloneJsonValue(body);
-  const resolved = await Promise.all(messages.map(async (message) => {
+  const resolved = await Promise.all(messages.map(async (message: unknown) => {
     if (!isRecord(message)) return cloneJsonValue(message);
-    const { content, ...messageFields } = message;
-    if (Array.isArray(content)) {
-      return {
-        ...cloneJsonValue(messageFields),
-        content: await resolveOpenAiMessageContent(content, owner),
-      };
-    }
-    if (isRecord(content)) {
-      const fileLike = normalizeInputFileLike(content);
-      if (!fileLike) return cloneJsonValue(message);
-      return {
-        ...cloneJsonValue(messageFields),
-        content: [toOpenAiResolvedBlock(await resolveInputFileLike(fileLike, owner))],
-      };
-    }
-    return cloneJsonValue(message);
+    const { content, ...rest } = message;
+    const parts = await resolveContent(content, owner, 'chat');
+    return parts ? { ...cloneJsonValue(rest), content: parts } : cloneJsonValue(message);
   }));
   return { ...cloneJsonValue(fields), messages: resolved };
 }
@@ -262,38 +128,17 @@ export async function resolveResponsesBodyInputFiles(
   body: Record<string, unknown>,
   owner: ProxyResourceOwner,
 ): Promise<Record<string, unknown>> {
+  // Responses 会比较原请求字节。只在副本上替换原位置，保留 input 和 content 的字段顺序。
   const next = cloneJsonValue(body);
-  const resolveResponsesInputItem = async (item: unknown): Promise<unknown> => {
-    if (!isRecord(item)) return cloneJsonValue(item);
-    const fileLike = normalizeInputFileLike(item);
-    if (fileLike && shouldResolveInlineFileLike(fileLike)) {
-      return toResponsesResolvedBlock(await resolveInputFileLike(fileLike, owner));
-    }
-    if (Array.isArray(item.content)) {
-      return {
-        ...item,
-        content: await resolveResponsesMessageContent(item.content, owner),
-      };
-    }
-    if (isRecord(item.content)) {
-      const nestedFileLike = normalizeInputFileLike(item.content);
-      if (!nestedFileLike) return cloneJsonValue(item);
-      return {
-        ...item,
-        content: [toResponsesResolvedBlock(await resolveInputFileLike(nestedFileLike, owner))],
-      };
-    }
-    return cloneJsonValue(item);
-  };
-
-  if (Array.isArray(next.input)) {
-    next.input = await Promise.all(next.input.map((item) => resolveResponsesInputItem(item)));
-    return next;
+  async function resolveItem(item: unknown) {
+    if (!isRecord(item)) return item;
+    const block = await resolveBlock(item, owner, 'responses');
+    if (block) return block;
+    const parts = await resolveContent(item.content, owner, 'responses');
+    if (parts) item.content = parts;
+    return item;
   }
-
-  if (isRecord(next.input)) {
-    next.input = await resolveResponsesInputItem(next.input);
-  }
-
+  if (Array.isArray(next.input)) next.input = await Promise.all(next.input.map(resolveItem));
+  else if (isRecord(next.input)) next.input = await resolveItem(next.input);
   return next;
 }
