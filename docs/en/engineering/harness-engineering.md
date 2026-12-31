@@ -13,7 +13,7 @@
 
 When you change server tests or shared fixtures, you can run `npm run typecheck:server:test` separately. It uses Vitest’s module resolution to check TypeScript tests and reads the JavaScript fixtures’ JSDoc types for mock upstream calls. It leaves `dist` untouched. The default `npm run typecheck` skips this additional check.
 
-Vitest chooses the worker count for targeted tests by default. Set `METAPI_TEST_WORKERS` to a positive integer to change it. Use a second `--` to separate Vitest arguments, as in `npm run test:changed -- -- --reporter=verbose`.
+Vitest chooses the worker count for targeted tests by default. You can set `METAPI_TEST_WORKERS` to a positive integer. To override that setting for one run, pass `--maxWorkers` after the second `--`, as in `npm run test:changed -- -- --maxWorkers=2`.
 
 ## Before and after committing {#提交前后}
 

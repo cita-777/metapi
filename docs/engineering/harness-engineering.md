@@ -13,7 +13,7 @@
 
 改动服务端测试或共用夹具时，可单独运行 `npm run typecheck:server:test`。它用 Vitest 的模块解析方式检查 TypeScript 测试，调用模拟上游时会读取 JavaScript 夹具的 JSDoc 类型。它不写入 `dist`，默认的 `npm run typecheck` 也不会额外运行它。
 
-定向测试默认由 Vitest 决定并行度，可用正整数环境变量 `METAPI_TEST_WORKERS` 调整。用第二个 `--` 分隔 Vitest 参数，例如 `npm run test:changed -- -- --reporter=verbose`。
+定向测试默认由 Vitest 决定并行度。可将环境变量 `METAPI_TEST_WORKERS` 设为正整数。只想调整本次运行时，在第二个 `--` 后指定 `--maxWorkers`，例如 `npm run test:changed -- -- --maxWorkers=2`。本次指定的值优先。
 
 ## 提交前后
 
