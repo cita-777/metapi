@@ -19,6 +19,6 @@ Vitest chooses the worker count for targeted tests by default. You can set `META
 
 The local hook checks only new or modified changelog fragments staged for this commit. For partially staged files, it reads the Git index. After fixing a fragment, run `git add` again. CI separately checks whether the PR needs a fragment.
 
-Run `npm run repo:drift-check` to reproduce CI’s repository boundary checks locally. It flags risky imports across layers, queries that depend on a particular database, writes missing an event time, and calls that bypass proxy response handling or accounting. Review the behavior at the reported path and line. Code review covers helper names, component choices, and how tests are written.
+Run `npm run repo:drift-check` to reproduce CI’s repository boundary checks locally. It flags risky imports across layers, queries that depend on a particular database, and calls that bypass proxy response handling or accounting. Review the behavior at the reported path and line. Code review covers helper names, component choices, and how tests are written.
 
 The [CI workflow](https://github.com/cita-777/metapi/blob/main/.github/workflows/ci.yml) defines the regular checks and the additional checks selected by path. To investigate skipped jobs or merge requirements, see [Required checks](./ci-required-gate.md).

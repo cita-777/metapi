@@ -144,8 +144,8 @@
     "targetHash": "83ae454743764c385ce217cea52b17ab9d7ce5b6b8268b234ae83f9230f7eaa4"
   },
   "docs/engineering/harness-engineering.md": {
-    "sourceHash": "252f4aaa2a9a0a806e4b480272b5e78cdb0f5ce74250bd7ba9fd0d429d366ced",
-    "targetHash": "d587b45de19d29785fd22d6fcf031e8b658d3fc56f9cdaeb2f71e51522960240"
+    "sourceHash": "a3b8223c198c3d561a4cb3bf7df25f8c4ea64b7b05033507817e36419a2c1b83",
+    "targetHash": "28a403a97255481b9f38c086a3a1dcad43c252bdcf482799180327d6aec91591"
   },
   "docs/faq.md": {
     "sourceHash": "3a48c190dcfc616280dd8c39049cfb517176f0aad4d6bdcc61abb9f2f6c8e27c",
@@ -180,8 +180,8 @@
     "targetHash": "47de63b468882327b0cc044cae81c2c70f094ebd665914dc991a0879b876914b"
   },
   "docs/engineering/ci-required-gate.md": {
-    "sourceHash": "5da0b6f2c7aa9165a1a66d80ff4cb75f49dbc325ac2f70d350fe4c164321c620",
-    "targetHash": "b88ea9c952e22d67281e84a229096c1bd86793981a2fe7e0480732865742a5a7"
+    "sourceHash": "3a11b440cc2c6328380e232584e69c775c09c3cac47247e31b9f3c13e614937f",
+    "targetHash": "1fcaf173f0b190815ab087ce28ace7ecead76bb2a1ffacd994f8b7194ee59683"
   },
   "docs/engineering/live-e2e.md": {
     "sourceHash": "ea2ae9357061b808bd45bd62b973039e4916d2f3bbee24615c6f77a26e83dc70",
