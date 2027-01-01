@@ -256,6 +256,32 @@ for (const [dialect, connectionString] of [
       expect(await db.select().from(s.settings).all()).toEqual([]);
     });
 
+    it('账号恢复失去租约时不改归属，提交失败时账号和日志一起回滚', async () => {
+      const { importBackup } = await import('./backupService.js');
+      const restore = () => importBackup({ timestamp: Date.now(), accounts: {
+        sites: [{ id: 2, name: 'kept', platform: 'new-api', url: 'https://kept.example.test' }],
+        accounts: [], accountTokens: [], tokenRoutes: [], routeChannels: [],
+      } });
+      const original = await snapshot();
+      beforeWrite.mockImplementationOnce(() => setUsage(successor));
+      await expect(restore()).rejects.toMatchObject({
+        statusCode: 409, result: { committedSections: [], message: expect.stringContaining('稍后重试') },
+      });
+      expect((await snapshot()).logs).toEqual(original.logs);
+      expect(await db.select().from(s.accounts).all()).toMatchObject([{ id: 1 }]);
+
+      await setUsage({ leaseExpiresAt: expired });
+      let beforeRollback: number | null | undefined;
+      beforeCommit.mockImplementationOnce(async (tx: typeof db) => {
+        beforeRollback = (await tx.select().from(s.proxyLogs).get())?.accountId;
+        throw new Error('commit failed');
+      });
+      await expect(restore()).rejects.toMatchObject({ result: { committedSections: [] } });
+      expect(beforeRollback).toBeNull();
+      expect((await snapshot()).logs).toEqual(original.logs);
+      expect(await db.select().from(s.accounts).all()).toMatchObject([{ id: 1 }]);
+    });
+
     it('保留边界写入失败时，同一事务撤销日志删除', async () => {
       const { cleanupUsageLogs } = await import('./logCleanupService.js');
       await db.update(s.analyticsProjectionCheckpoints).set({ lastProxyLogId: 1 }).run();

@@ -254,6 +254,38 @@ describe('backupService', () => {
     expect(JSON.stringify(result)).not.toContain('private-backup-value');
   });
 
+  it('账号和路由互换 ID 时，跨页日志只更换归属，保留原始用量和未知值', async () => {
+    const sites = [1, 2].map(id => ({ ...native, id, name: 'fixture', url: `${origin}/${id}` }));
+    const accounts = sites.map(({ id }) => ({ id, siteId: id, accessToken: 'fixture' }));
+    const tokenRoutes = sites.map(({ id }) => ({ id, modelPattern: `fixture-${id}`, routeMode: 'pattern' }));
+    const routeChannels = sites.map(({ id }) => ({ id, routeId: id, accountId: id }));
+    await db.insert(schema.sites).values(sites).run();
+    await db.insert(schema.accounts).values(accounts).run();
+    await db.insert(schema.tokenRoutes).values(tokenRoutes).run();
+    await db.insert(schema.routeChannels).values(routeChannels).run();
+    for (let offset = 0; offset < 1_200; offset += 200) {
+      await db.insert(schema.proxyLogs).values(Array.from({ length: 200 }, (_, index) => {
+        const id = offset + index + 1;
+        const key = id % 2 + 1;
+        return { id, accountId: key, routeId: key, channelId: key, totalTokens: id, retryCount: null };
+      })).run();
+    }
+    await db.insert(schema.proxyLogs).values({ id: 2000, accountId: 42, channelId: 42, status: 'failed' }).run();
+    const read = () => db.select().from(schema.proxyLogs).orderBy(asc(schema.proxyLogs.id)).all();
+    const before = await read();
+    const swapped = routeChannels.map(({ id }) => ({ id: 3 - id, routeId: 3 - id, accountId: 3 - id }));
+    await backupService.importBackup({ timestamp: Date.now(), accounts: {
+      sites, accounts: accounts.map(row => ({ ...row, id: 3 - row.id })), accountTokens: [],
+      tokenRoutes: tokenRoutes.map(row => ({ ...row, id: 3 - row.id })), routeChannels: swapped,
+    } });
+    const after = await read();
+    expect(after).toHaveLength(before.length);
+    for (const [index, row] of before.entries()) {
+      const target = row.id === 2000 ? null : 3 - row.accountId!;
+      expect(after[index]).toEqual({ ...row, accountId: target, routeId: target, channelId: target });
+    }
+  });
+
   it('同站同凭据连接没有唯一对应时不把历史归给最后一行', async () => {
     const site = { ...native, id: 1, name: 'fixture' };
     await db.insert(schema.sites).values(site).run();
