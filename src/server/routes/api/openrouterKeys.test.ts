@@ -92,14 +92,17 @@ beforeEach(async () => {
   beforeDetail = beforeWrite = undefined;
 });
 
-const post = (payload: Record<string, unknown>) => keyRpc(app, 'accountTokens.openRouter', { ...owner, ...payload });
+const post = async (payload: Record<string, unknown>) => {
+  // 在操作之前取值，删除成功后也能检查回执。
+  const privateValues = [management, modelKey, ...keys.map((item) => item.hash)];
+  const result = await keyRpc(app, 'accountTokens.openRouter', { ...owner, ...payload });
+  for (const value of privateValues) expect(result.body).not.toContain(value);
+  expect(result.body).not.toContain('"nameFingerprint"');
+  return result;
+};
 const list = async () => {
   const result = await post({ action: 'list' });
   expect(result.statusCode).toBe(200);
-  expect(result.body).not.toContain(management);
-  expect(result.body).not.toContain(modelKey);
-  expect(result.body).not.toContain(keys[0].hash);
-  expect(result.body).not.toContain('"nameFingerprint"');
   return result.json().items;
 };
 const update = (ref: string, changes: Record<string, unknown>) => post({ action: 'update', ref, changes });
@@ -117,7 +120,6 @@ it('按实际条数翻页到空页，显示停用和过期，拒绝重复页与�
   listStatus = 403;
   const denied = await post({ action: 'list' });
   expect(denied.json().message).toContain('权限');
-  expect(denied.body).not.toContain(management);
 });
 
 it('限额只提交实际修改字段，零、不限、留空和边界分别处理，采用返回的剩余额度', async () => {
@@ -212,7 +214,6 @@ it.each(['delete', 'disable', 'limit'])('%s 连接断开只写一次，提示核
     expect(writes).toHaveLength(1);
     expect(response.json().message).toContain(status === 403 ? '权限' : '结果未确认，请刷新列表核对');
     expect(response.json().data.reason).toBe(status === 403 ? 'openrouter_rejected' : 'refresh_required');
-    for (const value of [modelKey, management, keys[0].hash]) expect(response.body).not.toContain(value);
   }
 });
 
