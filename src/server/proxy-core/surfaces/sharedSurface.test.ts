@@ -4,6 +4,15 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProxyRuntimeRequest } from '../executors/types.js';
 import { parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from '../../services/downstreamPolicyTypes.js';
+import { writeSurfaceProxyLog } from '../proxyAccounting.js';
+import {
+  createSurfaceDispatchRequest,
+  createSurfaceFailureToolkit,
+  recordSurfaceSuccess,
+  selectSurfaceChannelForAttempt,
+  trySurfaceOauthRefreshRecovery,
+  writeNoChannelProxyLog,
+} from './sharedSurface.js';
 
 const selectChannelMock = vi.fn();
 const selectNextChannelMock = vi.fn();
@@ -14,8 +23,12 @@ const composeProxyLogMessageMock = vi.fn();
 const formatUtcSqlDateTimeMock = vi.fn();
 const insertProxyLogMock = vi.fn();
 const resolveChannelProxyUrlMock = vi.fn();
-const withSiteRecordProxyRequestInitMock = vi.fn<typeof import('../../services/siteProxy.js').withSiteRecordProxyRequestInit>();
-const dispatchRuntimeRequestMock = vi.fn<typeof import('../executors/runtimeExecutor.js').dispatchRuntimeRequest>();
+const withSiteRecordProxyRequestInitMock = vi.hoisted(
+  () => vi.fn<typeof import('../../services/siteProxy.js').withSiteRecordProxyRequestInit>(),
+);
+const dispatchRuntimeRequestMock = vi.hoisted(
+  () => vi.fn<typeof import('../executors/runtimeExecutor.js').dispatchRuntimeRequest>(),
+);
 const reportProxyAllFailedMock = vi.fn();
 const reportTokenExpiredMock = vi.fn();
 const isTokenExpiredErrorMock = vi.fn();
@@ -23,9 +36,13 @@ const shouldRetryProxyRequestMock = vi.fn();
 const recordOauthQuotaHeadersSnapshotMock = vi.fn();
 const recordOauthQuotaResetHintMock = vi.fn();
 const recordSuccessMock = vi.fn();
-const resolveProxyUsageWithSelfLogFallbackMock = vi.fn<typeof import('../../services/proxyUsageFallbackService.js').resolveProxyUsageWithSelfLogFallback>();
+const resolveProxyUsageWithSelfLogFallbackMock = vi.hoisted(
+  () => vi.fn<typeof import('../../services/proxyUsageFallbackService.js').resolveProxyUsageWithSelfLogFallback>(),
+);
 const resolveProxyLogBillingMock = vi.fn();
-const refreshOauthAccessTokenSingleflightMock = vi.fn<typeof import('../../services/oauth/refreshSingleflight.js').refreshOauthAccessTokenSingleflight>();
+const refreshOauthAccessTokenSingleflightMock = vi.hoisted(
+  () => vi.fn<typeof import('../../services/oauth/refreshSingleflight.js').refreshOauthAccessTokenSingleflight>(),
+);
 const getStickyChannelIdMock = vi.fn();
 const bindStickyChannelMock = vi.fn();
 const clearStickyChannelMock = vi.fn();
@@ -113,51 +130,50 @@ vi.mock('../../services/oauth/refreshSingleflight.js', () => ({
   refreshOauthAccessTokenSingleflight: refreshOauthAccessTokenSingleflightMock,
 }));
 
+afterAll(() => {
+  consoleWarnMock.mockRestore();
+  consoleErrorMock.mockRestore();
+});
+
+beforeEach(() => {
+  selectChannelMock.mockReset();
+  selectNextChannelMock.mockReset();
+  selectPreferredChannelMock.mockReset();
+  recordFailureMock.mockReset();
+  refreshModelsAndRebuildRoutesMock.mockReset();
+  composeProxyLogMessageMock.mockReset();
+  formatUtcSqlDateTimeMock.mockReset();
+  insertProxyLogMock.mockReset();
+  resolveChannelProxyUrlMock.mockReset();
+  withSiteRecordProxyRequestInitMock.mockReset();
+  dispatchRuntimeRequestMock.mockReset();
+  reportProxyAllFailedMock.mockReset();
+  reportTokenExpiredMock.mockReset();
+  isTokenExpiredErrorMock.mockReset();
+  shouldRetryProxyRequestMock.mockReset();
+  recordOauthQuotaHeadersSnapshotMock.mockReset();
+  recordOauthQuotaResetHintMock.mockReset();
+  recordSuccessMock.mockReset();
+  resolveProxyUsageWithSelfLogFallbackMock.mockReset();
+  resolveProxyLogBillingMock.mockReset();
+  refreshOauthAccessTokenSingleflightMock.mockReset();
+  getStickyChannelIdMock.mockReset();
+  bindStickyChannelMock.mockReset();
+  clearStickyChannelMock.mockReset();
+  acquireChannelLeaseMock.mockReset();
+  acquireSiteLeaseMock.mockReset();
+  buildStickySessionKeyMock.mockReset();
+  consoleWarnMock.mockClear();
+  consoleErrorMock.mockClear();
+});
+
 describe('selectSurfaceChannelForAttempt', () => {
-  afterAll(() => {
-    consoleWarnMock.mockRestore();
-    consoleErrorMock.mockRestore();
-  });
-
-  beforeEach(() => {
-    selectChannelMock.mockReset();
-    selectNextChannelMock.mockReset();
-    selectPreferredChannelMock.mockReset();
-    recordFailureMock.mockReset();
-    refreshModelsAndRebuildRoutesMock.mockReset();
-    composeProxyLogMessageMock.mockReset();
-    formatUtcSqlDateTimeMock.mockReset();
-    insertProxyLogMock.mockReset();
-    resolveChannelProxyUrlMock.mockReset();
-    withSiteRecordProxyRequestInitMock.mockReset();
-    dispatchRuntimeRequestMock.mockReset();
-    reportProxyAllFailedMock.mockReset();
-    reportTokenExpiredMock.mockReset();
-    isTokenExpiredErrorMock.mockReset();
-    shouldRetryProxyRequestMock.mockReset();
-    recordOauthQuotaHeadersSnapshotMock.mockReset();
-    recordOauthQuotaResetHintMock.mockReset();
-    recordSuccessMock.mockReset();
-    resolveProxyUsageWithSelfLogFallbackMock.mockReset();
-    resolveProxyLogBillingMock.mockReset();
-    refreshOauthAccessTokenSingleflightMock.mockReset();
-    getStickyChannelIdMock.mockReset();
-    bindStickyChannelMock.mockReset();
-    clearStickyChannelMock.mockReset();
-    acquireChannelLeaseMock.mockReset();
-    acquireSiteLeaseMock.mockReset();
-    buildStickySessionKeyMock.mockReset();
-    consoleWarnMock.mockClear();
-    consoleErrorMock.mockClear();
-  });
-
   it('refreshes models and retries selectChannel on the first attempt when no channel is available', async () => {
     const selected = { channel: { id: 11 } };
     selectChannelMock
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(selected);
 
-    const { selectSurfaceChannelForAttempt } = await import('./sharedSurface.js');
     const result = await selectSurfaceChannelForAttempt({
       requestedModel: 'gpt-5.2',
       downstreamPolicy: EMPTY_DOWNSTREAM_ROUTING_POLICY,
@@ -175,7 +191,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     const selected = { channel: { id: 22 } };
     selectNextChannelMock.mockResolvedValueOnce(selected);
 
-    const { selectSurfaceChannelForAttempt } = await import('./sharedSurface.js');
     const result = await selectSurfaceChannelForAttempt({
       requestedModel: 'gpt-5.2',
       downstreamPolicy: EMPTY_DOWNSTREAM_ROUTING_POLICY,
@@ -198,7 +213,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     getStickyChannelIdMock.mockReturnValueOnce(55);
     selectPreferredChannelMock.mockResolvedValueOnce(selected);
 
-    const { selectSurfaceChannelForAttempt } = await import('./sharedSurface.js');
     const result = await selectSurfaceChannelForAttempt({
       requestedModel: 'gpt-5.2',
       downstreamPolicy: EMPTY_DOWNSTREAM_ROUTING_POLICY,
@@ -222,7 +236,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     const selected = { channel: { id: 88 } };
     selectPreferredChannelMock.mockResolvedValueOnce(selected);
 
-    const { selectSurfaceChannelForAttempt } = await import('./sharedSurface.js');
     const result = await selectSurfaceChannelForAttempt({
       requestedModel: 'gpt-5.2',
       downstreamPolicy: EMPTY_DOWNSTREAM_ROUTING_POLICY,
@@ -251,7 +264,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     const downstreamPolicy = mode === 'default' ? EMPTY_DOWNSTREAM_ROUTING_POLICY
       : { ...EMPTY_DOWNSTREAM_ROUTING_POLICY, protocolRouting: { mode, protocol: 'chat' as const } };
 
-    const { selectSurfaceChannelForAttempt } = await import('./sharedSurface.js');
     const result = await selectSurfaceChannelForAttempt({
       requestedModel: 'gpt-5.2',
       downstreamPolicy,
@@ -284,7 +296,6 @@ describe('selectSurfaceChannelForAttempt', () => {
       .mockResolvedValueOnce(null);
     selectChannelMock.mockResolvedValueOnce(selected);
 
-    const { selectSurfaceChannelForAttempt } = await import('./sharedSurface.js');
     const result = await selectSurfaceChannelForAttempt({
       requestedModel: 'gpt-5.2',
       downstreamPolicy: EMPTY_DOWNSTREAM_ROUTING_POLICY,
@@ -307,7 +318,6 @@ describe('selectSurfaceChannelForAttempt', () => {
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(selected);
 
-    const { selectSurfaceChannelForAttempt } = await import('./sharedSurface.js');
     const result = await selectSurfaceChannelForAttempt({
       requestedModel: 'gpt-5.2',
       downstreamPolicy: EMPTY_DOWNSTREAM_ROUTING_POLICY,
@@ -330,7 +340,6 @@ describe('selectSurfaceChannelForAttempt', () => {
       .mockResolvedValueOnce(selected);
     refreshModelsAndRebuildRoutesMock.mockRejectedValueOnce(new Error('refresh failed'));
 
-    const { selectSurfaceChannelForAttempt } = await import('./sharedSurface.js');
     const result = await selectSurfaceChannelForAttempt({
       requestedModel: 'gpt-5.2',
       downstreamPolicy: EMPTY_DOWNSTREAM_ROUTING_POLICY,
@@ -351,7 +360,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     formatUtcSqlDateTimeMock.mockReturnValue('2026-03-21 22:00:00');
     insertProxyLogMock.mockResolvedValue(undefined);
 
-    const { writeSurfaceProxyLog } = await import('../proxyAccounting.js');
     await writeSurfaceProxyLog({
       warningScope: 'chat',
       selected: {
@@ -443,7 +451,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     const upstream = new Response('ok');
     dispatchRuntimeRequestMock.mockResolvedValue(upstream);
 
-    const { createSurfaceDispatchRequest } = await import('./sharedSurface.js');
     const dispatchRequest = createSurfaceDispatchRequest({
       site,
       accountExtraConfig: '{"proxyUrl":"http://proxy.example.com"}',
@@ -477,7 +484,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     isTokenExpiredErrorMock.mockReturnValue(false);
     recordOauthQuotaResetHintMock.mockResolvedValue(null);
 
-    const { createSurfaceFailureToolkit } = await import('./sharedSurface.js');
     const toolkit = createSurfaceFailureToolkit({
       warningScope: 'chat',
       downstreamPath: '/v1/chat/completions',
@@ -536,7 +542,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     isTokenExpiredErrorMock.mockReturnValue(false);
     recordOauthQuotaResetHintMock.mockRejectedValue(new Error('hint failed'));
 
-    const { createSurfaceFailureToolkit } = await import('./sharedSurface.js');
     const toolkit = createSurfaceFailureToolkit({
       warningScope: 'chat',
       downstreamPath: '/v1/chat/completions',
@@ -570,7 +575,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     isTokenExpiredErrorMock.mockReturnValue(true);
     recordOauthQuotaResetHintMock.mockResolvedValue(null);
 
-    const { createSurfaceFailureToolkit } = await import('./sharedSurface.js');
     const toolkit = createSurfaceFailureToolkit({
       warningScope: 'responses',
       downstreamPath: '/v1/responses',
@@ -626,7 +630,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     recordOauthQuotaResetHintMock.mockResolvedValue(null);
     reportTokenExpiredMock.mockRejectedValue(new Error('token alert failed'));
 
-    const { createSurfaceFailureToolkit } = await import('./sharedSurface.js');
     const toolkit = createSurfaceFailureToolkit({
       warningScope: 'responses',
       downstreamPath: '/v1/responses',
@@ -667,7 +670,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     insertProxyLogMock.mockResolvedValue(undefined);
     shouldRetryProxyRequestMock.mockReturnValue(false);
 
-    const { createSurfaceFailureToolkit } = await import('./sharedSurface.js');
     const toolkit = createSurfaceFailureToolkit({
       warningScope: 'chat',
       downstreamPath: '/v1/chat/completions',
@@ -730,7 +732,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     formatUtcSqlDateTimeMock.mockReturnValue('2026-03-21 22:00:00');
     insertProxyLogMock.mockResolvedValue(undefined);
 
-    const { createSurfaceFailureToolkit } = await import('./sharedSurface.js');
     const toolkit = createSurfaceFailureToolkit({
       warningScope: 'responses',
       downstreamPath: '/v1/responses',
@@ -778,7 +779,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     formatUtcSqlDateTimeMock.mockReturnValue('2026-03-21 22:00:00');
     insertProxyLogMock.mockResolvedValue(undefined);
 
-    const { createSurfaceFailureToolkit } = await import('./sharedSurface.js');
     const toolkit = createSurfaceFailureToolkit({
       warningScope: 'responses',
       downstreamPath: '/v1/responses',
@@ -842,7 +842,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     });
     const dispatchRequest = vi.fn().mockResolvedValue(refreshedResponse);
 
-    const { trySurfaceOauthRefreshRecovery } = await import('./sharedSurface.js');
     const result = await trySurfaceOauthRefreshRecovery({
       ctx,
       selected,
@@ -885,7 +884,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     refreshOauthAccessTokenSingleflightMock.mockResolvedValue({
       accountId: selected.account.id, accessToken: 'replacement', identityRevision: 8, accountKey: undefined, extraConfig: '{}',
     });
-    const { trySurfaceOauthRefreshRecovery } = await import('./sharedSurface.js');
     expect(await trySurfaceOauthRefreshRecovery({
       ctx: { request, response: new Response('expired', { status: 401 }), rawErrText: 'expired' },
       selected, siteUrl: 'https://upstream.example.com', buildRequest: () => request, dispatchRequest,
@@ -923,7 +921,6 @@ describe('selectSurfaceChannelForAttempt', () => {
       extraConfig: '{"oauth":{"refreshToken":"refresh-next"}}',
     });
 
-    const { trySurfaceOauthRefreshRecovery } = await import('./sharedSurface.js');
     const result = await trySurfaceOauthRefreshRecovery({
       ctx,
       selected,
@@ -956,7 +953,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     recordSuccessMock.mockRejectedValueOnce(failure);
     const logSuccess = vi.fn().mockResolvedValue(undefined);
 
-    const { recordSurfaceSuccess } = await import('./sharedSurface.js');
     await recordSurfaceSuccess({
       upstreamUsagePresent: true,
       upstreamHeaders: null,
@@ -1005,7 +1001,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     const site = { id: 44, url: 'https://upstream.example.com', platform: 'sub2api', name: 'Sub2API' };
     const parsedUsage = parseProxyUsage({ prompt_tokens: 10, completion_tokens: 5 });
 
-    const { recordSurfaceSuccess } = await import('./sharedSurface.js');
     const result = await recordSurfaceSuccess({
       upstreamUsagePresent: true,
       upstreamHeaders: null,
@@ -1114,7 +1109,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     });
     const logSuccess = vi.fn().mockResolvedValue(undefined);
 
-    const { recordSurfaceSuccess } = await import('./sharedSurface.js');
     await recordSurfaceSuccess({
       upstreamUsagePresent: false,
       upstreamHeaders: null,
@@ -1164,7 +1158,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     recordOauthQuotaHeadersSnapshotMock.mockResolvedValue(null);
     const logSuccess = vi.fn().mockResolvedValue(undefined);
 
-    const { recordSurfaceSuccess } = await import('./sharedSurface.js');
     await recordSurfaceSuccess({
       upstreamUsagePresent: true,
       selected: {
@@ -1202,7 +1195,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     const logSuccess = vi.fn().mockResolvedValue(undefined);
     const recordDownstreamCost = vi.fn();
 
-    const { recordSurfaceSuccess } = await import('./sharedSurface.js');
     const result = await recordSurfaceSuccess({
       upstreamUsagePresent: true,
       upstreamHeaders: null,
@@ -1261,7 +1253,6 @@ describe('selectSurfaceChannelForAttempt', () => {
     formatUtcSqlDateTimeMock.mockReturnValue('2026-12-25 10:00:00');
     insertProxyLogMock.mockResolvedValueOnce(undefined);
 
-    const { writeNoChannelProxyLog } = await import('./sharedSurface.js');
     await writeNoChannelProxyLog({
       warningScope: 'chat',
       modelRequested: 'missing-model',
@@ -1329,5 +1320,57 @@ describe('selectSurfaceChannelForAttempt', () => {
       requestStartedAtMs: Date.now(),
     })).resolves.toBeUndefined();
     expect(consoleWarnMock).toHaveBeenCalledWith('[proxy/chat] failed to write proxy log', expect.any(Error));
+  });
+});
+
+describe('shared surface usage source logging', () => {
+  it('forwards usage source through the failure toolkit log wrapper', async () => {
+    formatUtcSqlDateTimeMock.mockReturnValue('2026-04-05 21:00:00');
+    composeProxyLogMessageMock.mockReturnValue('normalized error');
+    insertProxyLogMock.mockResolvedValue(undefined);
+
+    const toolkit = createSurfaceFailureToolkit({
+      warningScope: 'responses',
+      downstreamPath: '/v1/responses',
+      maxRetries: 2,
+      clientContext: {
+        clientKind: 'codex',
+        sessionId: 'turn-1',
+        traceHint: 'trace-1',
+      },
+      downstreamApiKeyId: null,
+    });
+
+    await toolkit.log({
+      selected: {
+        channel: { id: 11, routeId: 22 },
+        account: { id: 33, username: 'oauth-user' },
+        site: { name: 'Codex OAuth' },
+        actualModel: 'upstream-model',
+      },
+      modelRequested: 'gpt-5.2',
+      status: 'success',
+      httpStatus: 200,
+      latencyMs: 320,
+      errorMessage: null,
+      retryCount: 0,
+      promptTokens: 12,
+      completionTokens: 4,
+      totalTokens: 16,
+      usageSource: 'self-log',
+      upstreamPath: '/v1/messages',
+    });
+
+    expect(composeProxyLogMessageMock).toHaveBeenCalledWith(expect.objectContaining({
+      downstreamPath: '/v1/responses',
+      upstreamPath: '/v1/messages',
+      usageSource: 'self-log',
+      sessionId: 'turn-1',
+      traceHint: 'trace-1',
+    }));
+    expect(insertProxyLogMock).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'success',
+      errorMessage: 'normalized error',
+    }));
   });
 });
