@@ -145,7 +145,7 @@ describe('CI change lanes', () => {
   });
 
   it('keeps core checks independent of change detection and publishing exclusive to push', () => {
-    for (const id of ['test-core', 'typecheck', 'qa-guards', 'schema-sqlite', 'audit']) {
+    for (const id of ['test-core', 'typecheck', 'qa-guards', 'audit']) {
       expect(jobs[id].if, id).toBeUndefined();
       expect(jobs[id].needs, id).toBeUndefined();
     }

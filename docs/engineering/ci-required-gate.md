@@ -24,7 +24,7 @@
 - PR 使用 `pull-requests: read` 读取文件列表。[固定版本的 paths-filter](https://github.com/dorny/paths-filter/blob/ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d/src/main.ts#L225-L244) 同时匹配重命名前后的路径。超过 [API 的 3,000 个文件上限](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files) 时跳过过滤，全量检查。
 - 未执行过滤步骤或缺少某条输出时，该 lane 默认为 `true`。下游只在对应输出明确为 `false` 时按路径跳过。检测失败会使聚合门禁失败。
 - `build` 等待路径检测成功后始终构建前后端。代理黑盒测试复用这次构建的产物。只改文档时会看到构建成功、代理测试步骤跳过。服务端的类型检查由构建完成，`typecheck` 检查管理端及其测试和桌面端。
-- `test-core`、`typecheck`、`qa-guards`、`schema-sqlite` 和 `audit` 不依赖路径判定。
+- `test-core`、`typecheck`、`qa-guards` 和 `audit` 不依赖路径判定。Vitest 在 `test-core` 中分片并行，SQLite 新建库和升级检查也在其中。任一分片失败都会阻止合并。复现单个分片时，按作业名里的编号运行，例如 `npm test -- --shard=1/2`。
 
 ## 合并检查
 
