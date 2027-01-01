@@ -8,6 +8,7 @@ import * as routeRefreshWorkflow from '../../services/routeRefreshWorkflow.js';
 import { adminHttpRoutes } from './adminHttp.js';
 import { registerAdminRpc } from '../../trpc/index.js';
 import { CODEX_CLIENT_VERSION } from '../../shared/codexClientIdentity.js';
+import * as asyncUtils from '../../shared/async.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import Database from 'better-sqlite3';
 import type { FastifyInstance } from 'fastify';
@@ -289,7 +290,9 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
   });
 
-  it('discovers the Antigravity project via onboardUser polling when loadCodeAssist does not return one', async () => {
+  it('discovers the Antigravity project via onboardUser polling when loadCodeAssist does not return one', async ({ onTestFinished }) => {
+    const wait = vi.spyOn(asyncUtils, 'sleep').mockResolvedValueOnce(undefined);
+    onTestFinished(() => wait.mockRestore());
     fetchMock
       .mockResolvedValueOnce({
         ok: true,
@@ -402,6 +405,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     expect(String(fetchMock.mock.calls[2]?.[0] || '')).toContain('/v1internal:loadCodeAssist');
     expect(String(fetchMock.mock.calls[3]?.[0] || '')).toContain('/v1internal:onboardUser');
     expect(String(fetchMock.mock.calls[4]?.[0] || '')).toContain('/v1internal:onboardUser');
+    expect(wait).toHaveBeenCalledOnce();
   });
 
   it('ignores X-Forwarded-Host from untrusted peers when building ssh tunnel hints', async () => {
