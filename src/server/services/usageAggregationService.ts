@@ -31,7 +31,7 @@ const PROJECTION_LEASE_MS = 10 * 60_000;
 
 type ProjectionCheckpointRow = typeof schema.analyticsProjectionCheckpoints.$inferSelect;
 
-class ProjectionLeaseConflictError extends Error {
+export class ProjectionLeaseConflictError extends Error {
   readonly statusCode = 409;
 
   constructor() {

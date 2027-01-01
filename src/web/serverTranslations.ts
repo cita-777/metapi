@@ -1061,6 +1061,7 @@ export const serverTranslations: Record<string, string> = {
   '不支持演示工作区格式，请使用正式配置备份': 'Demo workspace format is not supported. Use a production configuration backup',
   '旧备份未包含 OAuth 路由单元，相关通道按账号恢复；请重新创建路由单元。': 'Legacy backup does not include OAuth route units; related channels were restored by account. Recreate the route units.',
   '备份校验失败': 'Backup validation failed',
+  '其他实例正在更新用量统计，账号备份尚未导入，请稍后重试': 'Another instance is updating usage statistics. The account backup has not been imported. Try again later.',
   '{0}段导入失败，已提交段：{1}': '{0} section import failed; committed sections: {1}',
   '无': 'None',
   'WebDAV 备份未启用': 'WebDAV backup is not enabled',

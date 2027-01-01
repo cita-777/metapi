@@ -5,7 +5,7 @@ import { configUrlText } from '../contracts/sharedPayloadSchemas.js';
 import { errorMessage } from '../shared/errors.js';
 import { isRecord, maskSecret } from '../shared/values.js';
 import { parseSettingValue, upsertSetting } from '../db/upsertSetting.js';
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, lte, max } from 'drizzle-orm';
 import cron from 'node-cron';
 import { db, externalSqlExecutor, runtimeDbDialect, schema } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
@@ -25,6 +25,7 @@ import { validateBackupAccountsSection } from './backupValidation.js';
 import { isCheckinPresetSetting } from './checkinPresets/index.js';
 import { invalidateSiteCaches } from './siteConfigurationService.js';
 import * as routeRefreshWorkflow from './routeRefreshWorkflow.js';
+import { ProjectionLeaseConflictError, runWithUsageAggregationMaintenance } from './usageAggregationService.js';
 import { clearModelContextLengthCache } from './modelContextLengthCache.js';
 
 const BACKUP_VERSION = '2.1';
@@ -173,12 +174,7 @@ type RouteChannelRuntimeSnapshot = Pick<RouteChannelRow,
   | 'cooldownUntil'
 >;
 
-type ProxyLogSnapshot = ProxyLogRow & {
-  accountKey: string | null;
-  routeKey: string | null;
-  channelKey: string | null;
-  downstreamApiKeyKey: string | null;
-};
+type ProxyLogLinks = Pick<ProxyLogRow, 'accountId' | 'routeId' | 'channelId' | 'downstreamApiKeyId'>;
 
 type CheckinLogSnapshot = CheckinLogRow & {
   accountKey: string | null;
@@ -198,17 +194,12 @@ type TokenModelAvailabilitySnapshot = TokenModelAvailabilityRow & {
 
 type DownstreamApiKeyRuntimeSnapshot = Pick<DownstreamApiKeyRow, 'usedCost' | 'usedRequests' | 'lastUsedAt'>;
 
-interface RuntimeIdentityIndexes {
+interface RuntimeIdentityKeys {
   siteKeyById: Map<number, string>;
-  siteIdByKey: Map<string, number>;
   accountKeyById: Map<number, string>;
-  accountIdByKey: Map<string, number>;
   tokenKeyById: Map<number, string>;
-  tokenIdByKey: Map<string, number>;
   routeKeyById: Map<number, string>;
-  routeIdByKey: Map<string, number>;
   channelKeyById: Map<number, string>;
-  channelIdByKey: Map<string, number>;
 }
 
 interface RuntimeStateSnapshot {
@@ -219,7 +210,10 @@ interface RuntimeStateSnapshot {
   tokenAvailability: TokenModelAvailabilitySnapshot[];
   downstreamApiKeyRuntimeByKey: Map<string, DownstreamApiKeyRuntimeSnapshot>;
   downstreamApiKeyIdByKey: Map<string, number>;
-  proxyLogs: ProxyLogSnapshot[];
+  proxyLogs: Pick<RuntimeIdentityKeys, 'accountKeyById' | 'routeKeyById' | 'channelKeyById'> & {
+    lastId: number | null;
+    downstreamKeyById: Map<number, string>;
+  };
   checkinLogs: CheckinLogSnapshot[];
 }
 
@@ -432,7 +426,7 @@ function buildModelAvailabilityIdentityKey(accountKey: string, modelName: string
 
 function buildRouteChannelIdentityKey(
   row: Pick<RouteChannelRow, 'routeId' | 'accountId' | 'tokenId' | 'sourceModel'>,
-  indexes: Pick<RuntimeIdentityIndexes, 'accountKeyById' | 'tokenKeyById' | 'routeKeyById'>,
+  indexes: Pick<RuntimeIdentityKeys, 'accountKeyById' | 'tokenKeyById' | 'routeKeyById'>,
 ): string | null {
   const routeKey = indexes.routeKeyById.get(row.routeId);
   const accountKey = indexes.accountKeyById.get(row.accountId);
@@ -442,74 +436,55 @@ function buildRouteChannelIdentityKey(
   return [routeKey, accountKey, tokenKey, asString(row.sourceModel)].join('::');
 }
 
-function buildRuntimeIdentityIndexesFromSection(section: AccountsBackupSection, siteKeyById: Map<number, string>): RuntimeIdentityIndexes {
-  const siteIdByKey = new Map(Array.from(siteKeyById, ([id, key]) => [key, id]));
+function buildRuntimeIdentityKeys(
+  section: Pick<AccountsBackupSection, 'accounts' | 'accountTokens' | 'tokenRoutes' | 'routeChannels'>,
+  siteKeyById: Map<number, string>,
+): RuntimeIdentityKeys {
   const accountKeyById = buildAccountIdentityKeys(section.accounts, siteKeyById);
-  const accountIdByKey = new Map(Array.from(accountKeyById, ([id, key]) => [key, id]));
   const tokenKeyById = new Map<number, string>();
-  const tokenIdByKey = new Map<string, number>();
-  const routeKeyById = new Map<number, string>();
-  const routeIdByKey = new Map<string, number>();
-  const channelKeyById = new Map<number, string>();
-  const channelIdByKey = new Map<string, number>();
-
   for (const row of section.accountTokens) {
     const accountKey = accountKeyById.get(row.accountId);
-    if (!accountKey) continue;
-    const tokenKey = buildTokenIdentityKey(row, accountKey);
-    tokenKeyById.set(row.id, tokenKey);
-    tokenIdByKey.set(tokenKey, row.id);
+    if (accountKey) tokenKeyById.set(row.id, buildTokenIdentityKey(row, accountKey));
   }
-
-  for (const row of section.tokenRoutes) {
-    const routeKey = buildRouteIdentityKey(row);
-    routeKeyById.set(row.id, routeKey);
-    routeIdByKey.set(routeKey, row.id);
-  }
-
+  const routeKeyById = new Map(section.tokenRoutes.map(row => [row.id, buildRouteIdentityKey(row)]));
+  const channelKeyById = new Map<number, string>();
   for (const row of section.routeChannels) {
-    const channelKey = buildRouteChannelIdentityKey(row, {
-      accountKeyById,
-      tokenKeyById,
-      routeKeyById,
-    });
-    if (!channelKey) continue;
-    channelKeyById.set(row.id, channelKey);
-    channelIdByKey.set(channelKey, row.id);
+    const key = buildRouteChannelIdentityKey(row, { accountKeyById, tokenKeyById, routeKeyById });
+    if (key) channelKeyById.set(row.id, key);
   }
+  return { siteKeyById, accountKeyById, tokenKeyById, routeKeyById, channelKeyById };
+}
 
+function buildImportedIndexes(section: AccountsBackupSection, siteKeyById: Map<number, string>) {
+  const keys = buildRuntimeIdentityKeys(section, siteKeyById);
+  const reverse = (byId: Map<number, string>) => new Map(Array.from(byId, ([id, key]) => [key, id]));
   return {
-    siteKeyById,
-    siteIdByKey,
-    accountKeyById,
-    accountIdByKey,
-    tokenKeyById,
-    tokenIdByKey,
-    routeKeyById,
-    routeIdByKey,
-    channelKeyById,
-    channelIdByKey,
+    accountKeyById: keys.accountKeyById,
+    channelKeyById: keys.channelKeyById,
+    siteIdByKey: reverse(keys.siteKeyById),
+    accountIdByKey: reverse(keys.accountKeyById),
+    tokenIdByKey: reverse(keys.tokenKeyById),
+    routeIdByKey: reverse(keys.routeKeyById),
+    channelIdByKey: reverse(keys.channelKeyById),
   };
 }
 
-async function collectCurrentRuntimeStateSnapshot(database: typeof db, siteKeyById: Map<number, string>): Promise<RuntimeStateSnapshot> {
+async function collectCurrentRuntimeStateSnapshot(
+  database: typeof db, siteKeyById: Map<number, string>, accounts: AccountRow[], accountTokens: AccountTokenRow[],
+): Promise<RuntimeStateSnapshot> {
   const [
-    accounts,
-    accountTokens,
     tokenRoutes,
     routeChannels,
-    proxyLogs,
+    lastProxyLog,
     checkinLogs,
     siteAnnouncements,
     modelAvailability,
     tokenModelAvailability,
     downstreamApiKeys,
   ] = await Promise.all([
-    database.select().from(schema.accounts).all() as Promise<AccountRow[]>,
-    database.select().from(schema.accountTokens).all() as Promise<AccountTokenRow[]>,
     database.select().from(schema.tokenRoutes).all() as Promise<TokenRouteRow[]>,
     database.select().from(schema.routeChannels).all() as Promise<RouteChannelRow[]>,
-    database.select().from(schema.proxyLogs).all() as Promise<ProxyLogRow[]>,
+    database.select({ id: max(schema.proxyLogs.id) }).from(schema.proxyLogs).get(),
     database.select().from(schema.checkinLogs).all() as Promise<CheckinLogRow[]>,
     database.select().from(schema.siteAnnouncements).all() as Promise<SiteAnnouncementRow[]>,
     database.select().from(schema.modelAvailability).all() as Promise<ModelAvailabilityRow[]>,
@@ -517,7 +492,9 @@ async function collectCurrentRuntimeStateSnapshot(database: typeof db, siteKeyBy
     database.select().from(schema.downstreamApiKeys).all() as Promise<DownstreamApiKeyRow[]>,
   ]);
 
-  const accountKeyById = buildAccountIdentityKeys(accounts, siteKeyById);
+  const { accountKeyById, tokenKeyById, routeKeyById, channelKeyById } = buildRuntimeIdentityKeys(
+    { accounts, accountTokens, tokenRoutes, routeChannels }, siteKeyById,
+  );
   const accountRuntimeByKey = new Map<string, AccountRuntimeSnapshot>();
   for (const row of accounts) {
     const accountKey = accountKeyById.get(row.id);
@@ -529,28 +506,10 @@ async function collectCurrentRuntimeStateSnapshot(database: typeof db, siteKeyBy
     });
   }
 
-  const tokenKeyById = new Map<number, string>();
-  for (const row of accountTokens) {
-    const accountKey = accountKeyById.get(row.accountId);
-    if (!accountKey) continue;
-    tokenKeyById.set(row.id, buildTokenIdentityKey(row, accountKey));
-  }
-
-  const routeKeyById = new Map<number, string>();
-  for (const row of tokenRoutes) {
-    routeKeyById.set(row.id, buildRouteIdentityKey(row));
-  }
-
-  const channelKeyById = new Map<number, string>();
   const routeChannelRuntimeByKey = new Map<string, RouteChannelRuntimeSnapshot>();
   for (const row of routeChannels) {
-    const channelKey = buildRouteChannelIdentityKey(row, {
-      accountKeyById,
-      tokenKeyById,
-      routeKeyById,
-    });
+    const channelKey = channelKeyById.get(row.id);
     if (!channelKey) continue;
-    channelKeyById.set(row.id, channelKey);
     routeChannelRuntimeByKey.set(channelKey, {
       successCount: row.successCount,
       failCount: row.failCount,
@@ -565,13 +524,13 @@ async function collectCurrentRuntimeStateSnapshot(database: typeof db, siteKeyBy
     });
   }
 
-  const downstreamApiKeyKeyById = new Map<number, string>();
+  const downstreamKeyById = new Map<number, string>();
   const downstreamApiKeyIdByKey = new Map<string, number>();
   const downstreamApiKeyRuntimeByKey = new Map<string, DownstreamApiKeyRuntimeSnapshot>();
   for (const row of downstreamApiKeys) {
     const key = asString(row.key);
     if (!key) continue;
-    downstreamApiKeyKeyById.set(row.id, key);
+    downstreamKeyById.set(row.id, key);
     downstreamApiKeyIdByKey.set(key, row.id);
     downstreamApiKeyRuntimeByKey.set(key, {
       usedCost: row.usedCost ?? 0,
@@ -599,18 +558,58 @@ async function collectCurrentRuntimeStateSnapshot(database: typeof db, siteKeyBy
     })),
     downstreamApiKeyRuntimeByKey,
     downstreamApiKeyIdByKey,
-    proxyLogs: proxyLogs.map((row) => ({
-      ...row,
-      accountKey: row.accountId ? (accountKeyById.get(row.accountId) || null) : null,
-      routeKey: row.routeId ? (routeKeyById.get(row.routeId) || null) : null,
-      channelKey: row.channelId ? (channelKeyById.get(row.channelId) || null) : null,
-      downstreamApiKeyKey: row.downstreamApiKeyId ? (downstreamApiKeyKeyById.get(row.downstreamApiKeyId) || null) : null,
-    })),
+    proxyLogs: { lastId: lastProxyLog?.id ?? null, accountKeyById, routeKeyById, channelKeyById, downstreamKeyById },
     checkinLogs: checkinLogs.map((row) => ({
       ...row,
       accountKey: row.accountId == null ? null : accountKeyById.get(row.accountId) || null,
     })),
   };
+}
+
+async function restoreProxyLogLinks(
+  tx: typeof db,
+  previous: RuntimeStateSnapshot['proxyLogs'],
+  restored: ReturnType<typeof buildImportedIndexes>,
+  downstreamApiKeyIdByKey: Map<string, number>,
+) {
+  if (previous.lastId === null) return;
+  const remap = (keys: Map<number, string>, ids: Map<string, number>) => (id: number | null) => {
+    const key = id === null ? undefined : keys.get(id);
+    return key ? ids.get(key) ?? null : null;
+  };
+  const account = remap(previous.accountKeyById, restored.accountIdByKey);
+  const route = remap(previous.routeKeyById, restored.routeIdByKey);
+  const channel = remap(previous.channelKeyById, restored.channelIdByKey);
+  const downstream = remap(previous.downstreamKeyById, downstreamApiKeyIdByKey);
+
+  // 日志不随账号级联删除。只读恢复开始时已有日志的关联列，避免把整张表和计费明细载入内存。
+  const { id, accountId, routeId, channelId, downstreamApiKeyId } = schema.proxyLogs;
+  let cursor: number | undefined;
+  while (true) {
+    const page: (ProxyLogLinks & { id: number })[] = await tx.select({ id, accountId, routeId, channelId, downstreamApiKeyId })
+      .from(schema.proxyLogs).where(and(lte(id, previous.lastId), cursor === undefined ? undefined : gt(id, cursor)))
+      .orderBy(asc(id)).limit(500).all();
+    if (!page.length) break;
+    const groups = new Map<string, { links: ProxyLogLinks; ids: number[] }>();
+    for (const row of page) {
+      const links = {
+        accountId: account(row.accountId), routeId: route(row.routeId),
+        channelId: channel(row.channelId), downstreamApiKeyId: downstream(row.downstreamApiKeyId),
+      };
+      if (row.accountId === links.accountId && row.routeId === links.routeId
+        && row.channelId === links.channelId && row.downstreamApiKeyId === links.downstreamApiKeyId) continue;
+      const key = JSON.stringify(links);
+      const group = groups.get(key);
+      if (group) group.ids.push(row.id);
+      else groups.set(key, { links, ids: [row.id] });
+    }
+    // 用日志主键更新，两个账号交换 ID 时不会再次匹配已更新的记录。
+    for (const group of groups.values()) {
+      await tx.update(schema.proxyLogs).set(group.links).where(inArray(id, group.ids)).run();
+    }
+    cursor = page[page.length - 1].id;
+    if (cursor >= previous.lastId) break;
+  }
 }
 
 function assertImportablePlatform(raw: unknown) {
@@ -1507,13 +1506,13 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
   const shouldReplaceManualModels = Array.isArray(section.manualModels);
   const shouldReplaceDownstreamApiKeys = Array.isArray(section.downstreamApiKeys);
 
-  const legacySites = await db.transaction(async (tx: typeof db) => {
+  const legacySites = await runWithUsageAggregationMaintenance(async (tx) => {
     const currentAccounts: AccountRow[] = await tx.select().from(schema.accounts).all();
     const currentTokens: AccountTokenRow[] = await tx.select().from(schema.accountTokens).all();
     const currentSites = await readBackupSites(tx);
     const siteKeys = buildSiteIdentityKeys(currentSites, section.sites);
-    const importedIndexes = buildRuntimeIdentityIndexesFromSection(section, siteKeys.incoming);
-    const runtimeState = await collectCurrentRuntimeStateSnapshot(tx, siteKeys.current);
+    const importedIndexes = buildImportedIndexes(section, siteKeys.incoming);
+    const runtimeState = await collectCurrentRuntimeStateSnapshot(tx, siteKeys.current, currentAccounts, currentTokens);
     const currentAccountById = new Map(currentAccounts.map((row) => [row.id, row]));
     const currentTokenById = new Map(currentTokens.map((row) => [row.id, row]));
     const currentSiteById = new Map(currentSites.map((row) => [row.id, row]));
@@ -1536,7 +1535,6 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
     if (shouldReplaceDownstreamApiKeys) {
       await tx.delete(schema.downstreamApiKeys).run();
     }
-    await tx.delete(schema.proxyLogs).run();
     await tx.delete(schema.routeChannels).run();
     await tx.delete(schema.oauthRouteUnitMembers).run();
     await tx.delete(schema.oauthRouteUnits).run();
@@ -1834,44 +1832,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
       }
     }
 
-    for (const row of runtimeState.proxyLogs) {
-      const accountId = row.accountKey ? (importedIndexes.accountIdByKey.get(row.accountKey) ?? null) : null;
-      const routeId = row.routeKey ? (importedIndexes.routeIdByKey.get(row.routeKey) ?? null) : null;
-      const channelId = row.channelKey ? (importedIndexes.channelIdByKey.get(row.channelKey) ?? null) : null;
-      const downstreamApiKeyId = row.downstreamApiKeyKey
-        ? (downstreamApiKeyIdByKey.get(row.downstreamApiKeyKey) ?? null)
-        : null;
-
-      await tx.insert(schema.proxyLogs).values({
-        id: row.id,
-        routeId,
-        channelId,
-        accountId,
-        downstreamApiKeyId,
-        modelRequested: row.modelRequested ?? null,
-        accessTypeSnapshot: row.accessTypeSnapshot ?? null,
-        terminationReason: row.terminationReason ?? null,
-        sourceSnapshot: row.sourceSnapshot ?? null,
-        isStream: row.isStream ?? null,
-        firstByteLatencyMs: row.firstByteLatencyMs ?? null,
-        modelActual: row.modelActual ?? null,
-        status: row.status ?? null,
-        httpStatus: row.httpStatus ?? null,
-        latencyMs: row.latencyMs ?? null,
-        promptTokens: row.promptTokens ?? null,
-        completionTokens: row.completionTokens ?? null,
-        totalTokens: row.totalTokens ?? null,
-        estimatedCost: row.estimatedCost ?? null,
-        billingDetails: row.billingDetails ?? null,
-        clientFamily: row.clientFamily ?? null,
-        clientAppId: row.clientAppId ?? null,
-        clientAppName: row.clientAppName ?? null,
-        clientConfidence: row.clientConfidence ?? null,
-        errorMessage: row.errorMessage ?? null,
-        retryCount: row.retryCount ?? 0,
-        createdAt: row.createdAt,
-      }).run();
-    }
+    await restoreProxyLogLinks(tx, runtimeState.proxyLogs, importedIndexes, downstreamApiKeyIdByKey);
 
     for (const row of runtimeState.checkinLogs) {
       // 已解除关联的日志不会被删除账号的操作级联清除，保留原行即可。
@@ -1896,7 +1857,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
       await advanceRestoredPostgresSequences([
         schema.sites, schema.siteApiEndpoints, schema.accounts, schema.accountTokens, schema.tokenRoutes,
         schema.routeGroupSources, schema.oauthRouteUnits, schema.oauthRouteUnitMembers,
-        schema.routeChannels, schema.proxyLogs, schema.checkinLogs,
+        schema.routeChannels, schema.checkinLogs,
       ], externalSqlExecutor(tx));
     }
     return convertSitePlatformAliases(tx, section.sites);
@@ -1960,9 +1921,13 @@ export async function importBackup(data: RawBackupData): Promise<BackupImportRes
         state.sections[section] = true;
         state.sectionResults[section] = 'committed';
         state.committedSections.push(section);
-      } catch {
+      } catch (error) {
         state.sectionResults[section] = 'failed';
         state.outcome = state.committedSections.length > 0 ? 'partial' : 'failed';
+        if (section === 'accounts' && error instanceof ProjectionLeaseConflictError) {
+          state.message = '其他实例正在更新用量统计，账号备份尚未导入，请稍后重试';
+          throw new BackupImportError(state.message, error.statusCode, state);
+        }
         state.message = `${section === 'accounts' ? '账号' : '设置'}段导入失败，已提交段：${state.committedSections.join('、') || '无'}`;
         throw new BackupImportError(state.message, 500, state);
       }
