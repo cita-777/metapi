@@ -212,6 +212,35 @@ describe('chatFormatsCore inline think parsing', () => {
     expect(send('response.completed', { id: 'other', output })).toBe('C');
   });
 
+  it.each([
+    { type: 'response.output_item.done', id: 'first' },
+    { type: 'response.completed', id: 'first' },
+    { type: 'response.completed', id: undefined },
+  ])('Responses 扁平正文只抵扣原消息，不截断其他消息的相同前缀，$type，原消息 ID $id', ({ type, id }) => {
+    const flat = (output_text: string) => ({ type: 'response.completed', response: { id: 'r', output_text } });
+    const message = (id: string, text: string) => ({ type: 'message', id, content: [{ type: 'output_text', text }] });
+    const second = message('second', 'Hello again');
+    const done = type === 'response.completed'
+      ? { type, response: { id: 'r', output: [{ ...second, output_index: 2 }] } }
+      : { type, output_index: 2, item: second };
+    const prefix = [
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id, content: [] } },
+      flat('Hello'),
+      { type: 'response.output_text.delta', output_index: 2, item_id: 'second', delta: 'He' },
+      done, done,
+    ];
+    const run = (...tail: object[]) => {
+      const context = createStreamTransformContext('test');
+      return [...prefix, ...tail].map((event) => normalizeUpstreamStreamEvent(event, context, 'test').contentDelta);
+    };
+    const expected = [undefined, 'Hello', 'He', 'llo again', undefined];
+    expect(run(flat('HelloHello again'))).toEqual([...expected, undefined]);
+    expect(run(
+      { type: 'response.output_text.delta', item_id: 'first', delta: ' ag' },
+      { type: 'response.output_item.done', output_index: 0, item: message('first', 'Hello again') },
+    )).toEqual([...expected, ' ag', 'ain']);
+  });
+
   it('Responses 在扁平完成帧后追加实时增量，下一份快照不重复计入这些增量', () => {
     const context = createStreamTransformContext('test');
     const live = (delta: string) => ({ type: 'response.output_text.delta', item_id: 'm', output_index: 0, delta });

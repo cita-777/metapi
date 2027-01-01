@@ -226,6 +226,19 @@ describe('Responses 转 Messages，工具名晚于同一消息的前半段', () 
     expect(messageBlocks(sseData(raw))).toEqual([before, tool, after]);
   });
 
+  it.each([
+    ['output_text', undefined], ['output_text', 2], ['refusal', undefined],
+  ] as const)('紧凑终帧不能把工具后的消息归入前面的 %s，output_index=%s', async (kind, output_index) => {
+    const { raw, log } = await replay('messages', 'responses', [
+      { type: 'response.' + kind + '.delta', output_index: 0, delta: before.text },
+      { type: 'response.output_item.added', output_index: 1, item: { ...item, arguments: read.arguments } },
+      { type: 'response.output_text.delta', item_id: next.id, delta: after.text.slice(0, -1) },
+      { type: 'response.completed', response: { status: 'completed', output: [{ ...next, output_index }, read] } },
+    ]);
+    expect(log.status).toBe('success');
+    expect(messageBlocks(sseData(raw))).toEqual([before, tool, after]);
+  });
+
   it('终帧才将 ID 和下标配对且没有新增文字时，Messages 先交付等候中的同源正文，再交付新旧工具', async () => {
     const message = { type: 'message', id: 'm', output_index: 0, content: [{ type: 'output_text', text: before.text }] };
     const list = { type: 'function_call', id: 'other', call_id: 'all', name: 'list', arguments: '{}' };

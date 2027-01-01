@@ -386,6 +386,12 @@ function hasClosedFunctionInput(context: ExtendedClaudeDownstreamContext, args: 
   return false;
 }
 
+// Messages 的 start 发出后不能改名。Responses 可能要等后续帧才补上 ID 或名称。
+function hasIncompleteResponsesToolIdentity(stream: StreamTransformContext, slot: number): boolean {
+  const call = stream.toolCalls[slot];
+  return slot < stream.nextResponsesToolCallIndex && (!call.id || !call.name);
+}
+
 function hasCompleteToolInput(
   stream: StreamTransformContext,
   context: ExtendedClaudeDownstreamContext,
@@ -580,13 +586,8 @@ function flushOutput(
   if (next && typeof next !== 'number' && 'index' in next && next.index === undefined) return events;
   if (!release()) return events;
 
-  const waitingForIdentity = (slot: number) => {
-    // Messages 的 start 发出后不能改名。Responses 可能要等后续帧才补上 ID 或名称。
-    const call = stream.toolCalls[slot];
-    return !finishing && slot < stream.nextResponsesToolCallIndex && (!call.id || !call.name);
-  };
   const open = (slot: number) => {
-    if (waitingForIdentity(slot)) return false;
+    if (!finishing && hasIncompleteResponsesToolIdentity(stream, slot)) return false;
     queue.delete(slot);
     const sourceIndex = start?.kind === 'tool_use' ? normalizeBlockIndex(start.index) : null;
     events.push(...startToolBlock(stream, context, slot, sourceIndex));
@@ -609,7 +610,7 @@ function flushOutput(
   // 拆开的终帧可能先补工具，再发新消息。先让刚配对的分片续写仍开着的块。
   const message = event.textItem ?? event.reasoningItem ?? active;
   if (typeof next === 'number' && next < stream.nextResponsesToolCallIndex && !pending && !message) {
-    if (waitingForIdentity(next)) return events;
+    if (!finishing && hasIncompleteResponsesToolIdentity(stream, next)) return events;
     if (!context.textItem && !context.thinkingItem && !drainTools()) return events;
   }
   let emittedContent = false;
@@ -1162,6 +1163,7 @@ export const anthropicMessagesStream = {
         const index = typeof item === 'number' ? item : item.index;
         if (index === undefined || !stream.toolCalls[index]) break;
         if (context.toolBlocks[index]) continue;
+        if (hasIncompleteResponsesToolIdentity(stream, index)) break;
         context.toolInputScan = undefined;
         if (!hasCompleteToolInput(stream, context, index)) break;
         continue;

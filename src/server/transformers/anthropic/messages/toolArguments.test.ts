@@ -643,3 +643,14 @@ it('后到的完整工具不能越过等待首个调用的正文', () => {
   const starts = frames.flatMap(stream()).filter((e) => e.type === 'content_block_start');
   expect(starts.map((e) => e.content_block.id ?? e.content_block.type)).toEqual(['call_a', 'text', 'call_b']);
 });
+
+it.each([{ id: call.id }, { name: call.name }])('Responses 中断时，正文和思考不能越过仅有 %j 的工具', (identity) => {
+  const item = { type: 'function_call', ...identity, arguments: args };
+  const events = [
+    { type: 'response.output_item.added', output_index: 0, item },
+    { type: 'response.reasoning_summary_text.delta', output_index: 1, delta: 'plan' },
+    { type: 'response.output_text.delta', output_index: 2, delta: 'after' },
+    { type: 'response.failed', response: { status: 'failed', error: { message: 'interrupted' } } },
+  ].flatMap(stream());
+  expect(events.map((e) => e.type)).toEqual(['message_start']);
+});

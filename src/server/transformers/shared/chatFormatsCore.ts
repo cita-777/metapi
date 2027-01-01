@@ -48,6 +48,8 @@ type ResponsesTextPart = {
 type FlatResponseText = {
   responseId: string;
   text: string;
+  // 收到扁平快照时若只有一条已声明的消息，即使正文为空也要保留其归属。
+  owner?: ResponsesTextPart;
   // 扁平帧后又收到实时增量时，下一帧既可能重放全文，也可能按消息列出这些增量。
   live?: Array<{ part: ResponsesTextPart; text: string }>;
 };
@@ -455,6 +457,24 @@ function normalizeContentParts(parts: unknown, source: 'messages' | 'gemini', mo
   return { content, reasoningContent: reasoning, toolCalls, ...(toolCalls.length > 0 && { contentBlocks }) };
 }
 
+// 紧凑终帧可能省略先前的消息。正文沿用已确认的下标，拒答按内容块核对已发送的前缀。
+function snapshotMessageIndex(context: StreamTransformContext, id: string, item: Record<string, unknown>, position: number) {
+  const prior = context.responsesItems?.get(position);
+  if (prior?.refusals && !prior.id) {
+    if (!Array.isArray(item.content)) return -1;
+    const named = context.responsesItems?.get(id);
+    for (const [i, part] of prior.refusals) {
+      const other = named?.refusals?.get(i);
+      const prefix = other ? joinResponsesFragments([part, other]) : part.text;
+      const refusal = item.content[i]?.refusal;
+      if (typeof refusal !== 'string' || !refusal.startsWith(prefix)) return -1;
+    }
+    return position;
+  }
+  const text = context.responsesText.get(id);
+  return text || context.responsesText.has(position) ? text?.index ?? -1 : position;
+}
+
 // 拒答、推理和签名快照按输出项定位。下标与 ID 可以分帧到达，相同文本的不同项不能相互去重。
 export function responsesItemState(
   context: StreamTransformContext, itemId: unknown, source: Record<string, unknown>, position?: number,
@@ -462,7 +482,10 @@ export function responsesItemState(
   const items = context.responsesItems ??= new Map<string | number, ResponsesItemState>();
   const id = asTrimmedString(itemId);
   const named = items.get(id);
-  const index = extractResponsesOutputIndex(source, named?.index ?? position ?? (id ? -1 : 0));
+  let index = extractResponsesOutputIndex(source, named?.index ?? (id ? -1 : position ?? 0));
+  if (index < 0 && position !== undefined) {
+    index = source.type === 'message' ? snapshotMessageIndex(context, id, source, position) : position;
+  }
   const indexed = items.get(index);
   const state = named ?? (id && indexed?.id && indexed.id !== id ? undefined : indexed) ?? {};
   if (id && index >= 0 && (!state.id || state.index === undefined)) {
@@ -536,8 +559,9 @@ function responsesContentBlocks(
     if (!isRecord(item)) continue;
     if (isResponsesToolCallType(item.type)) {
       blocks.push({ type: 'tool', index: toolIndex++ });
-    } else if (item.type === 'message' && Array.isArray(item.content)) {
+    } else if (item.type === 'message') {
       const textItem = context ? singleItem ?? responsesItemState(context, item.id, item, position) : undefined;
+      if (!Array.isArray(item.content)) continue;
       let sent = sentText?.get(position) ?? 0;
       for (const [index, part] of item.content.entries()) {
         if (!isRecord(part)) continue;
@@ -635,6 +659,7 @@ function responsesTextDelta(
   let id = asTrimmedString(itemId);
   const key = index >= 0 ? index : id || 0;
   const parts = context.responsesText;
+  const flat = context.lastFlatText;
   const unbound = context.unboundTextIndices;
   let part = (id ? parts.get(id) : undefined) ?? parts.get(key);
   // 前缀相同不能证明是同一条消息。只暂存尚未交付的下标快照，等配对或终帧确认。
@@ -658,6 +683,10 @@ function responsesTextDelta(
     if (prefix && alias && named?.index === undefined) {
       const combined = named ? joinResponsesFragments([prefix, named]) : prefix.text;
       if (paired || (prefix.text && text.startsWith(combined))) {
+        if (flat && named) {
+          if (flat.owner === named) flat.owner = prefix;
+          for (const chunk of flat.live ?? []) if (chunk.part === named) chunk.part = prefix;
+        }
         id = alias;
         prefix.text = combined;
         part = prefix;
@@ -687,18 +716,22 @@ function responsesTextDelta(
   }
   appendResponsesFragment(context, part, delta, part.index === undefined || !!context.unboundTextIndices?.has(part.index));
   // 只有扁平快照实际补过未定位的正文时，才需要在下一份快照中扣除这段文字。
-  const flat = context.lastFlatText;
   if (flat?.responseId === context.id && source !== 'terminal' && delta) {
     if (source !== 'delta' && text.startsWith(flat.text) && text.endsWith(delta)
-      && ![...parts.values()].some((other) => other !== part && other.text)) {
+      && (flat.owner ? flat.owner === part : [...parts.values()].every((entry) => entry === part))) {
       context.lastFlatText = undefined;
       return afterLiveText(flat, text.slice(Math.max(flat.text.length, text.length - delta.length)), part);
     }
-    const last = flat.live?.at(-1);
-    if (last?.part === part) last.text += delta;
-    else (flat.live ??= []).push({ part, text: delta });
+    recordLiveText(flat, part, delta);
   }
   return delta;
+}
+
+function recordLiveText(flat: FlatResponseText, part: ResponsesTextPart | undefined, delta: string) {
+  if (!part || !delta) return;
+  const last = flat.live?.at(-1);
+  if (last?.part === part) last.text += delta;
+  else (flat.live ??= []).push({ part, text: delta });
 }
 
 function afterLiveText(flat: FlatResponseText, suffix: string, part?: ResponsesTextPart) {
@@ -719,7 +752,8 @@ function terminalResponsesTextDelta(
   const flat = previous?.responseId === responseId ? previous : undefined;
   const messages: FlatMessage[] = [];
   // 压缩的消息列表可能只有新消息。必须先确认扁平快照前已经交付的各条消息也在本帧。
-  const unconfirmed = flat ? new Set([...context.responsesText.values()].filter((part) => part.text)) : undefined;
+  const unconfirmed = flat && !flat.owner
+    ? new Set([...context.responsesText.values()].filter((part) => part.text)) : undefined;
   if (Array.isArray(response.output)) {
     for (const [position, item] of response.output.entries()) {
       if (!isRecord(item) || item.type !== 'message') continue;
@@ -732,12 +766,12 @@ function terminalResponsesTextDelta(
         || (!named && (!indexed || text.startsWith(indexed.text)));
       const index = extractResponsesOutputIndex(item, matches ? position : -1);
       if (!text && !pending?.has(index)) continue;
-      if (unconfirmed && text) {
-        const part = named ?? context.responsesText.get(index);
-        messages.push({ position, text, part, deltaIndex: deltas.length });
-        if (part) unconfirmed.delete(part);
-      }
       const delta = responsesTextDelta(context, text, item.id, index);
+      if (flat && text) {
+        const part = context.responsesText.get(id) ?? context.responsesText.get(index);
+        messages.push({ position, text, part, deltaIndex: deltas.length });
+        if (part) unconfirmed?.delete(part);
+      }
       // 各条消息可能分别发过一部分。合成单段正文以后无法区分工具两侧内容相同的消息。
       if (delta.length < text.length && text.endsWith(delta)) sentText.set(position, text.length - delta.length);
       deltas.push(delta);
@@ -752,9 +786,20 @@ function terminalResponsesTextDelta(
   if (text) {
     if (text === flat?.text) return deltas.join('');
     const replay = flat && text.startsWith(flat.text);
-    const novel = replay ? afterLiveText(flat, text.slice(flat.text.length)) : flatResponseDelta(context, text);
-    context.lastFlatText = novel || replay ? { responseId, text } : undefined;
+    const parts = [...new Set(context.responsesText.values())];
+    const novel = replay ? afterLiveText(flat, text.slice(flat.text.length)) : flatResponseDelta(parts, text);
+    const owner = parts.length === 1 ? parts[0] : undefined;
+    context.lastFlatText = novel || replay ? { responseId, text, owner } : undefined;
     return deltas.join('') + novel;
+  }
+  // 压缩列表可能只含其他消息。等原消息出现，再从它开始扣除扁平正文。
+  if (flat?.owner) {
+    const start = messages.findIndex(({ part }) => part === flat.owner);
+    if (start < 0) {
+      for (const { part, deltaIndex } of messages) recordLiveText(flat, part, deltas[deltaIndex]);
+      return deltas.join('');
+    }
+    messages.splice(0, start);
   }
   // 空帧或仅补用量时，保留当前响应中尚未定位的正文。
   if (messages.length || !flat) context.lastFlatText = undefined;
@@ -785,8 +830,7 @@ function skipFlatPrefix(
   }
 }
 
-function flatResponseDelta(context: StreamTransformContext, text: string) {
-  const parts = [...new Set(context.responsesText.values())];
+function flatResponseDelta(parts: ResponsesTextPart[], text: string) {
   if (parts.every((part) => part.index !== undefined)) {
     parts.sort((a, b) => a.index! - b.index!);
   } else if (parts.every((part) => part.fragments)) {
