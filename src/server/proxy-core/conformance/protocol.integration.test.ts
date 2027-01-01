@@ -2,11 +2,11 @@ import {
   downstreamFormats, downstreamPath, responseText, sseData, streamedText, useProxyConformance,
   type DownstreamFormat,
 } from '../../test-fixtures/proxyConformance.js';
+import { sendResponseTurn, waitForResponseSocketOpen } from '../../test-fixtures/responsesWebsocket.js';
 import { getRequiredRow, parseStoredJson } from '../../test-fixtures/tempDb.js';
 import { parseProxySourceSnapshot } from '../../services/proxySourceSnapshot.js';
 import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
-import { once } from 'node:events';
 import type { ClientRequest } from 'node:http';
 import { eq } from 'drizzle-orm';
 import Fastify from 'fastify';
@@ -348,12 +348,8 @@ it('Responses WebSocket 回退到 HTTP 只使用本轮已验证密钥的路由�
     },
   });
   try {
-    const events: string[] = [];
-    socket.on('message', (data: Buffer) => events.push(JSON.parse(data.toString()).type));
-    await once(socket, 'open');
-    socket.send(JSON.stringify({ type: 'response.create', model: current.model, input: [{ role: 'user', content: 'ping' }] }));
-    await vi.waitFor(() => expect(['response.completed', 'error', 'response.failed']).toContain(events.at(-1)));
-    expect(events.at(-1)).toBe('response.completed');
+    await waitForResponseSocketOpen(socket);
+    expect((await sendResponseTurn(socket, current.model)).type).toBe('response.completed');
     expect(seen).toEqual([{ model: sourceModel, upstreamAuthOnly: true, threadId: 'ws-thread', unexpectedHeaders: [] }]);
     await harness.expectBilledOnce(current, {
       channelId: current.channelIds[0], stream: true, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },

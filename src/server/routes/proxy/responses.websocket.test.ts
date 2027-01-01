@@ -5,10 +5,10 @@ import { fetchMock, jsonRecords, postedJson } from '../../test-fixtures/undiciMo
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import assert from 'node:assert/strict';
-import { on, once } from 'node:events';
+import { once } from 'node:events';
 import { z } from 'zod';
 import WebSocket, { WebSocketServer } from 'ws';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, TestRunner, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { config } from '../../config.js';
 import { responsesProxyRoute } from './responses.js';
 import { getProxyAuthContext, proxyAuthMiddleware } from '../../middleware/auth.js';
@@ -17,6 +17,9 @@ import {
   createLogicalRequestLifecycle, registerLogicalRequestLifecycle, runWithLogicalRequest,
 } from '../../proxy-core/logicalRequestLifecycle.js';
 import * as websocketSurface from '../../proxy-core/surfaces/responsesWebsocketSurface.js';
+import {
+  isTurnTerminal, messageBody, waitForSocketMessageMatching, waitForSocketMessages,
+} from '../../test-fixtures/responsesWebsocket.js';
 import { prepareWebsocketTurn } from '../../proxy-core/responsesContinuation.js';
 import { proxyChannelCoordinator } from '../../services/proxyChannelCoordinator.js';
 import {
@@ -217,41 +220,6 @@ function upstreamUrl(server: WebSocketServer | Server) {
   const address = server.address();
   assert(address && typeof address === 'object');
   return `http://127.0.0.1:${address.port}/backend-api/codex`;
-}
-
-const messageBody = z.record(z.string(), z.unknown());
-const frameSchema = z.looseObject({
-  type: z.string(),
-  response: messageBody.optional(),
-});
-type Frame = z.infer<typeof frameSchema>;
-
-function isTurnTerminal(frame: Frame) {
-  return ['response.completed', 'response.failed', 'response.incomplete', 'error'].includes(frame.type);
-}
-
-async function waitForSocketMessageMatching(socket: WebSocket, match: (message: Frame) => boolean) {
-  const [message] = await waitForSocketMessages(socket, 1, { match });
-  return message;
-}
-
-async function waitForSocketMessages(
-  socket: WebSocket,
-  count: number,
-  { match, signal = TestRunner.getCurrentTest()?.context.signal }: {
-    match?: (message: Frame) => boolean;
-    signal?: AbortSignal;
-  } = {},
-) {
-  if (socket.readyState !== WebSocket.OPEN) throw new Error('WebSocket is not open');
-  const messages: Frame[] = [];
-  for await (const [payload] of on(socket, 'message', { close: ['close'], signal })) {
-    const message = frameSchema.parse(JSON.parse(String(payload)));
-    if (match && !match(message)) continue;
-    messages.push(message);
-    if (messages.length === count) return messages;
-  }
-  throw new Error(`WebSocket closed after ${messages.length} of ${count} expected messages`);
 }
 
 function createClientSocket(baseUrl: string, headers: Record<string, string> = {}) {
