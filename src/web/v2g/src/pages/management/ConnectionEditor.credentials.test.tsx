@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { listUsageLogs } from '@/demo/fixtures/usage';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { subscribeDomains } from '@/app/domainResources';
 import { adminAccountSchemas } from '../../../../../shared/adminAccountSchemas.js';
 import type { ManagementAccount } from '../../../../../shared/managementResources';
 import { taskReply } from '../../../../test-utils/taskEvents';
@@ -170,25 +171,41 @@ it('站点要求平台用户 ID 时，这一项出现在凭据下面，填好后
 });
 
 describe('更新账号连接的凭据', () => {
-  it('更换凭据时提示补填 ID，换绑不匹配时可在原处纠正', async () => {
+  it.each([false, true])('纠正平台用户 ID 时只重试未完成的换绑（另改名称 %s）', async (rename) => {
+    const refresh = vi.fn();
+    onTestFinished(subscribeDomains(['accounts'], refresh));
     server.on({
       'POST /api/trpc/accounts.edit': ({ body }: { body: { accessToken?: string } }) => body.accessToken
         ? reply(422, { error: { data: { reason: 'needs-user-id' }, message: '需要用户 ID' } })
-        : saved,
+        : { id: 7, identityRevision: 4 },
       'PUT /api/accounts/:id/session': ({ body }: { body: { platformUserId: number } }) => body.platformUserId === 42
-        ? { accountId: 7, identityRevision: 4, status: 'active', initialization: { status: 'completed' } }
+        ? { accountId: 7, identityRevision: 5, status: 'active', initialization: { status: 'completed' } }
         : reply(422, { code: 'invalid-user-id', message: '用户 ID 不匹配' }),
     });
     await open(session());
     fill('站点级访问令牌', 'session-value');
     press('保存更改');
     expect((await screen.findByRole('alert')).textContent).toBe('这个站点还需要平台用户 ID，请填写后重试');
+    expect(refresh).not.toHaveBeenCalled();
+    fill('连接名称', '更新名称');
     fill(/^平台用户 ID/, '41');
     press('保存更改');
     expect(await screen.findByText('平台用户 ID 和凭据不匹配，请核对后重试')).toBeTruthy();
+    expect(screen.queryByText(/连接已保存/)).toBeNull();
+    expect(refresh).toHaveBeenCalledOnce();
+    press('关闭编辑连接');
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(screen.getByLabelText<HTMLInputElement>('站点级访问令牌').value).toBe('session-value');
     fill(/^平台用户 ID/, '42');
+    if (rename) fill('连接名称', '新名称');
     press('保存更改');
     expect(await screen.findByText('连接已保存')).toBeTruthy();
+    const edits = server.requests('POST /api/trpc/accounts.edit');
+    expect(edits).toHaveLength(rename ? 3 : 2);
+    if (rename) expect(edits.at(-1)?.body).toMatchObject({ displayName: '新名称' });
+    const bindings = server.requests('PUT /api/accounts/:id/session');
+    expect(bindings).toHaveLength(2);
+    expect(bindings[1]?.body).toMatchObject({ platformUserId: 42, expectedIdentityRevision: 4 });
   });
 
   it('更换平台用户 ID 时连同新凭据一起重新绑定，其他设置先保存', async () => {
