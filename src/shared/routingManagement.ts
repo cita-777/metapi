@@ -97,6 +97,9 @@ export const updateChannelsSchema = z.strictObject({
   updates: batchOf(channelFields.extend({ expectedRouteId: id.optional() })
     .refine(({ id, expectedRouteId, expectedIdentityRevision, ...patch }) => Object.keys(patch).length > 0)),
 });
+/** 新通道还没有数据库 ID，请求中的 id 标识草稿行。同一账号可添加多个来源模型。 */
+export type ChannelCreate = z.infer<typeof createChannelsSchema>['channels'][number];
+export type ChannelUpdate = z.infer<typeof updateChannelsSchema>['updates'][number];
 export const removeChannelSchema = z.strictObject({ id, expectedRouteId: id.optional() });
 const receipt = z.strictObject({ result: batchResultSchema, retryRouteIds: z.array(id) });
 function validSync({ result, retryRouteIds }: z.infer<typeof receipt>) {
