@@ -361,6 +361,29 @@ for (const [dialect, url] of [
       await expect(interrupted.csv.next()).rejects.toMatchObject({ code: 'EXPORT_REJECTED' });
     });
 
+    it('事件按实际时间排序、分页和筛选，保留旧后台任务的毫秒边界', async () => {
+      const { db, schema: s } = database;
+      const { repairStoredCreatedAtValues } = await import('./storedTimestampRepairService.js');
+      const { insertEvent } = await import('./eventStore.js');
+      await db.insert(s.events).values(['2026-03-08 09:00:00', '2026-03-08T08:00:00.200Z'].map((createdAt, i) => ({
+        id: i + 1, type: 'status', title: 'fixture', createdAt,
+      }))).run();
+      await repairStoredCreatedAtValues();
+      await insertEvent(db, { id: 3, type: 'status', title: 'task', createdAt: '2026-03-08T08:00:00.500Z' });
+      await insertEvent(db, { id: 4, type: 'token', title: 'sync', createdAt: new Date('2026-03-08T08:00:00Z') });
+      const first = await messages.listEvents({ limit: 2 });
+      expect(first.items.map(row => row.id)).toEqual([1, 3]);
+      const second = await messages.listEvents({ limit: 2, offset: 2 });
+      expect(second.items.map(row => row.id)).toEqual([2, 4]);
+      expect(await messages.listEvents({
+        from: '2026-03-08T16:00:00.200+08:00', to: '2026-03-08T08:00:00.500Z',
+      })).toMatchObject({ total: 1, items: [{ id: 2, createdAt: '2026-03-08 08:00:00.200' }] });
+      const { cleanupProgramLogs } = await import('./logCleanupService.js');
+      const cleanup = await cleanupProgramLogs(7, Date.parse('2026-03-15T09:00:00Z'));
+      expect(cleanup.deleted).toBe(3);
+      expect(await messages.listEvents({})).toMatchObject({ total: 1, items: [{ id: 1 }] });
+    });
+
     for (const kind of ['events', 'announcements'] as const) {
       it(`${kind} 重复、缺失、并发已读和清空不误报变更或影响另一类消息`, async () => {
         const { db, schema: s } = database;

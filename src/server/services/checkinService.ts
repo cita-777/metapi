@@ -7,6 +7,7 @@ import { tryAutoRelogin } from './accountAutoRelogin.js';
 import { backgroundErrorSummary } from '../shared/errors.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
 import { db, schema } from '../db/index.js';
+import { insertEvent } from './eventStore.js';
 import { matchesSiteSnapshot, withUnchangedSite } from './siteWriteScope.js';
 import { captureProxySourceSnapshot } from './proxySourceSnapshot.js';
 import { getAdapter } from './platforms/index.js';
@@ -516,13 +517,13 @@ type ClaimGroup = {
 const pendingClaims = new Map<string, ClaimGroup>();
 
 async function writeAccountCheckinEvent({ accountId, identityRevision, success, title, message, createdAt }: AccountCheckinEvent) {
-  await db.insert(schema.events).values({
+  await insertEvent(db, {
     type: 'checkin', title, message, level: success ? 'info' : 'error',
     relatedType: 'account', createdAt,
     relatedId: sql`(select ${schema.accounts.id} from ${schema.accounts} where ${and(
       eq(schema.accounts.id, accountId), eq(schema.accounts.identityRevision, identityRevision),
     )})`,
-  }).run();
+  });
 }
 
 export async function checkinAccount(accountId: number, options?: CheckinOptions & { claim?: CheckinBatchClaim }) {
@@ -933,14 +934,14 @@ export async function runCheckinBatch(members: CheckinBatchMember[], scheduleMod
   if (results.length > 0) {
     const summary = summarizeCheckinResults(results);
     try {
-      await db.insert(schema.events).values({
+      await insertEvent(db, {
         type: 'checkin',
         title: '签到汇总',
         message: checkinBatchMessage(summary),
         level: summary.failed > 0 ? 'warning' : 'info',
         relatedType: 'account',
-        createdAt: formatUtcSqlDateTime(new Date()),
-      }).run();
+        createdAt: new Date(),
+      });
     } catch { console.warn('[checkin] summary event persistence failed'); }
   }
   return results;

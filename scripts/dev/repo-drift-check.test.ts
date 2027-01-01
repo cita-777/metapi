@@ -29,12 +29,9 @@ it('定位跨层依赖，包括多行导入、再导出和动态导入', () => {
   ]);
 });
 
-it('检查方言、事件时间、代理记账、响应读取和异步锁', () => {
+it('检查方言、代理记账、响应读取和异步锁', () => {
   expect(scan({
     'src/server/services/a.ts': [
-      'db.insert(schema.events).values({ id, createdAt });',
-      'db.insert(events).values({ createdAt: null });',
-      'db.insert(events).values(row);',
       'db.insert(schema.sites).values(row).returning();',
       'const id = result.lastInsertRowid;',
     ].join('\n'),
@@ -44,8 +41,7 @@ it('检查方言、事件时间、代理记账、响应读取和异步锁', () =
   })).toEqual([
     'scripts/runtime/runtime-state-async.mjs:1', 'scripts/runtime/runtime-state-async.mjs:3',
     'src/server/proxy-core/surfaces/b.ts:1',
-    'src/server/routes/proxy/embeddings.ts:1', 'src/server/services/a.ts:2', 'src/server/services/a.ts:3',
-    'src/server/services/a.ts:4', 'src/server/services/a.ts:5',
+    'src/server/routes/proxy/embeddings.ts:1', 'src/server/services/a.ts:1', 'src/server/services/a.ts:2',
   ]);
 });
 
@@ -53,23 +49,10 @@ it('允许测试夹具、数据库适配、注释与无关的同名代码', () =
   expect(scan({
     'src/server/db/sqlite.ts': 'return row.lastInsertRowid;',
     'src/server/example.test.ts': 'db.insert(schema.events).values({}).returning();',
-    'src/server/test-fixtures/seed.ts': 'db.insert(schema.events).values({});',
+    'src/server/test-fixtures/seed.ts': 'db.insert(schema.events).values({}).returning();',
     'src/server/generated/db.ts': 'query.returning();',
     'src/server/transformers/a.ts': "// import 'fastify'\nclass Clock { sleep() {} }",
     'src/server/proxy-core/surfaces/b.ts': "const example = 'await response.text()';",
     'scripts/runtime/runtime-state-async.mjs': 'Atomics.waitAsync(view, 0, 0); lock.wait();',
   })).toEqual([]);
-});
-
-it('事件写入忽略类型标注和括号，仍拒绝空时间和无法确认的行', () => {
-  const file = 'src/server/services/events.ts';
-  expect(scan({
-    [file]: [
-      'db.insert(events).values(({ createdAt } as const) satisfies EventRow);',
-      'db.insert(events).values({ createdAt: (undefined) });',
-      'db.insert(events).values({ createdAt: null! });',
-      'db.insert(events).values({ createdAt: `` });',
-      'db.insert(events).values(row satisfies EventRow);',
-    ].join('\n'),
-  })).toEqual([2, 3, 4, 5].map(line => file + ':' + line));
 });

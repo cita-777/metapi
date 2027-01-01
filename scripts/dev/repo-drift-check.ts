@@ -34,39 +34,12 @@ function checkImports(file: string, source: string, report: (pos: number, messag
   }
 }
 
-function unwrapExpression(node: ts.Expression) {
-  while (ts.isParenthesizedExpression(node) || ts.isAssertionExpression(node)
-    || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) {
-    node = node.expression;
-  }
-  return node;
-}
-
-// 事件使用应用记录的发生时间，不能依赖不同数据库的列默认值。
-function hasEventTime(insert: ts.CallExpression) {
-  const values = insert.parent;
-  if (!ts.isPropertyAccessExpression(values) || values.name.text !== 'values' || !ts.isCallExpression(values.parent)) return false;
-  const [input] = values.parent.arguments;
-  if (!input) return false;
-  const row = unwrapExpression(input);
-  return ts.isObjectLiteralExpression(row) && row.properties.some(field => {
-    if (ts.isShorthandPropertyAssignment(field)) return field.name.text === 'createdAt';
-    if (!ts.isPropertyAssignment(field)) return false;
-    const { name } = field;
-    if (!(ts.isIdentifier(name) || ts.isStringLiteral(name)) || name.text !== 'createdAt') return false;
-    const value = unwrapExpression(field.initializer);
-    return value.kind !== ts.SyntaxKind.NullKeyword
-      && !(ts.isIdentifier(value) && value.text === 'undefined')
-      && !(ts.isStringLiteralLike(value) && value.text === '');
-  });
-}
-
 function checkCalls(file: string, source: string, report: (pos: number, message: string) => void) {
   const surface = file.startsWith('src/server/proxy-core/surfaces/');
   const lock = file === 'scripts/runtime/runtime-state-async.mjs';
   const accounting = /^src\/server\/routes\/proxy\/(completions|embeddings|images|search|videos)\.ts$/.test(file);
   if (!lock && !file.startsWith('src/server/')) return;
-  if (!surface && !lock && !accounting && !/\b(returning|lastInsertRowid|events)\b/.test(source)) return;
+  if (!surface && !lock && !accounting && !/\b(returning|lastInsertRowid)\b/.test(source)) return;
   const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
   function visit(node: ts.Node) {
     if (ts.isIdentifier(node)) {
@@ -90,13 +63,6 @@ function checkCalls(file: string, source: string, report: (pos: number, message:
         const method = call.name.text;
         if (method === 'returning') report(call.getStart(), 'returning() 不能跨数据库使用');
         if (surface && method === 'text') report(call.getStart(), '使用 readRuntimeResponseText 处理上游解压和中断');
-        if (method === 'insert') {
-          const [table] = node.arguments;
-          if (table && (ts.isPropertyAccessExpression(table) ? table.name.text : table.getText()) === 'events'
-            && !hasEventTime(node)) {
-            report(call.getStart(), '写入事件时请显式提供 createdAt');
-          }
-        }
       }
     }
     ts.forEachChild(node, visit);

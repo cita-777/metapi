@@ -3,6 +3,7 @@ import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { sanitizeDisplayText, withAdminDataErrors } from './adminDataSupport.js';
 import { and, asc, eq } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { insertEvent } from './eventStore.js';
 import { forUpdate } from '../db/dialectQueries.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
 import { getAdapter } from './platforms/index.js';
@@ -137,10 +138,10 @@ export async function syncSiteAnnouncements(options?: { siteId?: number | null }
           siteId: site.id, sourceKey: announcement.sourceKey, firstSeenAt: seenAt, ...patch,
         }).run();
         const announcementId = requireInsertedRowId(inserted, `保存站点 #${site.id} 的公告失败`);
-        await tx.insert(schema.events).values({
+        await insertEvent(tx, {
           type: 'site_notice', title, message, level: announcement.level,
           relatedId: announcementId, relatedType: 'site_announcement', createdAt: seenAt,
-        }).run();
+        });
         return true;
       }), true);
       if (!created) {

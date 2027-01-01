@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { db, schema } from '../db/index.js';
+import { db } from '../db/index.js';
+import { insertEvent } from './eventStore.js';
 import { nowIso } from '../shared/dateTime.js';
 import { createBackgroundErrorReporter } from '../shared/errors.js';
 import { taskDisplayResult, taskDisplayText, taskErrorText } from './backgroundTaskPresentation.js';
@@ -124,14 +125,14 @@ type EventLevel = 'info' | 'warning' | 'error';
 
 async function appendTaskEvent(level: EventLevel, title: string, task: BackgroundTask) {
   try {
-    await db.insert(schema.events).values({
+    await insertEvent(db, {
       type: 'status',
       title,
       message: task.message,
       level,
       relatedType: 'task',
       createdAt: task.updatedAt,
-    }).run();
+    });
   } catch {
     console.warn(`[BackgroundTask] 任务 ${task.id} 的事件写入失败`);
   }

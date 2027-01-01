@@ -1,7 +1,7 @@
 import type { ZodType } from 'zod';
-import { db, schema } from '../db/index.js';
+import { db } from '../db/index.js';
+import { insertEvent } from './eventStore.js';
 import { createRateLimitCheck } from '../middleware/requestRateLimit.js';
-import { formatUtcSqlDateTime } from './localTimeService.js';
 
 const status = {
   INVALID_INPUT: 400, OLD_TOKEN_MISMATCH: 403, FORBIDDEN: 403, NOT_FOUND: 404,
@@ -47,8 +47,8 @@ export async function guardAdminOperation<T>(message: string, run: () => Promise
 
 export async function recordSettingsEvent(title: string, message: string, type: 'status' | 'token' = 'status', level: 'info' | 'warning' = 'info') {
   try {
-    await db.insert(schema.events).values({
-      type, title, message, level, relatedType: 'settings', createdAt: formatUtcSqlDateTime(new Date()),
-    }).run();
+    await insertEvent(db, {
+      type, title, message, level, relatedType: 'settings', createdAt: new Date(),
+    });
   } catch { /* 事件写入失败不能改变主操作的结果。 */ }
 }

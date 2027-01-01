@@ -7,6 +7,7 @@ import {
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { insertEvent } from './eventStore.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { mapWithConcurrency, withTimeout } from '../shared/async.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
@@ -339,13 +340,13 @@ async function syncOwner(owner: TokenOwner, activeOnly: boolean, signal?: AbortS
   if (result.status === 'synced') invalidateTokenRouterCache();
   try {
     const synced = result.status === 'synced';
-    await db.insert(schema.events).values({
-      type: 'token', relatedId: accountId, relatedType: 'account', createdAt: new Date().toISOString(),
+    await insertEvent(db, {
+      type: 'token', relatedId: accountId, relatedType: 'account', createdAt: new Date(),
       level: synced ? 'info' : result.status === 'failed' ? 'error' : 'warning',
       title: synced ? '令牌同步成功' : result.status === 'failed' ? '令牌同步失败' : '令牌同步跳过',
       message: synced ? `新增 ${result.created}，更新 ${result.updated}`
         + ('deferred' in result && result.deferred ? `，暂缓导入 ${result.deferred} 个` : '') : result.reason,
-    }).run();
+    });
   } catch { /* 事件记录不影响同步结果。 */ }
   return result;
 }

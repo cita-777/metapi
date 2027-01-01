@@ -15,6 +15,7 @@ import { forUpdate } from '../db/dialectQueries.js';
 import { usageInteger } from '../db/usageInteger.js';
 import { sanitizeDisplayText, utcSecondBoundary, withAdminDataErrors } from './adminDataSupport.js';
 import { formatUtcSqlDateTime, getResolvedTimeZone } from './localTimeService.js';
+import { eventTime } from './eventStore.js';
 import { syncSiteAnnouncements } from './siteAnnouncementService.js';
 import { getSiteAnnouncementListSelectFields, type SiteAnnouncementListRow } from './siteAnnouncementStore.js';
 import { platformForSearch } from './sitePlatformAliases.js';
@@ -43,13 +44,6 @@ export function readUnreadCounts() {
   }));
 }
 
-function timeFilters(column: typeof schema.events.createdAt | typeof schema.siteAnnouncements.firstSeenAt, query: EventQuery | AnnouncementQuery) {
-  return and(
-    query.from ? gte(column, utcSecondBoundary(query.from)) : undefined,
-    query.to ? lt(column, utcSecondBoundary(query.to)) : undefined,
-  );
-}
-
 function eventSearch(q: string) {
   const needle = `%${q.toLowerCase()}%`;
   const titles = matchCheckinEventTitles(q);
@@ -68,7 +62,8 @@ export function listEvents(input: EventQuery) {
     query.level && query.level !== 'all' ? eq(table.level, query.level) : undefined,
     query.read === undefined ? undefined : query.read ? eq(table.read, true) : unread('events'),
     query.q ? eventSearch(query.q) : undefined,
-    timeFilters(table.createdAt, query),
+    query.from ? gte(table.createdAt, eventTime(query.from)) : undefined,
+    query.to ? lt(table.createdAt, eventTime(query.to)) : undefined,
   );
   return transaction(async tx => {
     const items: EventRecord[] = await tx.select().from(table).where(condition)
@@ -127,7 +122,8 @@ function readAnnouncementPage(input: AnnouncementQuery) {
     query.read === undefined ? undefined : query.read ? isNotNull(table.readAt) : isNull(table.readAt),
     announcementStatus(query.status),
     query.q?.trim() ? announcementSearch(query.q.trim().toLowerCase()) : undefined,
-    timeFilters(table.firstSeenAt, query),
+    query.from ? gte(table.firstSeenAt, utcSecondBoundary(query.from)) : undefined,
+    query.to ? lt(table.firstSeenAt, utcSecondBoundary(query.to)) : undefined,
   );
   return transaction(async tx => {
     const rows = await tx.select(getSiteAnnouncementListSelectFields()).from(table)
