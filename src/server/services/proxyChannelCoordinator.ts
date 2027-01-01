@@ -1,4 +1,3 @@
-import assert from 'node:assert/strict';
 import { config } from '../config.js';
 import { combineRequestSignal } from '../proxy-core/logicalRequestLifecycle.js';
 import {
@@ -11,27 +10,19 @@ type StickyEntry = {
   expiresAtMs: number;
 };
 
-type ChannelWaiter = {
-  cancelled: boolean;
-  resolve: (result: AcquireProxyChannelLeaseResult) => void;
-  timer: ReturnType<typeof setTimeout> | null;
+type LeaseWaiter<Result> = {
+  signal: AbortSignal | undefined;
+  grant: (acquire: () => Result) => void;
 };
 
 type ChannelRuntimeState = {
   activeLeaseIds: Set<number>;
-  queue: ChannelWaiter[];
-};
-
-type SiteWaiter = {
-  cancelled: boolean;
-  maxConcurrency: number;
-  resolve: (result: AcquireProxySiteLeaseResult) => void;
-  timer: ReturnType<typeof setTimeout> | null;
+  queue: Set<LeaseWaiter<AcquireProxyChannelLeaseResult>>;
 };
 
 type SiteRuntimeState = {
   activeLeaseIds: Set<number>;
-  queue: SiteWaiter[];
+  queue: Set<LeaseWaiter<AcquireProxySiteLeaseResult> & { maxConcurrency: number }>;
 };
 
 export type ProxyChannelLoadSnapshot = {
@@ -149,23 +140,17 @@ function getOrCreateChannelRuntimeState(channelId: number): ChannelRuntimeState 
   if (!state) {
     state = {
       activeLeaseIds: new Set<number>(),
-      queue: [],
+      queue: new Set(),
     };
     channelRuntimeStates.set(channelId, state);
   }
   return state;
 }
 
-function pruneCancelledWaiters(state: ChannelRuntimeState): void {
-  if (state.queue.length <= 0) return;
-  state.queue = state.queue.filter((waiter) => !waiter.cancelled);
-}
-
 function maybeDeleteChannelRuntimeState(channelId: number): void {
   const state = channelRuntimeStates.get(channelId);
   if (!state) return;
-  pruneCancelledWaiters(state);
-  if (state.activeLeaseIds.size <= 0 && state.queue.length === 0) {
+  if (state.activeLeaseIds.size <= 0 && state.queue.size === 0) {
     channelRuntimeStates.delete(channelId);
   }
 }
@@ -173,24 +158,52 @@ function maybeDeleteChannelRuntimeState(channelId: number): void {
 function getOrCreateSiteRuntimeState(siteId: number): SiteRuntimeState {
   let state = siteRuntimeStates.get(siteId);
   if (!state) {
-    state = { activeLeaseIds: new Set<number>(), queue: [] };
+    state = { activeLeaseIds: new Set<number>(), queue: new Set() };
     siteRuntimeStates.set(siteId, state);
   }
   return state;
 }
 
-function pruneCancelledSiteWaiters(state: SiteRuntimeState): void {
-  if (state.queue.length <= 0) return;
-  state.queue = state.queue.filter((waiter) => !waiter.cancelled);
-}
-
 function maybeDeleteSiteRuntimeState(siteId: number): void {
   const state = siteRuntimeStates.get(siteId);
   if (!state) return;
-  pruneCancelledSiteWaiters(state);
-  if (state.activeLeaseIds.size <= 0 && state.queue.length === 0) {
+  if (state.activeLeaseIds.size <= 0 && state.queue.size === 0) {
     siteRuntimeStates.delete(siteId);
   }
+}
+
+function waitForLease<Result, Options extends { signal: AbortSignal | undefined }>(
+  queue: Set<LeaseWaiter<Result> & Options>,
+  options: Options,
+  timeout: Result & { status: 'timeout'; waitMs: number },
+  onCancel: () => void,
+): Promise<Result> {
+  const { signal } = options;
+  return new Promise<Result>((resolve, reject) => {
+    const remove = () => {
+      if (!queue.delete(waiter)) return false;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+      return true;
+    };
+    const cancel = () => {
+      if (!remove()) return;
+      onCancel();
+      if (signal?.aborted) reject(signal.reason);
+      else resolve(timeout);
+    };
+    const waiter = {
+      ...options,
+      grant(acquire: () => Result) {
+        if (remove()) resolve(acquire());
+      },
+    };
+    const timer = setTimeout(cancel, timeout.waitMs);
+    timer.unref();
+    queue.add(waiter);
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener('abort', cancel, { once: true });
+  });
 }
 
 function createNoopLease(channelId: number): ProxyChannelLease {
@@ -255,7 +268,6 @@ class ProxyChannelCoordinator {
   getActiveChannelIds(): number[] {
     const ids: number[] = [];
     for (const [channelId, state] of channelRuntimeStates.entries()) {
-      pruneCancelledWaiters(state);
       if (state.activeLeaseIds.size > 0) {
         ids.push(channelId);
       }
@@ -278,11 +290,8 @@ class ProxyChannelCoordinator {
       oauthProvider: input.accountOauthProvider,
     });
     const state = channelId > 0 ? channelRuntimeStates.get(channelId) : null;
-    if (state) {
-      pruneCancelledWaiters(state);
-    }
     const activeLeaseCount = state?.activeLeaseIds.size ?? 0;
-    const waitingCount = state?.queue.length ?? 0;
+    const waitingCount = state?.queue.size ?? 0;
     const denominator = concurrencyLimit > 0 ? concurrencyLimit : 1;
     return {
       channelId,
@@ -334,7 +343,6 @@ class ProxyChannelCoordinator {
     }
 
     const state = getOrCreateChannelRuntimeState(channelId);
-    pruneCancelledWaiters(state);
     if (state.activeLeaseIds.size < concurrencyLimit) {
       return {
         status: 'acquired',
@@ -342,45 +350,14 @@ class ProxyChannelCoordinator {
       };
     }
 
-    const waitMs = getChannelQueueWaitMs();
-    if (waitMs <= 0) {
-      return {
-        status: 'timeout',
-        waitMs: 0,
-      };
-    }
-
-    return await new Promise<AcquireProxyChannelLeaseResult>((resolve, reject) => {
-      const onAbort = () => {
-        waiter.cancelled = true;
-        if (waiter.timer) clearTimeout(waiter.timer);
-        waiter.timer = null;
-        pruneCancelledWaiters(state);
-        maybeDeleteChannelRuntimeState(channelId);
-        reject(signal?.reason);
-      };
-      const waiter: ChannelWaiter = {
-        cancelled: false,
-        resolve: (result) => {
-          signal?.removeEventListener('abort', onAbort);
-          resolve(result);
-        },
-        timer: null,
-      };
-      waiter.timer = setTimeout(() => {
-        waiter.cancelled = true;
-        waiter.timer = null;
-        pruneCancelledWaiters(state);
-        maybeDeleteChannelRuntimeState(channelId);
-        waiter.resolve({
-          status: 'timeout',
-          waitMs,
-        });
-      }, waitMs);
-      waiter.timer.unref();
-      state.queue.push(waiter);
-      signal?.addEventListener('abort', onAbort, { once: true });
-    });
+    const timeout: AcquireProxyChannelLeaseResult = { status: 'timeout', waitMs: getChannelQueueWaitMs() };
+    if (timeout.waitMs <= 0) return timeout;
+    return await waitForLease(
+      state.queue,
+      { signal },
+      timeout,
+      () => maybeDeleteChannelRuntimeState(channelId),
+    );
   }
 
   /**
@@ -401,7 +378,6 @@ class ProxyChannelCoordinator {
     }
 
     const state = getOrCreateSiteRuntimeState(siteId);
-    pruneCancelledSiteWaiters(state);
     if (state.activeLeaseIds.size < concurrencyLimit) {
       return {
         status: 'acquired',
@@ -409,49 +385,22 @@ class ProxyChannelCoordinator {
       };
     }
 
-    const waitMs = getChannelQueueWaitMs();
-    if (waitMs <= 0) {
-      return { status: 'timeout', waitMs: 0, scope: 'site' };
-    }
-
-    return await new Promise<AcquireProxySiteLeaseResult>((resolve, reject) => {
-      const onAbort = () => {
-        waiter.cancelled = true;
-        if (waiter.timer) clearTimeout(waiter.timer);
-        waiter.timer = null;
-        pruneCancelledSiteWaiters(state);
-        maybeDeleteSiteRuntimeState(siteId);
-        reject(signal?.reason);
-      };
-      const waiter: SiteWaiter = {
-        cancelled: false,
-        maxConcurrency: concurrencyLimit,
-        resolve: (result) => {
-          signal?.removeEventListener('abort', onAbort);
-          resolve(result);
-        },
-        timer: null,
-      };
-      waiter.timer = setTimeout(() => {
-        waiter.cancelled = true;
-        waiter.timer = null;
-        pruneCancelledSiteWaiters(state);
-        maybeDeleteSiteRuntimeState(siteId);
-        waiter.resolve({ status: 'timeout', waitMs, scope: 'site' });
-      }, waitMs);
-      waiter.timer.unref();
-      state.queue.push(waiter);
-      signal?.addEventListener('abort', onAbort, { once: true });
-    });
+    const timeout: AcquireProxySiteLeaseResult = { status: 'timeout', waitMs: getChannelQueueWaitMs(), scope: 'site' };
+    if (timeout.waitMs <= 0) return timeout;
+    return await waitForLease(
+      state.queue,
+      { signal, maxConcurrency: concurrencyLimit },
+      timeout,
+      () => maybeDeleteSiteRuntimeState(siteId),
+    );
   }
 
   getSiteLoadSnapshot(input: { siteId: number; maxConcurrency?: number | null }) {
     const siteId = Math.trunc(input.siteId);
     const concurrencyLimit = normalizeSiteConcurrencyLimit(input.maxConcurrency);
     const state = siteRuntimeStates.get(siteId);
-    if (state) pruneCancelledSiteWaiters(state);
     const activeLeaseCount = state?.activeLeaseIds.size ?? 0;
-    const waitingCount = state?.queue.length ?? 0;
+    const waitingCount = state?.queue.size ?? 0;
     const denominator = concurrencyLimit > 0 ? concurrencyLimit : 1;
     return {
       siteId,
@@ -551,28 +500,25 @@ class ProxyChannelCoordinator {
   private drainQueue(channelId: number): void {
     const state = channelRuntimeStates.get(channelId);
     if (!state) return;
-    pruneCancelledWaiters(state);
     const concurrencyLimit = Math.max(0, Math.trunc(config.proxySessionChannelConcurrencyLimit));
-    while (state.activeLeaseIds.size < concurrencyLimit && state.queue.length > 0) {
-      const waiter = state.queue.shift();
-      assert(waiter);
-      if (waiter.timer) clearTimeout(waiter.timer);
-      waiter.timer = null;
-      waiter.resolve({
+    for (const waiter of state.queue) {
+      if (state.activeLeaseIds.size >= concurrencyLimit) break;
+      // 更早注册的 abort 监听器可能同步释放租约，当前等待者的监听器还没来得及出队。
+      if (waiter.signal?.aborted) continue;
+      waiter.grant(() => ({
         status: 'acquired',
         lease: this.createTrackedLease(channelId, state),
-      });
+      }));
     }
   }
 
   private drainSiteQueue(siteId: number, state: SiteRuntimeState): void {
-    pruneCancelledSiteWaiters(state);
-    const waiter = state.queue.at(0);
-    if (!waiter || state.activeLeaseIds.size >= waiter.maxConcurrency) return;
-    state.queue.shift();
-    if (waiter.timer) clearTimeout(waiter.timer);
-    waiter.timer = null;
-    waiter.resolve({ status: 'acquired', lease: this.createTrackedSiteLease(siteId, state) });
+    for (const waiter of state.queue) {
+      if (waiter.signal?.aborted) continue;
+      if (state.activeLeaseIds.size >= waiter.maxConcurrency) return;
+      waiter.grant(() => ({ status: 'acquired', lease: this.createTrackedSiteLease(siteId, state) }));
+      return;
+    }
   }
 }
 
