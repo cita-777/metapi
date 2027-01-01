@@ -1,8 +1,15 @@
-import { createRouteApp, getRequiredRow, migrateTestDb, parseStoredJson } from '../test-fixtures/tempDb.js';
+import '../test-fixtures/isolatedDb.js';
+import { createRouteApp, getRequiredRow, parseStoredJson } from '../test-fixtures/tempDb.js';
 import { deferNextFetch, fetchMock } from '../test-fixtures/undiciMock.js';
 import { eq, sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MANUAL_CHECKIN_MESSAGES } from './alertRules.js';
+import { db, schema, switchRuntimeDatabase } from '../db/index.js';
+import { checkinAccount, checkinAll, readCheckinTargets, runCheckinBatch, withCheckinClaims } from './checkinService.js';
+import { refreshBalance } from './balanceService.js';
+import { waitForBackgroundTaskCompletion } from './backgroundTaskService.js';
+import { adminHttpRoutes } from '../routes/api/adminHttp.js';
+import { registerAdminRpc } from '../trpc/index.js';
 
 const relogin = vi.hoisted(() => vi.fn());
 vi.mock('./accountAutoRelogin.js', () => ({ tryAutoRelogin: relogin }));
@@ -12,21 +19,14 @@ const url = 'https://panel.example.test';
 const accessToken = `nap_${'B'.repeat(43)}`;
 const profile = { id: 123, status: 1, quota_per_unit: 500_000, quota: 4_000_000, today_income: 0 };
 const ready = { enabled: true, stats: { checked_in_today: false } };
-let database: typeof import('../db/index.js');
-let checkinAccount: typeof import('./checkinService.js').checkinAccount;
-let checkinAll: typeof import('./checkinService.js').checkinAll;
 let app: Awaited<ReturnType<typeof createRouteApp>>;
-let refreshBalance: typeof import('./balanceService.js').refreshBalance;
 
 beforeAll(async () => {
-  database = await migrateTestDb();
-  ({ checkinAccount, checkinAll } = await import('./checkinService.js'));
-  ({ refreshBalance } = await import('./balanceService.js'));
-  app = await createRouteApp((await import('../routes/api/adminHttp.js')).adminHttpRoutes, (await import('../trpc/index.js')).registerAdminRpc);
+  await switchRuntimeDatabase('sqlite', '');
+  app = await createRouteApp(adminHttpRoutes, registerAdminRpc);
 });
 
 async function triggerManual(accountId: number) {
-  const { waitForBackgroundTaskCompletion } = await import('./backgroundTaskService.js');
   const response = await app.inject({ method: 'POST', url: '/api/trpc/checkin.trigger', payload: { accountId } });
   expect(response.statusCode).toBe(200);
   return waitForBackgroundTaskCompletion(response.json().result.data.taskId);
@@ -35,14 +35,12 @@ async function triggerManual(accountId: number) {
 beforeEach(async () => {
   fetchMock.mockReset();
   relogin.mockReset().mockResolvedValue({ accessToken: 'replacement', platformUserId: 123 });
-  const { db, schema } = database;
   await db.delete(schema.checkinLogs).run();
   await db.delete(schema.events).run();
   await db.delete(schema.sites).run();
 });
 
 async function fixture(platformUserId: unknown = 123, token = accessToken) {
-  const { db, schema } = database;
   const site = await db.insert(schema.sites).values({ name: 'fixture', platform: 'new-api', url }).returning().get();
   const account = await db.insert(schema.accounts).values({
     siteId: site.id, username: 'test_123', accessToken: token, balance: 1, lastBalanceRefresh: new Date().toISOString(),
@@ -99,7 +97,6 @@ describe('New API 站点级令牌的签到与余额', () => {
 
   it('没有保存用户 ID 时允许查余额，不将用户名推断值当作绑定身份', async () => {
     const account = await fixture();
-    const { db, schema } = database;
     await db.update(schema.accounts).set({ extraConfig: JSON.stringify({ credentialMode: 'session' }) })
       .where(eq(schema.accounts.id, account.id)).run();
     ok({ ...profile, id: 456 });
@@ -126,7 +123,6 @@ describe('New API 站点级令牌的签到与余额', () => {
   });
 
   it.each(['cron', 'interval'] as const)('%s 批次首个账号写入失败后不再查余额，同站下个账号照常完成', async (scheduleMode) => {
-    const { db, schema } = database;
     const account = await fixture();
     const before = await account.current();
     const other = await account.addConnection();
@@ -158,7 +154,6 @@ describe('New API 站点级令牌的签到与余额', () => {
 
   it.each(['cron', 'interval'] as const)('%s 模式下，关闭自动签到的连接可以手动签到，批量任务仍跳过', async (scheduleMode) => {
     const account = await fixture();
-    const { db, schema } = database;
     await db.update(schema.accounts).set({ checkinEnabled: false }).where(eq(schema.accounts.id, account.id)).run();
     expect(await checkinAll({ scheduleMode })).toEqual([]);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -183,7 +178,6 @@ describe('New API 站点级令牌的签到与余额', () => {
 
   it.each(['cron', 'interval'] as const)('旧调用仅传 %s 时仍按自动任务检查已关闭的开关', async (scheduleMode) => {
     const account = await fixture();
-    const { db, schema } = database;
     await db.update(schema.accounts).set({ checkinEnabled: false }).where(eq(schema.accounts.id, account.id)).run();
     readyToClaim();
     await checkinAccount(account.id, { scheduleMode });
@@ -193,7 +187,6 @@ describe('New API 站点级令牌的签到与余额', () => {
 
   it.each(['manual', 'batch'])('%s 读取状态期间关闭自动签到时不再提交', async (trigger) => {
     const account = await fixture();
-    const { db, schema } = database;
     ok(profile);
     const status = deferNextFetch();
     const pending = trigger === 'batch'
@@ -209,7 +202,6 @@ describe('New API 站点级令牌的签到与余额', () => {
 
   it.each(['开关', '请求头'])('自动签到被%s变更拦下后，后来的手动调用重新核对绑定身份并领取一次', async (change) => {
     const account = await fixture();
-    const { db, schema } = database;
     ok(profile);
     const status = deferNextFetch();
     const batch = checkinAccount(account.id, { scheduleMode: 'cron', skipEvent: true });
@@ -231,7 +223,6 @@ describe('New API 站点级令牌的签到与余额', () => {
   });
 
   it.each(['原会话', '重登', '通知失败'])('旧会话读取状态期间关闭自动签到，只有后来加入的手动调用可以提交（%s）', async mode => {
-    const { db, schema } = database;
     const account = await fixture(123, 'session=legacy');
     const renew = mode === '重登';
     if (mode === '通知失败') {
@@ -272,7 +263,6 @@ describe('New API 站点级令牌的签到与余额', () => {
 
   it('冲突行使用通用签到状态，读取期间修改站点设置则不提交', async () => {
     const account = await fixture();
-    const { db, schema } = database;
     await db.update(schema.sites).set({ platform: ' AnyRouter ' }).run();
     await db.insert(schema.sites).values({ name: 'same', platform: 'new-api', url }).run();
     ok(profile);
@@ -310,7 +300,6 @@ describe('New API 站点级令牌的签到与余额', () => {
 
   it('批量签到先提交时，加入的手动调用共用一次领取和一条脱敏账号事件', async () => {
     const account = await fixture();
-    const { db, schema } = database;
     readyToClaim();
     const claim = deferNextFetch();
     ok(profile);
@@ -333,7 +322,6 @@ describe('New API 站点级令牌的签到与余额', () => {
   });
 
   it.each(['同一连接', '同用户另一连接'])('提交期间变更站点地址，%s在新地址独立签到', async (mode) => {
-    const { db, schema } = database;
     const account = await fixture();
     const next = mode === '同一连接' ? account : await account.addConnection();
     readyToClaim();
@@ -360,7 +348,6 @@ describe('New API 站点级令牌的签到与余额', () => {
 
   it.each([true, false])('历史重试读取状态期间换绑，即使原身份今天已签到也不报告成功（%s）', async checked => {
     const account = await fixture();
-    const { db, schema } = database;
     const { siteId } = await account.current();
     await db.insert(schema.checkinLogs).values({
       accountId: account.id, status: 'failed', identitySnapshot: JSON.stringify({
@@ -377,7 +364,6 @@ describe('New API 站点级令牌的签到与余额', () => {
     await waiting.started;
     await db.update(schema.accounts).set({ identityRevision: 2, accessToken: 'replacement' }).run();
     waiting.respond(Response.json({ success: true, data: { enabled: true, stats: { checked_in_today: checked } } }));
-    const { waitForBackgroundTaskCompletion } = await import('./backgroundTaskService.js');
     const task = await waitForBackgroundTaskCompletion(response.json().result.data.taskId);
     expect(task?.result).toMatchObject({ results: [{ accountId: account.id, status: 'skipped' }] });
     expect(submitted()).toHaveLength(0);
@@ -386,7 +372,6 @@ describe('New API 站点级令牌的签到与余额', () => {
 
   it.each([123, 456])('读取状态期间更换令牌绑定 %s，旧请求不再提交，新的签到也不复用旧请求', async (id) => {
     const account = await fixture();
-    const { db, schema } = database;
     ok(profile);
     const waiting = deferNextFetch();
     const old = checkinAccount(account.id);
@@ -411,7 +396,6 @@ describe('New API 站点级令牌的签到与余额', () => {
 
   it.each([123, 456])('同站另一连接仍须核对身份，只有确认同一用户才合并在途领取（返回 ID %s）', async (id) => {
     const account = await fixture();
-    const { db, schema } = database;
     const other = await account.addConnection('expired');
     readyToClaim();
     const claim = deferNextFetch();
@@ -447,8 +431,6 @@ describe('New API 站点级令牌的签到与余额', () => {
 
   it.each(['成功', '未确认'])('同用户另一连接已提交且结果%s，迟到的未签状态和随后加入批次的手动请求都不重发', async outcome => {
     const account = await fixture();
-    const { db, schema } = database;
-    const { readCheckinTargets, runCheckinBatch, withCheckinClaims } = await import('./checkinService.js');
     const other = await account.addConnection();
     const success = outcome === '成功';
     ok(profile);
@@ -485,7 +467,6 @@ describe('New API 站点级令牌的签到与余额', () => {
 
   it('提交方令牌过期时，另一连接单独记录未确认结果并保留重试资格', async () => {
     const account = await fixture();
-    const { db, schema } = database;
     const other = await account.addConnection();
     readyToClaim();
     const claim = deferNextFetch();

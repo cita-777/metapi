@@ -1,20 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withConfig } from '../test-fixtures/withConfig.js';
+import { config } from '../config.js';
+import * as scheduler from './checkinScheduler.js';
 
-const cronStopMock = vi.fn();
-const scheduleMock = vi.fn((_cronExpr: string, _task: () => Promise<void>) => ({
-  stop: cronStopMock,
-}));
-const validateMock = vi.fn(() => true);
-const allMock = vi.fn();
-const rowsMock = vi.fn();
-const reminderMock = vi.fn();
+const { cronStopMock, scheduleMock, allMock, rowsMock, reminderMock } = vi.hoisted(() => {
+  const cronStopMock = vi.fn();
+  return {
+    cronStopMock,
+    scheduleMock: vi.fn((_cronExpr: string, _task: () => Promise<void>) => ({ stop: cronStopMock })),
+    allMock: vi.fn(),
+    rowsMock: vi.fn(),
+    reminderMock: vi.fn(),
+  };
+});
 
-vi.mock('node-cron', () => ({
-  default: {
-    schedule: scheduleMock,
-    validate: validateMock,
-  },
-}));
+vi.mock('node-cron', () => ({ default: { schedule: scheduleMock, validate: () => true } }));
 
 vi.mock('../db/index.js', () => {
   const queryChain = {
@@ -37,35 +37,28 @@ vi.mock('../db/index.js', () => {
   };
 });
 
-vi.mock('./checkinService.js', () => ({
-  checkinAll: (...args: unknown[]) => allMock(...args),
-}));
-
-vi.mock('./manualCheckinReminderService.js', () => ({
-  sendDailyManualCheckinReminder: (...args: unknown[]) => reminderMock(...args),
-}));
+vi.mock('./checkinService.js', () => ({ checkinAll: allMock }));
+vi.mock('./manualCheckinReminderService.js', () => ({ sendDailyManualCheckinReminder: reminderMock }));
 
 describe('checkinScheduler', () => {
   beforeEach(() => {
+    withConfig({ checkinEnabled: true, checkinScheduleMode: 'cron', checkinCron: '0 8 * * *', checkinIntervalHours: 6 });
     vi.useFakeTimers();
     cronStopMock.mockReset();
     scheduleMock.mockClear();
-    validateMock.mockClear();
     allMock.mockReset().mockResolvedValue([]);
     rowsMock.mockReset().mockReturnValue([]);
     reminderMock.mockReset().mockResolvedValue(undefined);
   });
 
-  afterEach(async () => {
-    const scheduler = await import('./checkinScheduler.js');
+  afterEach(() => {
     scheduler.__resetCheckinSchedulerForTests();
     vi.useRealTimers();
   });
 
-  it('switches from cron mode to interval mode and back', async () => {
-    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
-    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
-    const scheduler = await import('./checkinScheduler.js');
+  it('switches from cron mode to interval mode and back', () => {
+    using setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    using clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
 
     scheduler.updateCheckinSchedule({
       mode: 'cron',
@@ -91,7 +84,6 @@ describe('checkinScheduler', () => {
   });
 
   it('checks for a reminder only after the scheduled cron account checks finish', async () => {
-    const scheduler = await import('./checkinScheduler.js');
     let complete!: (value: unknown[]) => void;
     allMock.mockReturnValue(new Promise<unknown[]>((resolve) => { complete = resolve; }));
     scheduler.updateCheckinSchedule({ mode: 'cron', cronExpr: '0 8 * * *' });
@@ -105,7 +97,6 @@ describe('checkinScheduler', () => {
   });
 
   it('checks for a reminder after a completed interval pass, not on each empty poll', async () => {
-    const scheduler = await import('./checkinScheduler.js');
     rowsMock.mockReturnValue([{ accounts: { id: 1, checkinEnabled: true, status: 'active' }, sites: { status: 'active' } }]);
     allMock.mockResolvedValue([{ accountId: 1, result: { success: true, skipped: true } }]);
     scheduler.updateCheckinSchedule({ mode: 'interval', intervalHours: 6 });
@@ -116,7 +107,6 @@ describe('checkinScheduler', () => {
   });
 
   it('间隔签到在读取账号失败后仍执行下一次轮询', async () => {
-    const scheduler = await import('./checkinScheduler.js');
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       rowsMock.mockRejectedValueOnce(new Error('private query'));
@@ -130,8 +120,7 @@ describe('checkinScheduler', () => {
     }
   });
 
-  it('selects due accounts from the last successful checkin time', async () => {
-    const scheduler = await import('./checkinScheduler.js');
+  it('selects due accounts from the last successful checkin time', () => {
     const now = new Date('2026-03-20T12:00:00.000Z');
 
     expect(scheduler.selectDueIntervalCheckinAccountIds([
@@ -140,9 +129,8 @@ describe('checkinScheduler', () => {
       { id: 3, lastCheckinAt: '2026-03-20T06:30:00.000Z' },
     ], 6, now)).toEqual([1, 2]);
   });
+
   it('stops automatic cron and interval triggers when globally disabled and recreates only one schedule', async () => {
-    const scheduler = await import('./checkinScheduler.js');
-    const { config } = await import('../config.js');
     scheduler.updateCheckinSchedule({ mode: 'cron', cronExpr: '0 8 * * *' });
     const staleCronCallback = scheduleMock.mock.calls[0][1];
     config.checkinEnabled = false;
@@ -153,5 +141,4 @@ describe('checkinScheduler', () => {
     scheduler.updateCheckinSchedule({ mode: 'cron', cronExpr: '0 8 * * *' });
     expect(scheduleMock).toHaveBeenCalledTimes(2);
   });
-
 });

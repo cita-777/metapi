@@ -1,9 +1,14 @@
-import { createRouteApp, getRequiredRow, migrateTestDb, parseStoredJson } from '../test-fixtures/tempDb.js';
+import '../test-fixtures/isolatedDb.js';
+import { createRouteApp, getRequiredRow, parseStoredJson } from '../test-fixtures/tempDb.js';
 import { createServer, type ServerResponse } from 'node:http';
 import type { FastifyInstance } from 'fastify';
 import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, assert, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { CheckinPresetDefinition } from './checkinPresets/catalogue.js';
+import { db, schema, switchRuntimeDatabase } from '../db/index.js';
+import { checkinAccount } from './checkinService.js';
+import { adminHttpRoutes } from '../routes/api/adminHttp.js';
+import { detectSiteCheckin, __getPendingCheckinDetectionCountForTests } from './checkinDetectionService.js';
 
 const notify = vi.hoisted(() => vi.fn());
 vi.mock('./notifyService.js', () => ({ sendNotification: notify }));
@@ -25,8 +30,6 @@ function json(res: ServerResponse, body: unknown, status = 200) {
 }
 
 describe('check-in detection through real SQLite, HTTP and management routes', { timeout: 20_000 }, () => {
-  let database: typeof import('../db/index.js');
-  let checkinAccount: typeof import('./checkinService.js').checkinAccount;
   let app: FastifyInstance;
   let baseUrl: string;
   let reply: (res: ServerResponse, path: string, method: string, auth?: string) => void;
@@ -36,9 +39,8 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     reply(res, req.url!, req.method!, req.headers.authorization);
   });
   beforeAll(async () => {
-    database = await migrateTestDb();
-    ({ checkinAccount } = await import('./checkinService.js'));
-    app = await createRouteApp((await import('../routes/api/adminHttp.js')).adminHttpRoutes);
+    await switchRuntimeDatabase('sqlite', '');
+    app = await createRouteApp(adminHttpRoutes);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('localhost server unavailable');
@@ -50,20 +52,18 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     reply = (res) => json(res, { menu: [{ url: '/lottery' }], private: 'do-not-store' });
   });
   afterEach(async () => {
-    await database.db.delete(database.schema.sites).run();
+    await db.delete(schema.sites).run();
   });
   afterAll(async () => {
     if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
   });
   async function seed(setting = 'auto', extraConfig?: string, token = 'fixture-session') {
-    const { db, schema } = database;
     const site = await db.insert(schema.sites).values({ name: '检测站点', url: baseUrl, platform: 'sub2api', checkinPreset: setting,
       customHeaders: JSON.stringify({ 'x-checkin-test': 'configured' }) }).returning().get();
     const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: token, extraConfig }).returning().get();
     return { site, account };
   }
   async function stored(id: number) {
-    const { db, schema } = database;
     const site = await getRequiredRow(db.select().from(schema.sites).where(eq(schema.sites.id, id)));
     return site.checkinDetection ? JSON.parse(site.checkinDetection) : null;
   }
@@ -112,7 +112,7 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     expect(await stored(site.id)).toEqual({
       state, detectedAt: expect.any(String), accountId: account.id,
     });
-    const row = await getRequiredRow(database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, account.id)));
+    const row = await getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)));
     expect(parseStoredJson(row.extraConfig)).toMatchObject({ runtimeHealth: { reason: expect.stringContaining('签到检测') } });
     expect(JSON.stringify({ result, detection: await stored(site.id), notifications: notify.mock.calls })).not.toMatch(/do-not-store|fixture-session/);
     expect(notify.mock.calls.filter((call) => call[2] === 'warning')).toHaveLength(state === 'temporary_failure' ? 0 : 1);
@@ -148,7 +148,6 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     };
     const running = checkinAccount(account.id);
     await started.promise;
-    const { detectSiteCheckin, __getPendingCheckinDetectionCountForTests } = await import('./checkinDetectionService.js');
     const management = [detectSiteCheckin(site.id, { force: true }), detectSiteCheckin(site.id, { force: true })];
     try { await vi.waitFor(() => expect(__getPendingCheckinDetectionCountForTests()).toBe(2)); }
     finally { release(); await Promise.all([running, ...management]); }
@@ -194,7 +193,6 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
   });
   it('uses the first active session account, excluding API-key-only and empty-token accounts', async () => {
     const { site } = await seed('auto', JSON.stringify({ credentialMode: 'apikey' }));
-    const { db, schema } = database;
     await db.insert(schema.accounts).values([
       { siteId: site.id, accessToken: 'expired-session', status: 'expired' },
       { siteId: site.id, accessToken: '   ' },
@@ -213,7 +211,7 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     expect(requests).toEqual([]);
     expect((await detect(site.id)).json()).toMatchObject({ state: 'needs_login', accountId: null });
     expect(requests).toEqual([]);
-    await database.db.update(database.schema.accounts).set({ extraConfig: null }).where(eq(database.schema.accounts.id, account.id)).run();
+    await db.update(schema.accounts).set({ extraConfig: null }).where(eq(schema.accounts.id, account.id)).run();
     reply = (res) => json(res, {}, 503);
     await detect(site.id);
     expect(await stored(site.id)).toMatchObject({ state: 'temporary_failure' });
@@ -300,9 +298,9 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
   });
   it.each(['auto', proId])('does not claim on a %s mismatch without a replacement match', async (setting) => {
     const { site, account } = await seed(setting);
-    await database.db.update(database.schema.sites).set({ checkinDetection: JSON.stringify({
+    await db.update(schema.sites).set({ checkinDetection: JSON.stringify({
       state: 'matched', presetId: proId, accountId: account.id, detectedAt: new Date().toISOString(),
-    }) }).where(eq(database.schema.sites.id, site.id)).run();
+    }) }).where(eq(schema.sites.id, site.id)).run();
     const result = await checkinAccount(account.id);
     if (setting === 'auto') {
       expect(result.status).toBe('skipped');
@@ -356,9 +354,9 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
 
   it('replaces a stale automatic preset and claims only through the new match', async () => {
     const { site, account } = await seed();
-    await database.db.update(database.schema.sites).set({ checkinDetection: JSON.stringify({
+    await db.update(schema.sites).set({ checkinDetection: JSON.stringify({
       state: 'matched', presetId: proId, accountId: account.id, detectedAt: new Date().toISOString(),
-    }) }).where(eq(database.schema.sites.id, site.id)).run();
+    }) }).where(eq(schema.sites.id, site.id)).run();
     const replacementId = 'sub2api-tokenstation-activity';
     reply = (res, path, method) => {
       if (path === '/panel/api/v1/user/check-in/status' && method === 'GET') {
@@ -384,9 +382,9 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     expect((await detect(999999)).statusCode).toBe(404);
     expect((await app.inject({ method: 'POST', url: '/api/sites/no/checkin-detections' })).statusCode).toBe(400);
     const { site } = await seed();
-    await database.db.update(database.schema.sites).set({ status: 'disabled' }).where(eq(database.schema.sites.id, site.id)).run();
+    await db.update(schema.sites).set({ status: 'disabled' }).where(eq(schema.sites.id, site.id)).run();
     expect((await detect(site.id)).statusCode).toBe(422);
-    await database.db.update(database.schema.sites).set({ status: 'active', platform: 'new-api' }).where(eq(database.schema.sites.id, site.id)).run();
+    await db.update(schema.sites).set({ status: 'active', platform: 'new-api' }).where(eq(schema.sites.id, site.id)).run();
     expect((await detect(site.id)).statusCode).toBe(422);
     expect(requests).toEqual([]);
   });
@@ -408,10 +406,9 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
       else json(res, {});
     };
     const { site, account } = await seed();
-    const second = await database.db.insert(database.schema.accounts).values({ siteId: site.id, accessToken: 'second-session' }).returning().get();
+    const second = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'second-session' }).returning().get();
     const running = checkinAccount(second.id);
     await firstRequest;
-    const { __getPendingCheckinDetectionCountForTests } = await import('./checkinDetectionService.js');
     const detecting = Promise.resolve(detect(site.id));
     try { await vi.waitFor(() => expect(__getPendingCheckinDetectionCountForTests()).toBe(2)); }
     finally { release(); await Promise.all([running, detecting]); }
@@ -439,7 +436,6 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     ['提交被拒', '地址', 200], ['提交后核验', '地址', 200],
     ['提交前核验', '凭据', 200], ['提交后核验', '凭据', 503], ['提交后核验', '身份', 200],
   ] as const)('%s时续期期间变更%s（HTTP %i），只保留已确认的签到回执', async (stage, change, status) => {
-    const { db, schema } = database;
     const { site, account } = await seed(stage === '自动检测' ? 'auto' : proId, JSON.stringify({
       sub2apiAuth: { refreshToken: 'fixture-refresh' }, runtimeHealth: { state: 'degraded', reason: '原状态' },
     }));
@@ -484,7 +480,6 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
   it.each([
     ['已签到', null], ['核验成功', 'verified'], ['核验未完成', 'unverified'], ['结果未知', null],
   ] as const)('提交后平台变更且%s，不重发领取或更新连接', async (state, verificationState) => {
-    const { db, schema } = database;
     const { site, account } = await seed(proId);
     const pending = Promise.withResolvers<ServerResponse>();
     let submitted = false;
@@ -518,7 +513,7 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     const { site, account } = await seed('auto', JSON.stringify({
       sub2apiAuth: { refreshToken: 'refresh-1', tokenExpiresAt: expiredAt },
     }));
-    await database.db.update(database.schema.accounts).set({ status: accountStatus }).where(eq(database.schema.accounts.id, account.id)).run();
+    await db.update(schema.accounts).set({ status: accountStatus }).where(eq(schema.accounts.id, account.id)).run();
     let refreshes = 0;
     let balance = 10;
     reply = (res, path, method, auth) => {
@@ -575,9 +570,9 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     expect(notify).toHaveBeenCalledTimes(1);
 
     // Renew credentials: next run recovers automatically without manual re-detect.
-    await database.db.update(database.schema.accounts)
+    await db.update(schema.accounts)
       .set({ accessToken: 'renewed-session' })
-      .where(eq(database.schema.accounts.id, account.id))
+      .where(eq(schema.accounts.id, account.id))
       .run();
     const recovered = await checkinAccount(account.id);
     expect(recovered).toMatchObject({ success: true, status: 'success', reward: '5' });
@@ -590,8 +585,8 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     reply = (res) => {
       if (!changed) {
         changed = true;
-        void database.db.update(database.schema.accounts).set({ extraConfig: JSON.stringify({ proxyUrl: 'http://127.0.0.1:1' }) })
-          .where(eq(database.schema.accounts.id, account.id)).run().then(() => json(res, { message: 'Cloudflare challenge' }, 403));
+        void db.update(schema.accounts).set({ extraConfig: JSON.stringify({ proxyUrl: 'http://127.0.0.1:1' }) })
+          .where(eq(schema.accounts.id, account.id)).run().then(() => json(res, { message: 'Cloudflare challenge' }, 403));
       } else json(res, { message: 'Cloudflare challenge' }, 403);
     };
     expect((await detect(site.id)).json()).toMatchObject({ state: 'temporary_failure' });
@@ -605,9 +600,9 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     reply = (res) => {
       if (changed) { json(res, { message: 'Cloudflare challenge' }, 403); return; }
       changed = true;
-      void database.db.update(database.schema.accounts)
+      void db.update(schema.accounts)
         .set(change)
-        .where(eq(database.schema.accounts.id, account.id)).run()
+        .where(eq(schema.accounts.id, account.id)).run()
         .then(() => json(res, { message: 'Cloudflare challenge' }, 403));
     };
     expect((await detect(site.id)).json()).toMatchObject({ state: 'temporary_failure' });
@@ -617,8 +612,7 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
 
   it('keeps an account refresh callback separate when queued management reselects another account', async () => {
     const { site, account } = await seed('auto', JSON.stringify({ sub2apiAuth: { refreshToken: 'refresh-A' } }), 'account-A');
-    const second = await database.db.insert(database.schema.accounts).values({ siteId: site.id, accessToken: 'account-B' }).returning().get();
-    const { detectSiteCheckin, __getPendingCheckinDetectionCountForTests } = await import('./checkinDetectionService.js');
+    const second = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'account-B' }).returning().get();
     const started = Promise.withResolvers<void>();
     let release!: () => void;
     let held = false;
@@ -636,7 +630,7 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
       await vi.waitFor(() => expect(__getPendingCheckinDetectionCountForTests()).toBe(2));
       managed = detectSiteCheckin(site.id, { accountId: account.id, force: true, refreshSession: refresh });
       await vi.waitFor(() => expect(__getPendingCheckinDetectionCountForTests()).toBe(3));
-      await database.db.update(database.schema.accounts).set({ status: 'expired' }).where(eq(database.schema.accounts.id, account.id)).run();
+      await db.update(schema.accounts).set({ status: 'expired' }).where(eq(schema.accounts.id, account.id)).run();
     } finally { release(); await Promise.all([first, management, managed]); }
     expect(await management).toMatchObject({ success: true, detection: { accountId: second.id } });
     expect(await managed).toMatchObject({ success: true, detection: { accountId: account.id } });
@@ -646,7 +640,7 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
 
   it.each(['cron', 'interval'] as const)('does not submit scheduled %s claims after opting out', async (scheduleMode) => {
     const { account } = await seed(proId);
-    await database.db.update(database.schema.accounts).set({ checkinEnabled: false }).where(eq(database.schema.accounts.id, account.id)).run();
+    await db.update(schema.accounts).set({ checkinEnabled: false }).where(eq(schema.accounts.id, account.id)).run();
     reply = (res, path) => path.endsWith(paths[2]) ? json(res, proStatus) : res.writeHead(404).end();
     await checkinAccount(account.id, { scheduleMode });
     expect(requests.some((entry) => entry.method === 'POST')).toBe(false);
@@ -659,8 +653,8 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
       if (!changed) {
         changed = true;
         void (async () => {
-          await database.db.update(database.schema.sites).set({ url: baseUrl + '/changed' }).where(eq(database.schema.sites.id, site.id)).run();
-          await database.db.update(database.schema.accounts).set({ extraConfig: JSON.stringify({ sub2apiAuth: { refreshToken: 'new-refresh' } }) }).where(eq(database.schema.accounts.id, account.id)).run();
+          await db.update(schema.sites).set({ url: baseUrl + '/changed' }).where(eq(schema.sites.id, site.id)).run();
+          await db.update(schema.accounts).set({ extraConfig: JSON.stringify({ sub2apiAuth: { refreshToken: 'new-refresh' } }) }).where(eq(schema.accounts.id, account.id)).run();
           json(res, { message: 'Unauthorized' }, 401);
         })();
       } else json(res, { message: 'Unauthorized' }, 401);

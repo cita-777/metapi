@@ -1,10 +1,17 @@
-import { createRouteApp, migrateTestDb, parseStoredJson } from '../test-fixtures/tempDb.js';
+import '../test-fixtures/isolatedDb.js';
+import { createRouteApp, parseStoredJson } from '../test-fixtures/tempDb.js';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   checkinTaskResultSchema, listCheckinLogsPageSchema, listCheckinLogsQuerySchema,
 } from '../../shared/checkinAdminContracts.js';
+import { db, schema, switchRuntimeDatabase } from '../db/index.js';
+import * as tasks from './backgroundTaskService.js';
+import * as commands from './checkinAdminService.js';
+import { listCheckinLogs } from './checkinLogQueryService.js';
+import { checkinAccount, checkinAll } from './checkinService.js';
+import { registerAdminRpc } from '../trpc/index.js';
 
 const adapter = vi.hoisted(() => ({ checkin: vi.fn(), supportsCheckin: true }));
 const updateSchedule = vi.hoisted(() => vi.fn());
@@ -16,18 +23,8 @@ vi.mock('./checkinScheduler.js', () => ({
   updateCheckinSchedule: updateSchedule, updateBalanceRefreshCron: vi.fn(), updateLogCleanupSettings: vi.fn(),
 }));
 
-let database: typeof import('../db/index.js');
-let commands: typeof import('./checkinAdminService.js');
-let tasks: typeof import('./backgroundTaskService.js');
-let listCheckinLogs: typeof import('./checkinLogQueryService.js').listCheckinLogs;
-beforeAll(async () => {
-  database = await migrateTestDb();
-  tasks = await import('./backgroundTaskService.js');
-  commands = await import('./checkinAdminService.js');
-  ({ listCheckinLogs } = await import('./checkinLogQueryService.js'));
-});
+beforeAll(() => switchRuntimeDatabase('sqlite', ''));
 beforeEach(async () => {
-  const { db, schema } = database;
   adapter.checkin.mockReset();
   sendNotification.mockClear();
   updateSchedule.mockReset();
@@ -80,7 +77,6 @@ describe('签到执行与观察', () => {
     }
     expect(adapter.checkin).toHaveBeenCalledOnce();
     expect(tasks.listBackgroundTasks()).toHaveLength(2);
-    const { db, schema } = database;
     const events = await db.select().from(schema.events).where(eq(schema.events.type, 'checkin')).all();
     expect(events).toHaveLength(2);
     expect(events).toEqual(expect.arrayContaining([
@@ -90,7 +86,7 @@ describe('签到执行与观察', () => {
   });
 
   it.each([{}, { accountIds: [7] }])('同范围 %j 的命令和管理过程复用任务，另一范围只共用领取', async (scope) => {
-    const app = await createRouteApp((await import('../trpc/index.js')).registerAdminRpc);
+    const app = await createRouteApp(registerAdminRpc);
     const { started, reply } = deferCheckin();
     const admin = await commands.triggerAdminCheckin(scope);
     await started;
@@ -112,7 +108,6 @@ describe('签到执行与观察', () => {
   it.each([
     ['admin', 7], ['admin', 9], ['cron', 7], ['interval', 9],
   ] as const)('%s 仍在同站队列中，单账号和指定范围共用账号 %i 的未确认结果', async (entry, id) => {
-    const { db, schema } = database;
     await db.insert(schema.accounts).values([
       { id: 8, siteId: 4, accessToken: 'session-8' }, { id: 9, siteId: 4, accessToken: 'session-9' },
     ]).run();
@@ -122,7 +117,6 @@ describe('签到执行与观察', () => {
       if (session === 'session-8') { started.resolve(); await gate.promise; }
       return { success: false, claimState: 'unconfirmed', message: 'HTTP 503' };
     });
-    const { checkinAll } = await import('./checkinService.js');
     const finished = entry === 'admin'
       ? terminal((await commands.triggerAdminCheckin({})).taskId)
       : checkinAll({ scheduleMode: entry });
@@ -148,12 +142,10 @@ describe('签到执行与观察', () => {
     ['session-fixture', '2.5000', '2.5'],
     ['nap_' + 'B'.repeat(43), '0.0000', '0'],
   ])('回执中的奖励文本与凭据部分重合，展示脱敏后历史仍按实际金额记账（%#）', async (accessToken, digits, amount) => {
-    const { db, schema } = database;
     await db.update(schema.accounts).set({ accessToken, apiToken: digits }).run();
     adapter.checkin.mockResolvedValueOnce({
       success: true, message: '已签到 9 天 ' + accessToken, reward: '奖励 ' + digits + ' USD ' + accessToken,
     });
-    const { checkinAccount } = await import('./checkinService.js');
     const receipt = await checkinAccount(7, { trigger: 'manual' });
     expect(receipt).toMatchObject({ status: 'success', reward: '奖励 *** USD ***' });
     const page = await listCheckinLogs();
@@ -168,16 +160,13 @@ describe('签到执行与观察', () => {
     ['2026-01-01 连续签到 9 天，奖励 1.25', null, '2026-01-01 连续签到 9 天，奖励 1.25', 1.25],
     ['Day 8, reward: 0', null, 'Day 8, reward: 0', 0],
   ] as const)('旧面板消息含多个数字或需要脱敏时单独保留奖励（%#）', async (message, apiToken, displayed, amount) => {
-    const { db, schema } = database;
     await db.update(schema.accounts).set({ apiToken }).run();
     adapter.checkin.mockResolvedValueOnce({ success: true, message });
-    const { checkinAccount } = await import('./checkinService.js');
     expect(await checkinAccount(7)).toMatchObject({ message: displayed });
     expect((await listCheckinLogs()).items).toMatchObject([{ reward: String(amount), balanceReward: amount }]);
   });
 
   it('排序去重批次，区分成功、跳过、失败，自动签到已关闭或已停用的连接不参与批次', async () => {
-    const { db, schema } = database;
     await db.insert(schema.accounts).values([
       { id: 8, siteId: 4, accessToken: 'session-8' },
       { id: 9, siteId: 4, accessToken: 'session-9' },
@@ -200,7 +189,6 @@ describe('签到执行与观察', () => {
   });
 
   it.each(['管理端', 'HTTP', 'cron', 'interval'] as const)('%s 批次中间的账号抛错，保留前一条回执并继续同站签到', async (entry) => {
-    const { db, schema } = database;
     await db.insert(schema.accounts).values([
       { id: 8, siteId: 4, accessToken: 'session-8' }, { id: 9, siteId: 4, accessToken: 'session-9' },
     ]).run();
@@ -220,7 +208,7 @@ describe('签到执行与观察', () => {
         summary, results: results.map(({ accountId, result }) => ({ accountId, status: result.status })),
       });
     } else if (entry === 'HTTP') {
-      const app = await createRouteApp((await import('../trpc/index.js')).registerAdminRpc);
+      const app = await createRouteApp(registerAdminRpc);
       const response = await app.inject({ method: 'POST', url: '/api/trpc/checkin.trigger', payload: {} });
       expect(response.statusCode).toBe(200);
       const task = await tasks.waitForBackgroundTaskCompletion(response.json().result.data.taskId);
@@ -230,7 +218,6 @@ describe('签到执行与观察', () => {
       expect(task?.message).toContain('失败 1');
       expect(task?.result).toMatchObject({ results: [{}, { message: '未确认签到成功' }, {}] });
     } else {
-      const { checkinAll } = await import('./checkinService.js');
       const rows = await checkinAll(entry === 'cron'
         ? { scheduleMode: 'cron' }
         : { scheduleMode: 'interval', accountIds: [7, 8, 9] });
@@ -249,7 +236,6 @@ describe('签到执行与观察', () => {
   });
 
   it('单账号任务登记后、执行前换绑，旧任务跳过，新请求只执行一次', async () => {
-    const { db, schema } = database;
     const start = tasks.startBackgroundTask;
     const release = Promise.withResolvers<void>();
     const delayed = vi.spyOn(tasks, 'startBackgroundTask').mockImplementationOnce((options, run) =>
@@ -271,7 +257,6 @@ describe('签到执行与观察', () => {
   });
 
   it('同站批次排队时换绑，旧批次不能再替新身份领取', async () => {
-    const { db, schema } = database;
     await db.insert(schema.accounts).values({ id: 8, siteId: 4, accessToken: 'old-session' }).run();
     const { started, reply } = deferCheckin();
     adapter.checkin.mockResolvedValue({ success: true, message: 'second' });
@@ -292,7 +277,6 @@ describe('签到执行与观察', () => {
   });
 
   it('换绑后重开批次，保留其他成员未确认的回执，迟到的手动事件不关联新身份', async () => {
-    const { db, schema } = database;
     await db.insert(schema.accounts).values({ id: 8, siteId: 4, username: 'old-user', accessToken: 'session-8' }).run();
     adapter.checkin.mockResolvedValueOnce({ success: false, claimState: 'unconfirmed', message: '未确认签到成功' });
     const { started, reply } = deferCheckin();
@@ -324,7 +308,6 @@ describe('签到执行与观察', () => {
     { outcome: { success: false, message: 'upstream busy' }, status: 'failed' },
     { outcome: { success: true, message: 'ok', reward: '1' }, status: 'success' },
   ])('活动批次中仅改请求头，账号锁释放后仍共用同一身份的回执（%#）', async ({ outcome, status }) => {
-    const { db, schema } = database;
     await db.insert(schema.accounts).values({ id: 8, siteId: 4, accessToken: 'session-8' }).run();
     adapter.checkin.mockResolvedValueOnce(outcome);
     const waiting = deferCheckin();
@@ -351,7 +334,6 @@ describe('签到执行与观察', () => {
   });
 
   it.each([false, true])('请求头变更拦下旧批次，只有确定未提交才按新设置继续（此前放行过领取 %s）', async (permitted) => {
-    const { db, schema } = database;
     const probing = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const submitted = vi.fn();
@@ -379,7 +361,6 @@ describe('签到执行与观察', () => {
     ['站点', '首次即拦截'], ['站点', '放行后再拦截'], ['站点', '未请求许可'],
     ['绑定用户', '首次即拦截'], ['绑定用户', '放行后再拦截'],
   ] as const)('%s恢复原设置后，手动和批量请求只在确认未提交时重新核对（%s）', async (change, state) => {
-    const { db, schema } = database;
     await db.update(schema.accounts).set({
       accessToken: 'nap_' + 'B'.repeat(43), extraConfig: JSON.stringify({ platformUserId: 42 }),
     }).run();
@@ -418,7 +399,6 @@ describe('签到执行与观察', () => {
   });
 
   it('同一连接重复请求许可时只放行一次，保留首次领取的回执', async () => {
-    const { db, schema } = database;
     await db.update(schema.accounts).set({
       accessToken: 'nap_' + 'B'.repeat(43), extraConfig: JSON.stringify({ platformUserId: 42 }),
     }).run();
@@ -435,7 +415,6 @@ describe('签到执行与观察', () => {
   });
 
   it('同站排队时修改设置，旧批次跳过尚未开始的成员，新批次按自己的设置执行', async () => {
-    const { db, schema } = database;
     await db.insert(schema.accounts).values({ id: 8, siteId: 4, accessToken: 'session-8' }).run();
     const waiting = deferCheckin();
     adapter.checkin.mockResolvedValue({ success: true, message: 'ok' });
@@ -450,7 +429,6 @@ describe('签到执行与观察', () => {
   });
 
   it('另一站仍在签到时重新启用站点，新批次可以执行先前在本地跳过的成员', async () => {
-    const { db, schema } = database;
     await db.update(schema.sites).set({ status: 'disabled' }).run();
     await db.insert(schema.sites).values({ id: 5, name: 'Other', url: 'https://other.example.test', platform: 'new-api' }).run();
     await db.insert(schema.accounts).values({ id: 8, siteId: 5, accessToken: 'session-8' }).run();
@@ -467,7 +445,6 @@ describe('签到执行与观察', () => {
   });
 
   it('多批次重叠时首批结束不能清掉仍在使用的回执，换绑成员独立执行', async () => {
-    const { db, schema } = database;
     await db.insert(schema.accounts).values({ id: 8, siteId: 4, accessToken: 'session-8' }).run();
     const gate = () => ({ started: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() });
     const original = gate();
@@ -498,7 +475,6 @@ describe('签到执行与观察', () => {
   });
 
   it('并行站点先抛错时，仍在执行的同站队列保留回执，全部结束后释放', async () => {
-    const { db, schema } = database;
     await db.insert(schema.sites).values({ id: 5, name: 'Other', url: 'https://other.example.test', platform: 'new-api' }).run();
     await db.insert(schema.accounts).values([
       { id: 8, siteId: 4, accessToken: 'session-8' }, { id: 9, siteId: 5, accessToken: 'session-9' },
@@ -544,7 +520,6 @@ describe('签到执行与观察', () => {
   });
 
   it('回执里回显的会话和默认密钥不进入任务、日志、事件和健康状态', async () => {
-    const { db, schema } = database;
     const key = 'sk-echo-fixture';
     await db.update(schema.accounts).set({ apiToken: key }).run();
     adapter.checkin.mockResolvedValueOnce({ success: false, message: 'failure session-fixture ' + key });
@@ -559,7 +534,6 @@ describe('签到执行与观察', () => {
   });
 
   it('账号名和消息中回显的刷新令牌、余额异常名称不进入签到记录、任务、事件或调试输出', async () => {
-    const { db, schema } = database;
     const refreshToken = 'private-refresh-marker';
     await db.update(schema.accounts).set({
       username: refreshToken, extraConfig: JSON.stringify({ sub2apiAuth: { refreshToken } }),
@@ -596,7 +570,6 @@ describe('签到执行与观察', () => {
   });
 
   it('排程校验在落库前完成，使用服务端时区，不修改签到选择，持久化和生效分开回执', async () => {
-    const { db, schema } = database;
     const { saveAdminSettings } = await import('./adminSettingsService.js');
     const ip = '127.0.0.1';
     for (const input of [
@@ -631,7 +604,6 @@ describe('L01 签到历史', () => {
     platform: 'new-api', accountIdentityRevision: revision, credentialType: 'session', accessToken: 'snapshot-secret',
   });
   beforeEach(async () => {
-    const { db, schema } = database;
     await db.insert(schema.accounts).values({ id: 8, siteId: 4, username: 'later removed', accessToken: 'previous-session' }).run();
     const account = { accountId: 7, identitySnapshot: snapshot(7) };
     await db.insert(schema.checkinLogs).values([
@@ -649,7 +621,6 @@ describe('L01 签到历史', () => {
   });
 
   it('跨页重试逐项核对原身份，换绑项不能借用新身份正在执行的成功任务', async () => {
-    const { db, schema } = database;
     await db.insert(schema.accounts).values({ id: 9, siteId: 4, accessToken: 'session-9' }).run();
     await db.insert(schema.checkinLogs).values({ id: 9, accountId: 9, identitySnapshot: snapshot(9), status: 'failed' }).run();
     const page = await listCheckinLogs({ limit: 1 });
@@ -684,7 +655,6 @@ describe('L01 签到历史', () => {
 
   it('本人重试和手动、定时签到共用一次领取，重连只观察原任务', async () => {
     const { retryTargets } = await listCheckinLogs();
-    const { checkinAll } = await import('./checkinService.js');
     const { started, reply } = deferCheckin();
     const retry = await commands.triggerAdminCheckin({ retryTargets });
     await started;
@@ -703,7 +673,6 @@ describe('L01 签到历史', () => {
   });
 
   it.each(['删除原记录', '关闭后重新开启自动签到'])('重试因%s跳过，批次尚未结束时手动签到按自己的资格领取', async change => {
-    const { db, schema } = database;
     await db.insert(schema.accounts).values({ id: 9, siteId: 4, accessToken: 'session-9' }).run();
     await db.insert(schema.checkinLogs).values({ id: 9, accountId: 9, identitySnapshot: snapshot(9), status: 'failed' }).run();
     const { retryTargets } = await listCheckinLogs();
@@ -740,7 +709,6 @@ describe('L01 签到历史', () => {
   });
 
   it.each(['成功', '失败'])('手动签到被本地拦截，通知投递%s后等待的重试重新核对原记录', async delivery => {
-    const { db, schema } = database;
     const { retryTargets } = await listCheckinLogs();
     const notification = deferNotification();
     const submit = vi.fn();
@@ -762,7 +730,6 @@ describe('L01 签到历史', () => {
   });
 
   it.each(['成功', '失败'])('重试已放行但结果未确认，通知期间加入的手动签到立即补记一次事件且不再提交（通知%s）', async delivery => {
-    const { db, schema } = database;
     const { retryTargets } = await listCheckinLogs();
     const notification = deferNotification();
     const submit = vi.fn();
@@ -805,7 +772,6 @@ describe('L01 签到历史', () => {
   });
 
   it('重试记录在适配器返回普通失败前失效，不能据此认定未提交', async () => {
-    const { db, schema } = database;
     const { retryTargets } = await listCheckinLogs();
     const pending = deferCheckin();
     adapter.checkin.mockResolvedValue({ success: true, message: 'ok' });
@@ -823,7 +789,6 @@ describe('L01 签到历史', () => {
 
   it.each(['脱离', '删除记录', '删除连接', '停用自动签到', '成功记录', '错误账号', '错误站点', '空快照', '旧代次'])(
     '重试只剩一个目标时仍核实原日志和批次资格（%s）', async change => {
-      const { db, schema } = database;
       const { retryTargets } = await listCheckinLogs();
       const log = eq(schema.checkinLogs.id, 5);
       switch (change) {
@@ -853,7 +818,6 @@ describe('L01 签到历史', () => {
   );
 
   it.each(['换绑', '解除关联'])('已选入任务，在适配器准备提交期间%s也必须拦截', async change => {
-    const { db, schema } = database;
     const { retryTargets } = await listCheckinLogs();
     const submit = vi.fn();
     adapter.checkin.mockImplementationOnce(async (_url, _token, _user, canSubmit) => {
@@ -870,7 +834,6 @@ describe('L01 签到历史', () => {
   });
 
   it('500 项上限只计仍可重试的连接，越过整页失效历史后还能找到第 501 个', async () => {
-    const { db, schema } = database;
     const ids = Array.from({ length: 1001 }, (_, i) => i + 10);
     await db.insert(schema.accounts).values(ids.map(id => ({
       id, siteId: 4, accessToken: 'fixture', identityRevision: id < 511 ? 2 : 1,
@@ -890,7 +853,6 @@ describe('L01 签到历史', () => {
   });
 
   it.each(['签到成功，获得了 1.25 USD', 'checkin success, reward is $1.25'])('从旧面板成功日志还原余额奖励（%s）', async (message) => {
-    const { db, schema } = database;
     await db.update(schema.checkinLogs).set({ message }).where(eq(schema.checkinLogs.id, 1)).run();
     const page = await listCheckinLogs({ status: 'success' });
     expect(page.items.find((entry) => entry.id === 1)).toMatchObject({ rewardKind: null, balanceReward: 1.25 });
@@ -936,7 +898,6 @@ describe('L01 签到历史', () => {
     expect((await listCheckinLogs({ from: '2026-01-01T00:00:00.001Z', to: '2026-01-01T00:00:01.500Z' })).items)
       .toMatchObject([{ id: 2, outcomeLabel: expect.any(String), presetId: null, verificationState: null }]);
     expect((await listCheckinLogs({ q: '奖励' })).items).toMatchObject([{ id: 1, rewardKind: null, balanceReward: 1.25 }]);
-    const { db, schema } = database;
     await db.update(schema.accounts).set({ identityRevision: 2 }).run();
     expect(await listCheckinLogs({ status: 'failed' })).toMatchObject({
       items: [{ canRetry: false, balanceReward: 0 }], retryTargets: [],

@@ -1,9 +1,13 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import '../../test-fixtures/isolatedDb.js';
+import { createRouteApp } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import { eq } from 'drizzle-orm';
+import { db, schema, switchRuntimeDatabase } from '../../db/index.js';
+import { adminHttpRoutes } from './adminHttp.js';
+import { registerAdminRpc } from '../../trpc/index.js';
 
 // Coordinate concurrent requests without replacing the real SQLite transaction.
 const { beforeSiteWrite, afterSiteWrite, queued } = vi.hoisted(() => ({ beforeSiteWrite: vi.fn(), afterSiteWrite: vi.fn(), queued: vi.fn() }));
@@ -44,9 +48,8 @@ describe('site check-in preset routes', () => {
   }
 
   beforeAll(async () => {
-    await migrateTestDb();
-    const { adminHttpRoutes } = await import('./adminHttp.js');
-    app = await createRouteApp(adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
+    await switchRuntimeDatabase('sqlite', '');
+    app = await createRouteApp(adminHttpRoutes, registerAdminRpc);
   });
 
   /** Create a site using the public management route. */
@@ -197,7 +200,6 @@ describe('site check-in preset routes', () => {
     expect(created.statusCode).toBe(201);
     const url = `/api/sites/${created.json().id}`;
 
-    const { db, schema } = await import('../../db/index.js');
     beforeSiteWrite.mockImplementationOnce(async () => {
       // A different writer commits after the request reads its validation snapshot.
       await db.update(schema.sites).set({ platform: 'new-api' })
@@ -253,7 +255,6 @@ describe('site check-in preset routes', () => {
 
   it('单项站点补丁不会撤销并发批量操作对连接的停用', async () => {
     const site = (await createSite('overlapping-status')).json();
-    const { db, schema } = await import('../../db/index.js');
     await db.insert(schema.accounts).values({ siteId: site.id, accessToken: '', status: 'active' }).run();
     let signalDisable!: () => void;
     const disableInProgress = new Promise<void>((resolve) => { signalDisable = resolve; });

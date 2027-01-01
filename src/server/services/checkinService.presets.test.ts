@@ -1,7 +1,10 @@
-import { getRequiredRow, migrateTestDb, parseStoredJson } from '../test-fixtures/tempDb.js';
+import '../test-fixtures/isolatedDb.js';
+import { getRequiredRow, parseStoredJson } from '../test-fixtures/tempDb.js';
 import { createServer, type ServerResponse } from 'node:http';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { db, schema, switchRuntimeDatabase } from '../db/index.js';
+import { checkinAccount, checkinAll, readCheckinTargets, runCheckinBatch, withCheckinClaims } from './checkinService.js';
 
 const notify = vi.hoisted(() => vi.fn());
 vi.mock('./notifyService.js', () => ({ sendNotification: notify }));
@@ -51,8 +54,6 @@ const additionalPresets = [
 ];
 
 describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, () => {
-  let database: typeof import('../db/index.js');
-  let checkinAccount: typeof import('./checkinService.js').checkinAccount;
   let baseUrl: string;
   let statusReply: (response: ServerResponse) => void;
   let claimReply: (response: ServerResponse) => void;
@@ -84,8 +85,7 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
   });
 
   beforeAll(async () => {
-    database = await migrateTestDb();
-    ({ checkinAccount } = await import('./checkinService.js'));
+    await switchRuntimeDatabase('sqlite', '');
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('fake Sub2API did not start');
@@ -103,7 +103,6 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
   });
 
   afterEach(async () => {
-    const { db, schema } = database;
     await db.delete(schema.sites).run();
   });
 
@@ -112,7 +111,6 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
   });
 
   async function createAccount(checkinPreset = presetId, extraConfig?: string) {
-    const { db, schema } = database;
     const site = await db.insert(schema.sites).values({
       name: 'fixture site', url: baseUrl, platform: 'sub2api', checkinPreset,
       customHeaders: JSON.stringify({ 'x-test-checkin': 'configured' }),
@@ -124,7 +122,6 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
 
   /** Return the public result and the recorded log/account effects for one run. */
   async function runCheckin(checkinPreset?: string, extraConfig?: string) {
-    const { db, schema } = database;
     const account = await createAccount(checkinPreset, extraConfig);
     const result = await checkinAccount(account.id);
     if (!('status' in result)) throw new Error('预设签到缺少状态回执');
@@ -134,7 +131,6 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
   }
 
   it.each(['查询状态', '已提交'])('批次%s时关闭自动签到，随后加入的手动调用只在批次未提交时继续', async (stage) => {
-    const { db, schema } = database;
     const site = await db.insert(schema.sites).values({
       name: 'fixture', url: baseUrl, platform: 'sub2api', checkinPreset: presetId,
     }).returning().get();
@@ -172,8 +168,6 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
   });
 
   it('自动检测的预设在提交前变更又恢复，原批次跳过，随后手动核对并只领取一次', async () => {
-    const { db, schema } = database;
-    const { readCheckinTargets, runCheckinBatch, withCheckinClaims } = await import('./checkinService.js');
     const detection = (id: string) => JSON.stringify({
       state: 'matched', presetId: id, accountId: null, detectedAt: new Date().toISOString(),
     });
@@ -200,7 +194,6 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
   });
 
   it.each(['提交前', '已提交', '已换绑', '查询失败'])('%s更改请求头，只有明确未提交且身份仍有效的新调用能继续', async (stage) => {
-    const { db, schema } = database;
     const site = await db.insert(schema.sites).values({
       name: 'fixture', url: baseUrl, platform: 'sub2api', checkinPreset: presetId,
     }).returning().get();
@@ -232,7 +225,6 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
   });
 
   it.each(['领取期间', '通知期间'])('手动调用在%s加入批次，无需等待通知即可写入唯一账号事件', async (stage) => {
-    const { db, schema } = database;
     const site = await db.insert(schema.sites).values({
       name: 'fixture', url: baseUrl, platform: 'sub2api', checkinPreset: presetId,
     }).returning().get();
@@ -266,7 +258,6 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
   it.each(['单账号', '指定批次', '全部'])('管理端%s签到等候通知时换绑，新请求独立领取并返回新任务', async (kind) => {
     const { triggerAdminCheckin } = await import('./checkinAdminService.js');
     const { getBackgroundTask, waitForBackgroundTaskCompletion } = await import('./backgroundTaskService.js');
-    const { db, schema } = database;
     const site = await db.insert(schema.sites).values({
       name: 'fixture', url: baseUrl, platform: 'sub2api', checkinPreset: presetId,
     }).returning().get();
@@ -307,7 +298,6 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
   });
 
   it.each(['健康状态', '签到时间'])('%s写入失败时回滚账号，保留一次领取的回执和事件', async (step) => {
-    const { db, schema } = database;
     await db.run(step === '健康状态'
       ? sql`CREATE TRIGGER reject_state BEFORE UPDATE OF extra_config ON accounts BEGIN SELECT RAISE(ABORT, 'health failure'); END`
       : sql`CREATE TRIGGER reject_state BEFORE UPDATE OF last_checkin_at ON accounts BEGIN SELECT RAISE(ABORT, 'time failure'); END`);
@@ -335,7 +325,6 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
   });
 
   it('签到记录本身写入失败时仍抛出错误，不重复领取', async () => {
-    const { db } = database;
     const account = await createAccount();
     await db.run(sql`CREATE TRIGGER reject_log BEFORE INSERT ON checkin_logs BEGIN SELECT RAISE(ABORT, 'log failure'); END`);
     try {
@@ -347,7 +336,6 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
   });
 
   it('奖励已核验后再换绑，概览仍计入原签到奖励', async () => {
-    const { db, schema } = database;
     const presets = await import('./checkinPresets/index.js');
     const run = presets.runPresetCheckin;
     const engine = vi.spyOn(presets, 'runPresetCheckin').mockImplementationOnce(async (input) => {
@@ -368,7 +356,6 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
   });
 
   it('签到在身份变更期间完成时保留原事实，不把旧结果写入新连接', async () => {
-    const { db, schema } = database;
     const oldSite = await db.insert(schema.sites).values({ name: 'old identity', url: baseUrl, platform: 'sub2api', checkinPreset: presetId }).returning().get();
     const newSite = await db.insert(schema.sites).values({ name: 'new identity', url: 'https://new.example.test', platform: 'sub2api' }).returning().get();
     const account = await db.insert(schema.accounts).values({ siteId: oldSite.id, username: 'old-user', accessToken: 'fixture-session', balance: 10, extraConfig: '{"credentialMode":"session"}' }).returning().get();
@@ -840,13 +827,11 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     ]);
   });
   it('returns completed check-ins when summary event persistence fails', async () => {
-    const { db, schema } = database;
     const site = await db.insert(schema.sites).values({ name: 'summary fixture', url: baseUrl, platform: 'sub2api', checkinPreset: 'none' }).returning().get();
     const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'fixture', checkinEnabled: true, status: 'active' }).returning().get();
     await db.run(sql`CREATE TRIGGER reject_summary BEFORE INSERT ON events WHEN NEW.title = '签到汇总' BEGIN SELECT RAISE(ABORT, 'summary rejected'); END`);
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      const { checkinAll } = await import('./checkinService.js');
       const results = await checkinAll({ accountIds: [account.id], scheduleMode: 'interval' });
       expect(results).toHaveLength(1);
       expect(results[0].result).toMatchObject({ status: 'skipped' });
