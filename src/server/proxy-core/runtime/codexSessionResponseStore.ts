@@ -8,9 +8,12 @@ const MIN_CODEX_SESSION_RESPONSE_TTL_MS = 5 * 60 * 1000;
 type SessionResponseEntry = {
   responseId: string;
   updatedAtMs: number;
+  fallbackKey?: string;
 };
 
 const codexSessionResponseIds = new Map<string, SessionResponseEntry>();
+// 读取会续期，但不改变按写入顺序淘汰的队列。只记更新时间的下界，续期和删除只会让下次扫描提前。
+let earliestUpdateMs = Infinity;
 
 const SCOPED_SESSION_SEGMENT_PREFIX = 'session:';
 const SCOPED_STORE_KEY_SEGMENT_PATTERN = /^(site|account|channel):\d+$/;
@@ -19,66 +22,27 @@ function buildScopedSessionSegment(sessionId: string): string {
   return `${SCOPED_SESSION_SEGMENT_PREFIX}${encodeURIComponent(sessionId)}`;
 }
 
-function extractScopedSessionSegment(sessionId: string): string {
-  const normalizedSessionId = normalizeSessionId(sessionId);
-  if (!normalizedSessionId) return '';
-
-  if (normalizedSessionId.startsWith(SCOPED_SESSION_SEGMENT_PREFIX)) {
-    return normalizedSessionId;
+function getFallbackSessionKey(key: string): string | undefined {
+  if (key.startsWith(SCOPED_SESSION_SEGMENT_PREFIX) || !key.includes('|')) return;
+  const parts = key.split('|').map((part) => part.trim()).filter(Boolean);
+  const session = parts.pop();
+  if (session?.startsWith(SCOPED_SESSION_SEGMENT_PREFIX) && parts.length > 0
+    && parts.every((part) => SCOPED_STORE_KEY_SEGMENT_PATTERN.test(part))) {
+    return session;
   }
-
-  const scopedSegments = normalizedSessionId
-    .split('|')
-    .map((segment) => segment.trim())
-    .filter(Boolean);
-  if (scopedSegments.length <= 1) return '';
-
-  const sessionSegment = scopedSegments[scopedSegments.length - 1];
-  if (!sessionSegment.startsWith(SCOPED_SESSION_SEGMENT_PREFIX)) {
-    return '';
-  }
-  const scopeSegments = scopedSegments.slice(0, -1);
-  if (!scopeSegments.every((segment) => SCOPED_STORE_KEY_SEGMENT_PATTERN.test(segment))) {
-    return '';
-  }
-  return sessionSegment;
-}
-
-function getBareSessionStoreKey(sessionId: string): string {
-  return extractScopedSessionSegment(sessionId);
-}
-
-function getFallbackSessionStoreKeys(sessionId: string): string[] {
-  const normalizedSessionId = normalizeSessionId(sessionId);
-  if (!normalizedSessionId) return [];
-
-  const bareSessionKey = getBareSessionStoreKey(normalizedSessionId);
-  if (!bareSessionKey) return [];
-  if (normalizedSessionId === bareSessionKey) return [];
-  return [bareSessionKey];
 }
 
 function getSessionStoreKeys(sessionId: string): string[] {
-  const normalizedSessionId = normalizeSessionId(sessionId);
-  if (!normalizedSessionId) return [];
-  return [
-    normalizedSessionId,
-    ...getFallbackSessionStoreKeys(normalizedSessionId),
-  ];
+  const key = sessionId.trim();
+  if (!key) return [];
+  const fallbackKey = getFallbackSessionKey(key);
+  return fallbackKey ? [key, fallbackKey] : [key];
 }
 
-function reconcileScopedSessionFallback(bareSessionKey: string): void {
-  if (!bareSessionKey) return;
-
-  for (const key of codexSessionResponseIds.keys()) {
-    if (key === bareSessionKey) continue;
-    if (getBareSessionStoreKey(key) !== bareSessionKey) continue;
-    codexSessionResponseIds.delete(key);
-  }
-}
-
-function normalizeSessionId(sessionId: string): string {
-  return sessionId.trim();
+function writeSessionEntry(key: string, responseId: string, updatedAtMs: number, fallbackKey?: string): void {
+  // 替换也算一次新写入，移动到淘汰队列的末尾。
+  codexSessionResponseIds.delete(key);
+  codexSessionResponseIds.set(key, { responseId, updatedAtMs, fallbackKey });
 }
 
 function getCodexSessionResponseTtlMs(): number {
@@ -88,14 +52,19 @@ function getCodexSessionResponseTtlMs(): number {
   );
 }
 
-function isExpiredSessionResponseEntry(entry: SessionResponseEntry, nowMs = Date.now()): boolean {
-  return (entry.updatedAtMs + getCodexSessionResponseTtlMs()) <= nowMs;
-}
+function sweepExpiredSessionResponseIds(nowMs: number): void {
+  const ttlMs = getCodexSessionResponseTtlMs();
+  // 本次读写可能在系统时钟回拨后续期或写入。
+  earliestUpdateMs = Math.min(earliestUpdateMs, nowMs);
+  if (earliestUpdateMs + ttlMs > nowMs) return;
 
-function sweepExpiredSessionResponseIds(nowMs = Date.now()): void {
-  for (const [key, entry] of codexSessionResponseIds.entries()) {
-    if (!isExpiredSessionResponseEntry(entry, nowMs)) continue;
-    codexSessionResponseIds.delete(key);
+  earliestUpdateMs = nowMs;
+  for (const [key, entry] of codexSessionResponseIds) {
+    if (entry.updatedAtMs + ttlMs <= nowMs) {
+      codexSessionResponseIds.delete(key);
+    } else {
+      earliestUpdateMs = Math.min(earliestUpdateMs, entry.updatedAtMs);
+    }
   }
 }
 
@@ -105,7 +74,7 @@ export function buildCodexSessionResponseStoreKey(input: {
   accountId?: number | null;
   channelId?: number | null;
 }): string {
-  const normalizedSessionId = normalizeSessionId(input.sessionId);
+  const normalizedSessionId = input.sessionId.trim();
   if (!normalizedSessionId) return '';
   const parts = [
     input.siteId != null && Number.isFinite(input.siteId) && input.siteId > 0 ? `site:${Math.trunc(input.siteId)}` : '',
@@ -119,45 +88,39 @@ export function buildCodexSessionResponseStoreKey(input: {
 export function getCodexSessionResponseId(sessionId: string): string | null {
   const nowMs = Date.now();
   sweepExpiredSessionResponseIds(nowMs);
-  const normalized = normalizeSessionId(sessionId);
+  const normalized = sessionId.trim();
   if (!normalized) return null;
 
   const direct = codexSessionResponseIds.get(normalized);
   if (direct) {
     direct.updatedAtMs = nowMs;
-    for (const fallbackKey of getFallbackSessionStoreKeys(normalized)) {
-      const fallback = codexSessionResponseIds.get(fallbackKey);
-      if (fallback) fallback.updatedAtMs = nowMs;
-    }
+    const fallback = direct.fallbackKey && codexSessionResponseIds.get(direct.fallbackKey);
+    if (fallback) fallback.updatedAtMs = nowMs;
     return direct.responseId;
   }
 
-  for (const fallbackKey of getFallbackSessionStoreKeys(normalized)) {
-    const fallback = codexSessionResponseIds.get(fallbackKey);
-    if (fallback) {
-      reconcileScopedSessionFallback(fallbackKey);
-      fallback.updatedAtMs = nowMs;
-      return fallback.responseId;
-    }
-  }
+  const fallbackKey = getFallbackSessionKey(normalized);
+  if (!fallbackKey) return null;
+  const fallback = codexSessionResponseIds.get(fallbackKey);
+  if (!fallback) return null;
 
-  return null;
+  // 通道切换后不能再取旧范围的 ID。复用写入时已解析的裸会话键。
+  for (const [key, entry] of codexSessionResponseIds) {
+    if (entry.fallbackKey === fallbackKey) codexSessionResponseIds.delete(key);
+  }
+  fallback.updatedAtMs = nowMs;
+  return fallback.responseId;
 }
 
 export function setCodexSessionResponseId(sessionId: string, responseId: string): void {
   const nowMs = Date.now();
   sweepExpiredSessionResponseIds(nowMs);
-  const normalizedSessionId = normalizeSessionId(sessionId);
+  const [key, fallbackKey] = getSessionStoreKeys(sessionId);
   const normalizedResponseId = responseId.trim();
-  if (!normalizedSessionId || !normalizedResponseId) return;
+  if (!key || !normalizedResponseId) return;
 
-  for (const key of getSessionStoreKeys(normalizedSessionId)) {
-    codexSessionResponseIds.delete(key);
-    codexSessionResponseIds.set(key, {
-      responseId: normalizedResponseId,
-      updatedAtMs: nowMs,
-    });
-  }
+  writeSessionEntry(key, normalizedResponseId, nowMs, fallbackKey);
+  if (fallbackKey) writeSessionEntry(fallbackKey, normalizedResponseId, nowMs);
 
   while (codexSessionResponseIds.size > MAX_CODEX_SESSION_RESPONSE_IDS) {
     const oldestKey = codexSessionResponseIds.keys().next().value;
@@ -186,6 +149,7 @@ export function prepareCodexSessionResponseCleanup(sessionId: string) {
 
 export function resetCodexSessionResponseStore(): void {
   codexSessionResponseIds.clear();
+  earliestUpdateMs = Infinity;
 }
 
 export function rememberCodexSessionResponseId(sessionId: string, payload: unknown): void {
