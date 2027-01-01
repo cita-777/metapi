@@ -7,6 +7,7 @@ import { exactTextMatch } from '../db/textComparison.js';
 import { and, asc, eq, exists, inArray, isNull, max, sql } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { insertEvent } from './eventStore.js';
+import { formatUtcSqlDateTime } from './localTimeService.js';
 import { forUpdate } from '../db/dialectQueries.js';
 import { getInsertedRowId } from '../db/insertHelpers.js';
 import type { z } from 'zod';
@@ -229,7 +230,7 @@ async function logSiteStatusChange(siteId: number, siteName: string, status: Sit
       level: disabled ? 'warning' : 'info',
       relatedId: siteId,
       relatedType: 'site',
-      createdAt: new Date(),
+      createdAt: formatUtcSqlDateTime(new Date()),
     }));
   } catch (error) {
     console.warn(`[SiteConfig] 站点 #${siteId} 的状态事件写入失败`, error instanceof Error ? error.name : typeof error);

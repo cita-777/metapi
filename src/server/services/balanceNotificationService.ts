@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { config } from '../config.js';
 import { db, schema } from '../db/index.js';
 import { insertEvent } from './eventStore.js';
+import { formatUtcSqlDateTime } from './localTimeService.js';
 import { forUpdate } from '../db/dialectQueries.js';
 import { parseSettingValue, upsertSetting } from '../db/upsertSetting.js';
 import type { BalanceInfo } from './platforms/base.js';
@@ -74,7 +75,7 @@ export async function observeAccountBalance(account: Account, siteName: string, 
         level: 'warning',
         relatedId: account.id,
         relatedType: 'account',
-        createdAt: new Date(now),
+        createdAt: formatUtcSqlDateTime(new Date(now)),
       });
     }
     return change.notify ? state : undefined;

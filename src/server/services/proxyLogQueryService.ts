@@ -8,7 +8,7 @@ import {
   type UsageLogStatusCounts, type UsageLogSummary, type UsageLogSummaryResult,
 } from '../../shared/adminDataContract.js';
 import { usageInteger } from '../db/usageInteger.js';
-import { AdminDataError, sanitizeDisplayText, utcSecondBoundary, withAdminDataErrors } from './adminDataSupport.js';
+import { AdminDataError, sanitizeDisplayText, utcMillisecondBoundary, utcSecondBoundary, withAdminDataErrors } from './adminDataSupport.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { and, asc, desc, eq, getTableColumns, gt, gte, isNull, like, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
@@ -161,7 +161,9 @@ async function freezeScope(client: typeof db, filter: UsageLogFilter, nowMs: num
   const upper = await client.select({ id: sql`max(${schema.proxyLogs.id})` }).from(schema.proxyLogs).get();
   signal?.throwIfAborted();
   const maxId = Math.min(filter.maxId ?? Infinity, usageInteger(upper?.id ?? 0));
-  const to = new Date(Math.min(filter.to ? Date.parse(filter.to) : nowMs, nowMs)).toISOString();
+  // 快照也要向上取整，否则只有一条边界记录时，导出的起止时间会变成同一毫秒。
+  const end = filter.to ? utcMillisecondBoundary(filter.to).getTime() : nowMs;
+  const to = new Date(Math.min(end, nowMs)).toISOString();
   const snapshot = usageLogSnapshotSchema.parse({ ...filter, maxId, to, timezone: filter.timezone ?? 'UTC' });
   const { status, terminationReason, ...scope } = snapshot;
   const base = buildInsightLogFilter(scope);

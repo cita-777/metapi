@@ -239,6 +239,10 @@ for (const [dialect, url] of [
         { ...log, id: 3, totalTokens: 10, estimatedCost: null, createdAt: '2026-03-08 08:00:02' },
       ]).run();
       const before = await logs.queryUsageLogs({ to: '2026-03-08T08:00:01.500Z' });
+      const boundary = await logs.queryUsageLogs({ to: '2026-03-08T08:00:01.0001Z' });
+      expect(boundary.summary.totalCount).toBe(2);
+      expect((await logs.prepareUsageLogExport(boundary.snapshot)).count).toBe(2);
+      expect((await logs.prepareUsageLogExport({ to: '2026-03-08T08:00:00.0001Z' })).count).toBe(1);
       expect(before.summary).toMatchObject({
         totalCount: 2, tokenSamples: 1, totalTokens: null, knownTokens: 5, estimatedCost: 0.1 + 0.2, unknownCostCount: 0,
       });
@@ -378,6 +382,10 @@ for (const [dialect, url] of [
       expect(await messages.listEvents({
         from: '2026-03-08T16:00:00.200+08:00', to: '2026-03-08T08:00:00.500Z',
       })).toMatchObject({ total: 1, items: [{ id: 2, createdAt: '2026-03-08 08:00:00.200' }] });
+      const between = '2026-03-08T16:00:00.2001+08:00';
+      expect((await messages.listEvents({ from: between })).items.map(row => row.id)).toEqual([1, 3]);
+      expect((await messages.listEvents({ to: between })).items.map(row => row.id)).toEqual([2, 4]);
+      expect((await messages.listEvents({ to: '2026-03-08T08:00:00.2000Z' })).items.map(row => row.id)).toEqual([4]);
       const { cleanupProgramLogs } = await import('./logCleanupService.js');
       const cleanup = await cleanupProgramLogs(7, Date.parse('2026-03-15T09:00:00Z'));
       expect(cleanup.deleted).toBe(3);
@@ -397,6 +405,10 @@ for (const [dialect, url] of [
         const page = () => kind === 'events' ? messages.listEvents({ read: false, limit: 1, ...window })
           : messages.listAnnouncements({ read: false, limit: 1, platform: 'new-api', ...window });
         expect(await page()).toMatchObject({ total: 3, globalUnread: 3, items: [{ id: 3 }] });
+        if (kind === 'announcements') {
+          const result = await messages.listAnnouncements({ to: '2026-03-08T08:00:00.000001Z' });
+          expect(result.total).toBe(3);
+        }
         const batch = await messages.markRecordsRead(kind, { ids: [2, 2, 99] });
         expect(batch).toEqual({ affected: 1, globalUnread: 2, items: [{ id: 2, status: 'marked' }, { id: 99, status: 'missing' }] });
         const before = await messages.readAnnouncement(2);

@@ -27,9 +27,15 @@ export async function withAdminDataErrors<T>(operation: () => Promise<T>, write 
   }
 }
 
-// 存储时间只精确到秒。半开区间的两个边界都向上取整，避免纳入起点前或漏掉终点前的同秒记录。
+// 半开区间的两个边界都向上取整。Date.parse 会丢掉毫秒后的位数，只有余数非零才进位。
+export function utcMillisecondBoundary(instant: string) {
+  const remainder = /\.\d{3}0*[1-9]/.test(instant);
+  return new Date(Date.parse(instant) + (remainder ? 1 : 0));
+}
+
 export function utcSecondBoundary(instant: string) {
-  return formatUtcSqlDateTime(new Date(Math.ceil(Date.parse(instant) / 1000) * 1000));
+  const ms = utcMillisecondBoundary(instant).getTime();
+  return formatUtcSqlDateTime(new Date(Math.ceil(ms / 1000) * 1000));
 }
 
 const userInfo = /(https?:\/\/)[^/\s@]+@/gi;

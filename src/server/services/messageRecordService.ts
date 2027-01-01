@@ -13,7 +13,7 @@ import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { db, schema } from '../db/index.js';
 import { forUpdate } from '../db/dialectQueries.js';
 import { usageInteger } from '../db/usageInteger.js';
-import { sanitizeDisplayText, utcSecondBoundary, withAdminDataErrors } from './adminDataSupport.js';
+import { sanitizeDisplayText, utcMillisecondBoundary, utcSecondBoundary, withAdminDataErrors } from './adminDataSupport.js';
 import { formatUtcSqlDateTime, getResolvedTimeZone } from './localTimeService.js';
 import { eventTime } from './eventStore.js';
 import { syncSiteAnnouncements } from './siteAnnouncementService.js';
@@ -62,8 +62,8 @@ export function listEvents(input: EventQuery) {
     query.level && query.level !== 'all' ? eq(table.level, query.level) : undefined,
     query.read === undefined ? undefined : query.read ? eq(table.read, true) : unread('events'),
     query.q ? eventSearch(query.q) : undefined,
-    query.from ? gte(table.createdAt, eventTime(query.from)) : undefined,
-    query.to ? lt(table.createdAt, eventTime(query.to)) : undefined,
+    query.from ? gte(table.createdAt, eventTime(utcMillisecondBoundary(query.from))) : undefined,
+    query.to ? lt(table.createdAt, eventTime(utcMillisecondBoundary(query.to))) : undefined,
   );
   return transaction(async tx => {
     const items: EventRecord[] = await tx.select().from(table).where(condition)

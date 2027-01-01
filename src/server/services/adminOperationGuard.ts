@@ -1,6 +1,7 @@
 import type { ZodType } from 'zod';
 import { db } from '../db/index.js';
 import { insertEvent } from './eventStore.js';
+import { formatUtcSqlDateTime } from './localTimeService.js';
 import { createRateLimitCheck } from '../middleware/requestRateLimit.js';
 
 const status = {
@@ -48,7 +49,7 @@ export async function guardAdminOperation<T>(message: string, run: () => Promise
 export async function recordSettingsEvent(title: string, message: string, type: 'status' | 'token' = 'status', level: 'info' | 'warning' = 'info') {
   try {
     await insertEvent(db, {
-      type, title, message, level, relatedType: 'settings', createdAt: new Date(),
+      type, title, message, level, relatedType: 'settings', createdAt: formatUtcSqlDateTime(new Date()),
     });
   } catch { /* 事件写入失败不能改变主操作的结果。 */ }
 }

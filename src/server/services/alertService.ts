@@ -1,5 +1,6 @@
 import { db, schema } from '../db/index.js';
 import { insertEvent } from './eventStore.js';
+import { formatUtcSqlDateTime } from './localTimeService.js';
 import { and, eq } from 'drizzle-orm';
 import { config } from '../config.js';
 import { sendNotification } from './notifyService.js';
@@ -41,7 +42,7 @@ export async function recordTokenExpired(database: typeof db, params: TokenExpir
     level: 'error',
     relatedId: params.accountId,
     relatedType: 'account',
-    createdAt: new Date(),
+    createdAt: formatUtcSqlDateTime(new Date()),
   });
 
   await setAccountRuntimeHealth(params.accountId, {
@@ -63,7 +64,7 @@ export async function reportProxyAllFailed(params: { model: string; reason: stri
     message: `模型=${params.model}, 原因=${params.reason}`,
     level: 'error',
     relatedType: 'route',
-    createdAt: new Date(),
+    createdAt: formatUtcSqlDateTime(new Date()),
   });
 
   if (!config.notifyErrors) return;

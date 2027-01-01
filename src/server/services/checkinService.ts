@@ -940,7 +940,7 @@ export async function runCheckinBatch(members: CheckinBatchMember[], scheduleMod
         message: checkinBatchMessage(summary),
         level: summary.failed > 0 ? 'warning' : 'info',
         relatedType: 'account',
-        createdAt: new Date(),
+        createdAt: formatUtcSqlDateTime(new Date()),
       });
     } catch { console.warn('[checkin] summary event persistence failed'); }
   }

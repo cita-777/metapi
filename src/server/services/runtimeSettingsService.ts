@@ -2,6 +2,7 @@ import { config } from '../config.js';
 import { serializeRuntimeSettingsWrite } from './runtimeSettingsWriteQueue.js';
 import { db, schema } from '../db/index.js';
 import { insertEvent } from './eventStore.js';
+import { formatUtcSqlDateTime } from './localTimeService.js';
 import { upsertSetting } from '../db/upsertSetting.js';
 import { updateBalanceRefreshCron, updateCheckinSchedule, updateLogCleanupSettings } from './checkinScheduler.js';
 import { invalidateSiteProxyCache } from './siteProxy.js';
@@ -82,7 +83,7 @@ export function saveRuntimeSettings(input: unknown, currentAdminIp: string) {
           message: `已更新：${changes.map((change) => change.label).join('、')}`,
           relatedType: 'settings',
           level: application.state === 'applied' ? 'info' : 'warning',
-          createdAt: new Date(),
+          createdAt: formatUtcSqlDateTime(new Date()),
         });
       } catch { /* 事件记录失败不撤销已提交设置。 */ }
     }
