@@ -1,11 +1,22 @@
 import { describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { data, Evaluator, Lexer, Parser } from '@actions/expressions';
+import { truthy } from '@actions/expressions/result';
 import { load } from 'js-yaml';
 import { minimatch, Minimatch } from 'minimatch';
 import { parseOptions } from '../../test/scripts/e2e/run-proxy-e2e.mjs';
 
-type Step = { id?: string; if?: string; uses?: string; run?: string; with?: Record<string, string> };
+type Step = {
+  id?: string;
+  if?: string;
+  uses?: string;
+  run?: string;
+  shell?: string;
+  env?: Record<string, string>;
+  with?: Record<string, string>;
+};
 type Job = {
   name: string;
   if?: string;
@@ -20,43 +31,23 @@ const { on, jobs } = load(ciWorkflow) as {
   jobs: Record<string, Job>;
 };
 
-// 只支持 ci.yml 的 if 用到的子集：属性路径、字符串字面量、==、!=、&&、|| 和括号。遇到其他语法直接报错。
-function evaluateIf(expression: string, context: Record<string, unknown>): boolean {
-  const raw = expression.match(/\s*(?:\|\||&&|==|!=|\(|\)|'[^']*'|[A-Za-z_][\w.-]*)\s*/gy) ?? [];
-  if (raw.join('') !== expression) throw new Error(`Unsupported expression: ${expression}`);
-  const tokens = raw.map((token) => token.trim());
-  let index = 0;
-  const operand = (): unknown => {
-    const token = tokens[index++];
-    if (token === '(') {
-      const value = either();
-      if (tokens[index++] !== ')') throw new Error(`Unbalanced expression: ${expression}`);
-      return value;
-    }
-    if (token?.startsWith("'")) return token.slice(1, -1);
-    if (!token || !/^[A-Za-z_]/.test(token)) throw new Error(`Unexpected token in: ${expression}`);
-    return token.split('.').reduce<unknown>((value, key) => (value as Record<string, unknown> | undefined)?.[key], context);
-  };
-  const compare = (): unknown => {
-    const left = operand();
-    const operator = tokens[index];
-    if (operator !== '==' && operator !== '!=') return left;
-    index++;
-    return (left === operand()) === (operator === '==');
-  };
-  const both = (): unknown => {
-    let value = compare();
-    while (tokens[index] === '&&') { index++; const right = compare(); value = value && right; }
-    return value;
-  };
-  const either = (): unknown => {
-    let value = both();
-    while (tokens[index] === '||') { index++; const right = both(); value = value || right; }
-    return value;
-  };
-  const result = either();
-  if (index !== tokens.length) throw new Error(`Trailing tokens in: ${expression}`);
-  return Boolean(result);
+const expressionBody = (value: string) => value.match(/^\s*\$\{\{(.*)\}\}\s*$/s)?.[1];
+
+function evaluate(expression: string, context: Record<string, unknown>) {
+  const { tokens } = new Lexer(expression).lex();
+  const ast = new Parser(tokens, Object.keys(context), []).parse();
+  return new Evaluator(ast, JSON.parse(JSON.stringify(context), data.reviver)).evaluate();
+}
+
+function evaluateIf(expression: string, context: Record<string, unknown>) {
+  return truthy(evaluate(expressionBody(expression) ?? expression, context));
+}
+
+function checkLane(expression: string, lane: string) {
+  for (const value of [undefined, '', 'true', 'false']) {
+    const needs = { changes: { outputs: { [lane]: value } } };
+    expect(evaluateIf(expression, { needs })).toBe(value !== 'false');
+  }
 }
 
 describe('CI change lanes', () => {
@@ -80,9 +71,20 @@ describe('CI change lanes', () => {
     expect(jobs.changes.if).toBeUndefined();
     expect(jobs.changes.permissions?.['pull-requests']).toBe('read');
     expect(filter.uses).toMatch(/^dorny\/paths-filter@[0-9a-f]{40}$/);
-    expect(filter.if).toBe("github.event_name == 'pull_request' && github.event.pull_request.changed_files <= 3000");
+    for (const [event_name, changed_files, expected] of [
+      ['pull_request', 3000, true], ['pull_request', 3001, false],
+      ['push', 1, false], ['workflow_dispatch', 1, false],
+    ] as const) {
+      const github = { event_name, event: { pull_request: { changed_files } } };
+      expect(evaluateIf(filter.if!, { github })).toBe(expected);
+    }
     for (const lane of lanes) {
-      expect(jobs.changes.outputs?.[lane]).toBe(`\${{ steps.filter.outputs.${lane} || 'true' }}`);
+      const output = expressionBody(jobs.changes.outputs![lane]);
+      if (!output) throw new Error(`Missing expression for ${lane}`);
+      for (const value of [undefined, '', 'true', 'false']) {
+        const steps = { filter: { outputs: { [lane]: value } } };
+        expect(evaluate(output, { steps }).coerceString(), lane).toBe(value || 'true');
+      }
     }
   });
 
@@ -91,7 +93,7 @@ describe('CI change lanes', () => {
     ['build-desktop', 'desktop'],
   ])('skips %s only with an explicit false from %s', (id, lane) => {
     expect(jobs[id].needs).toBe('changes');
-    expect(jobs[id].if).toBe(`needs.changes.outputs.${lane} != 'false'`);
+    checkLane(jobs[id].if!, lane);
   });
 
   describe('docs and Storybook routing', () => {
@@ -199,19 +201,50 @@ describe('CI change lanes', () => {
 });
 
 describe('harness workflows', () => {
+  const checkStep = jobs.required.steps.find((step) => step.env?.NEEDS_JSON === '${{ toJSON(needs) }}');
+
   it('always evaluates every other CI job exactly once in the required gate', () => {
     const gate = jobs.required;
     expect(gate.name).toBe('All required checks pass');
     expect(gate.if).toBe('always()');
     expect([gate.needs].flat().sort()).toEqual(Object.keys(jobs).filter((id) => id !== 'required').sort());
-    expect(gate.steps).toContainEqual(expect.objectContaining({
-      run: 'node test/scripts/ci/required-checks-gate.mjs',
-      env: { NEEDS_JSON: '${{ toJSON(needs) }}' },
-    }));
+    expect(checkStep?.if).toBeUndefined();
+    expect(checkStep?.shell).toBe('node {0}');
   });
 
-  it.each(['required', 'build'])('uses the shared Node version in %s', (id) => {
-    const setup = jobs[id].steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
+  function checkJobs(input?: string) {
+    if (!checkStep?.run) throw new Error('Missing job result check');
+    return spawnSync(process.execPath, ['-'], {
+      input: checkStep.run, encoding: 'utf8', env: { NEEDS_JSON: input },
+    });
+  }
+
+  it.each([
+    ['success', 0], ['skipped', 0], ['failure', 1], ['cancelled', 1], ['unknown', 1], [undefined, 1],
+  ] as const)('作业结果为 %s 时，汇总退出码为 %i', (result, status) => {
+    expect(checkJobs(JSON.stringify({ test: { result } })).status).toBe(status);
+    const mixed = { build: { result: 'success' }, docs: { result: 'skipped' }, test: { result } };
+    expect(checkJobs(JSON.stringify(mixed)).status).toBe(status);
+  });
+
+  it('报告所有未通过的作业，隐藏作业输出', () => {
+    const result = checkJobs(JSON.stringify({
+      qa: { result: 'failure', outputs: { info: 'unused' } }, e2e: { result: 'cancelled' },
+    }));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('qa: failure');
+    expect(result.stderr).toContain('e2e: cancelled');
+    expect(result.stdout + result.stderr).not.toContain('unused');
+  });
+
+  it.each([undefined, '', '   ', '{}', '[]', 'null', 'false', '{"unused":'])('拒绝空白或格式错误的结果 %s', (input) => {
+    const result = checkJobs(input);
+    expect(result.status).toBe(1);
+    expect(result.stdout + result.stderr).not.toContain('unused');
+  });
+
+  it('uses the shared Node version for the build', () => {
+    const setup = jobs.build.steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
     expect(setup?.with?.['node-version']).toBe('${{ env.NODE_VERSION }}');
   });
 
@@ -223,7 +256,7 @@ describe('harness workflows', () => {
     for (const target of ['server', 'web']) {
       expect(steps.slice(0, proxy).some((step) => !step.if && step.run?.includes(`npm run build:${target}`))).toBe(true);
     }
-    expect(steps[proxy].if).toBe("needs.changes.outputs.e2e != 'false'");
+    checkLane(steps[proxy].if!, 'e2e');
     const upload = steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'))!;
     expect(resolve(upload.with!.path)).toBe(parseOptions([]).report);
   });

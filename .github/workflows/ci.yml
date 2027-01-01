@@ -115,16 +115,19 @@ jobs:
         shard: [1, 2]
 
     steps:
-      - name: Checkout
+      - &checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Setup Node.js
+      - &setup-node
+        name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
-      - name: Install dependencies
+      - &install
+        name: Install dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: Run tests including SQLite parity and upgrade
@@ -148,11 +151,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
+      - *setup-node
 
       - name: Install dependencies
         run: npm ci
@@ -195,17 +194,9 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci --prefer-offline --no-audit --no-fund
+      - *checkout
+      - *setup-node
+      - *install
 
       - name: Build server
         run: npm run build:server
@@ -255,14 +246,8 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
+      - *checkout
+      - *setup-node
 
       - name: Install dependencies
         env:
@@ -278,17 +263,9 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci --prefer-offline --no-audit --no-fund
+      - *checkout
+      - *setup-node
+      - *install
 
       # build 已运行 tsc -p tsconfig.server.json，桌面端构建则可能按路径跳过。
       - name: Typecheck web and desktop
@@ -303,8 +280,7 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - *checkout
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -346,17 +322,9 @@ jobs:
       DB_PARITY_SQLITE: 'false'
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci --prefer-offline --no-audit --no-fund
+      - *checkout
+      - *setup-node
+      - *install
 
       - name: Run mysql schema parity
         run: npm run test:schema:parity
@@ -392,17 +360,9 @@ jobs:
       DB_PARITY_SQLITE: 'false'
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci --prefer-offline --no-audit --no-fund
+      - *checkout
+      - *setup-node
+      - *install
 
       - name: Run postgres schema parity
         run: npm run test:schema:parity
@@ -427,14 +387,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci --prefer-offline --no-audit --no-fund
+      - *setup-node
+      - *install
 
       - name: Build docs
         run: npm run docs:build
@@ -446,8 +400,7 @@ jobs:
     # Keep PR audit informational so build/test/schema remain the merge gate.
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - *checkout
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -485,8 +438,7 @@ jobs:
             runner: ubuntu-24.04-arm
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - *checkout
 
       - name: Ensure Docker Hub secrets are configured
         run: |
@@ -551,8 +503,7 @@ jobs:
       DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/metapi
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - *checkout
 
       - name: Ensure Docker Hub secrets are configured
         run: |
@@ -612,15 +563,22 @@ jobs:
     timeout-minutes: 5
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
       - name: Check all job results
+        shell: node {0}
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-        run: node test/scripts/ci/required-checks-gate.mjs
+        run: |
+          let jobs;
+          try {
+            jobs = JSON.parse(process.env.NEEDS_JSON);
+          } catch {
+            throw new Error('Invalid needs JSON');
+          }
+          if (!jobs || typeof jobs !== 'object' || Array.isArray(jobs) || !Object.keys(jobs).length) {
+            throw new Error('Expected a non-empty needs object');
+          }
+          for (const [name, job] of Object.entries(jobs)) {
+            if (job?.result === 'success' || job?.result === 'skipped') continue;
+            console.error(`${name}: ${typeof job?.result === 'string' ? job.result : 'missing result'}`);
+            process.exitCode = 1;
+          }
