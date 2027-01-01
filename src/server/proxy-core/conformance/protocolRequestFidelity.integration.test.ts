@@ -1,7 +1,7 @@
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import {
   downstreamFormats, downstreamPath, useProxyConformance, type DownstreamFormat,
 } from '../../test-fixtures/proxyConformance.js';
-import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';

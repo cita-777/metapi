@@ -1,5 +1,5 @@
-import { downstreamPath, geminiHistory, sseData, useProxyConformance, type DownstreamFormat } from '../../test-fixtures/proxyConformance.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import { downstreamPath, geminiHistory, sseData, useProxyConformance, type DownstreamFormat } from '../../test-fixtures/proxyConformance.js';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 const harness = useProxyConformance();
