@@ -345,7 +345,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
     let lastContentType = 'application/json';
 
     while (retryCount <= getProxyMaxChannelRetries()) {
-      const selected = await selectProxyChannelForAttempt({
+      const { selected } = await selectProxyChannelForAttempt({
         requestedModel, downstreamPolicy: policy, excludeChannelIds, retryCount, forcedChannelId, refreshOnMiss: false,
       });
       if (!selected) {

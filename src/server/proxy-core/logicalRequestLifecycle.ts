@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '../config.js';
 import type { ProxyAuthContext } from '../middleware/auth.js';
-import type { tokenRouter } from '../services/tokenRouter.js';
+import type { SelectedChannel } from '../services/tokenRouter.js';
 
 export type RequestTerminationCause = 'completed' | 'upstream_error' | 'client_abort' | 'timeout' | 'rejected';
 
@@ -25,7 +25,7 @@ type WebsocketHttpFallback = {
   previousResponseNotFound?: boolean;
   continuationFailureLogged?: boolean;
   onDispatch: (body: Record<string, unknown>) => void;
-  selectChannel: (selected: NonNullable<Awaited<ReturnType<typeof tokenRouter.selectChannel>>>) => WebsocketTurn;
+  selectChannel: (selected: SelectedChannel) => WebsocketTurn;
 };
 const context = new AsyncLocalStorage<LogicalRequestLifecycle>();
 type HttpRequestState = {

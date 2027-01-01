@@ -1,3 +1,4 @@
+import { startConversationRouting } from './conversationRouting.js';
 import { createConversationAttemptLog } from './conversationAttemptLog.js';
 import { decideOriginalResponse, originalJsonFailure, sendOriginalJson } from '../originalResponse.js';
 import { handleOriginalConversationStream } from './originalResponseStream.js';
@@ -12,7 +13,6 @@ import {
   acquireConversationChannelLease,
   handleConversationFailure,
   handleDetectedConversationFailure,
-  handleUnavailableConversationChannel,
   type ConversationFailure,
 } from './conversationFailure.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
@@ -33,7 +33,7 @@ import { ensureModelAllowedForDownstreamKey, getDownstreamRoutingPolicy, recordD
 import { createEndpointRecovery, executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { finalResponseFailure } from '../../transformers/shared/protocolLifecycle.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
-import { getProxyAuthContext, getProxyResourceOwner } from '../../middleware/auth.js';
+import { getProxyResourceOwner } from '../../middleware/auth.js';
 import { normalizeInputFileBlock } from '../../transformers/shared/inputFile.js';
 import { promoteRequiredEndpointCandidateAfterProtocolError } from '../../transformers/shared/endpointCompatibility.js';
 import {
@@ -74,37 +74,26 @@ import {
   prepareResponsesContinuation, PreviousResponseNotFoundError, responsesRecoveryInput, websocketInputIfIdLost,
 } from '../responsesContinuation.js';
 import { maybeHandleWebSearchOnlySimulation } from '../webSearchSimulation.js';
-import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
 import { shouldAbortSameSiteEndpointFallback } from '../../services/proxyRetryPolicy.js';
 import {
   bindSurfaceStickyChannel,
   getExpectedChatChoices,
   handleSurfaceStreamReadError,
-  buildSurfaceStickySessionKey,
   clearSurfaceStickyChannel,
-  createSurfaceFailureToolkit,
   createSurfaceDispatchRequest,
-  getSurfaceStickyPreferredChannelId,
   recordSurfaceSuccess,
-  selectSurfaceChannelForAttempt,
   SurfaceEndpointError,
   trySurfaceOauthRefreshRecovery,
 } from './sharedSurface.js';
-import {
-  buildSurfaceProviderHeaders,
-  createSurfaceDebugFinalizers,
-} from './surfaceRequestContext.js';
+import { buildSurfaceProviderHeaders } from './surfaceRequestContext.js';
 import {
   buildSurfaceProxyDebugResponseHeaders,
   safeUpdateSurfaceProxyDebugCandidates,
-  safeUpdateSurfaceProxyDebugSelection,
-  startSurfaceProxyDebugTrace,
 } from '../../services/proxyDebugTraceRuntime.js';
 import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
 import {
   withConversationProtocol,
   canRetryChannelSelection,
-  getTesterForcedChannelId,
 } from '../channelSelection.js';
 
 function getCodexSessionHeaderValue(headers: Record<string, unknown>): string {
@@ -259,90 +248,29 @@ export async function handleOpenAiResponsesSurfaceRequest(
     }
     if (!await ensureModelAllowedForDownstreamKey(request, reply, requestedModel)) return;
     const downstreamPolicy = withConversationProtocol(getDownstreamRoutingPolicy(request), 'responses');
-    const forcedChannelId = getTesterForcedChannelId({
-      headers: request.headers as Record<string, unknown>,
-      clientIp: request.ip,
-    });
-    const downstreamApiKeyId = getProxyAuthContext(request)?.keyId ?? null;
-    const maxRetries = getProxyMaxChannelRetries();
-    const failureToolkit = createSurfaceFailureToolkit({
-      downstreamResponse: reply.raw,
-      warningScope: 'responses',
-      downstreamPath,
-      maxRetries,
-      clientContext,
-      downstreamApiKeyId,
-    });
-    const stickySessionKey = buildSurfaceStickySessionKey({
-      clientContext,
-      requestedModel,
-      downstreamPath,
-      downstreamApiKeyId,
-    });
     const websocketFallback = getCurrentRequestLifecycle()?.websocketFallback;
-    const debugTrace = await startSurfaceProxyDebugTrace({
-      downstreamPath,
-      clientKind: clientContext.clientKind,
-      sessionId: clientContext.sessionId || null,
-      traceHint: clientContext.traceHint || null,
-      requestedModel,
-      downstreamApiKeyId,
-      // 回退时注入的凭据仅用于继承本轮身份，不写入调试记录。
-      requestHeaders: websocketTransportRequest ? { ...request.headers, authorization: undefined } : request.headers,
-      // 内部 HTTP 的正文可能已经拼入了本连接的历史，只记录客户端这次提交的内容。
-      requestBody: websocketFallback?.clientBody ?? request.body,
+    const {
+      forcedChannelId, maxRetries, failureToolkit, stickySessionKey, debugTrace,
+      finalizeDebugFailure, finalizeDebugSuccess, selectChannel,
+    } = await startConversationRouting({
+      request, downstreamPath, requestedModel, clientContext, downstreamPolicy, requestStartedAtMs,
+      downstreamResponse: reply.raw, warningScope: 'responses', isStream,
+      // 回退时只记录本轮客户端正文，隐藏内部 HTTP 注入的凭据和补入的历史。
+      debugHeaders: websocketTransportRequest ? { ...request.headers, authorization: undefined } : request.headers,
+      debugBody: websocketFallback?.clientBody ?? request.body,
     });
-    const { finalizeDebugFailure, finalizeDebugSuccess } = createSurfaceDebugFinalizers(debugTrace);
     const rejectContinuation = async (error: PreviousResponseNotFoundError) => {
       // 未收到可结算的上游响应时，由外层 WebSocket 记录本轮失败。
       await finalizeDebugFailure(400, error.payload);
       return reply.code(400).send(error.payload);
     };
-    const excludeChannelIds: number[] = [];
     let retryCount = 0;
-    // 换通道重试耗尽且无剩余可用通道时，保留最近一次真实上游失败，避免退化成通用的无通道 503。
     let lastRetryFailure: ConversationFailure | null = null;
 
     while (retryCount <= maxRetries) {
-      const stickyPreferredChannelId = retryCount === 0 && forcedChannelId === null
-        ? getSurfaceStickyPreferredChannelId(stickySessionKey)
-        : null;
-      const selected = await selectSurfaceChannelForAttempt({
-        requestedModel,
-        downstreamPolicy,
-        excludeChannelIds,
-        retryCount,
-        stickySessionKey,
-        forcedChannelId,
-      });
-      failureToolkit.dispatchTrace.selectChannel(selected);
-
-      if (!selected) {
-        const failure = await handleUnavailableConversationChannel({
-          warningScope: 'responses', modelRequested: requestedModel, downstreamPath, retryCount, requestStartedAtMs,
-          isStream, clientContext, downstreamApiKeyId,
-          forcedChannelId, protocolRouting: downstreamPolicy.protocolRouting, previous: lastRetryFailure,
-        });
-        await finalizeDebugFailure(failure.status, failure.payload, failure.upstreamPath ?? null);
-        return reply.code(failure.status).send(failure.payload);
-      }
-
-      excludeChannelIds.push(selected.channel.id);
-      await safeUpdateSurfaceProxyDebugSelection(debugTrace, {
-        stickySessionKey,
-        stickyHitChannelId: (
-          stickyPreferredChannelId && stickyPreferredChannelId === selected.channel.id
-            ? stickyPreferredChannelId
-            : null
-        ),
-        selectedChannelId: selected.channel.id,
-        selectedRouteId: selected.channel.routeId,
-        selectedAccountId: selected.account.id,
-        selectedSiteId: selected.site.id,
-        selectedSitePlatform: selected.site.platform,
-      });
-
-      const modelName = selected.actualModel || requestedModel;
+      const choice = await selectChannel({ retryCount, previous: lastRetryFailure });
+      if (choice.failure) return reply.code(choice.failure.status).send(choice.failure.payload);
+      const { selected, modelName, stickyPreferredChannelId } = choice;
       const oauth = getOauthInfoFromAccount(selected.account);
       const isCodexSite = selected.site.platform.trim().toLowerCase() === 'codex';
       const codexSessionId = isCodexSite

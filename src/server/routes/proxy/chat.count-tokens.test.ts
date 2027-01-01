@@ -19,6 +19,9 @@ const safeFinalizeSurfaceProxyDebugTraceMock = vi.fn();
 vi.mock('../../services/tokenRouter.js', () => ({
   tokenRouter: {
     selectChannel: (...args: unknown[]) => selectChannelMock(...args),
+    selectPreferredChannel: (_model: string, id: number) => ({
+      ...selectChannelMock(), channel: { id, routeId: 22 },
+    }),
     selectNextChannel: (...args: unknown[]) => selectNextChannelMock(...args),
     recordSuccess: (...args: unknown[]) => recordSuccessMock(...args),
     recordFailure: (...args: unknown[]) => recordFailureMock(...args),
@@ -146,6 +149,25 @@ describe('claude count_tokens proxy route', () => {
     if (app) {
       await app.close();
     }
+  });
+
+  it('会话绑定恰好到期时，选路和调试记录仍使用同一次查询的结果', async ({ onTestFinished }) => {
+    const { proxyChannelCoordinator } = await import('../../services/proxyChannelCoordinator.js');
+    onTestFinished(() => proxyChannelCoordinator.clearStickyChannel('test-sticky'));
+    using _key = vi.spyOn(proxyChannelCoordinator, 'buildStickySessionKey').mockReturnValue('test-sticky');
+    using _lookup = vi.spyOn(proxyChannelCoordinator, 'getStickyChannelId').mockReturnValueOnce(55).mockReturnValue(null);
+    fetchMock.mockResolvedValue(Response.json({ input_tokens: 42 }));
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/messages/count_tokens',
+      payload: { model: 'claude-opus-4-6', messages: [{ role: 'user', content: 'ping' }] },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(safeUpdateSurfaceProxyDebugSelectionMock).toHaveBeenCalledWith(
+      expect.anything(), expect.objectContaining({ stickyHitChannelId: 55, selectedChannelId: 55 }),
+    );
   });
 
   it('forwards /v1/messages/count_tokens to the claude count_tokens upstream path', async () => {
