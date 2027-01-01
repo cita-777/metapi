@@ -1,4 +1,12 @@
-import { createRouteApp, getRequiredRow, migrateTestDb, parseStoredJson } from '../../test-fixtures/tempDb.js';
+import '../../test-fixtures/isolatedDb.js';
+import { createRouteApp, getRequiredRow, parseStoredJson } from '../../test-fixtures/tempDb.js';
+import { db, schema, switchRuntimeDatabase } from '../../db/index.js';
+import { resetRequestRateLimitStore } from '../../middleware/requestRateLimit.js';
+import { invalidateSiteProxyCache } from '../../services/siteProxy.js';
+import { oauthRoutes } from './oauth.js';
+import * as routeRefreshWorkflow from '../../services/routeRefreshWorkflow.js';
+import { adminHttpRoutes } from './adminHttp.js';
+import { registerAdminRpc } from '../../trpc/index.js';
 import { CODEX_CLIENT_VERSION } from '../../shared/codexClientIdentity.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import Database from 'better-sqlite3';
@@ -6,26 +14,12 @@ import type { FastifyInstance } from 'fastify';
 import { eq, sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const fetchMock = vi.fn();
-const undiciAgentCtorMock = vi.fn();
-const undiciProxyAgentCtorMock = vi.fn();
-
+const fetchMock = vi.hoisted(() => vi.fn());
 vi.mock('undici', () => ({
-  fetch: (...args: unknown[]) => fetchMock(...args),
-  Agent: class MockUndiciAgent {
-    constructor(...args: unknown[]) {
-      undiciAgentCtorMock(...args);
-    }
-  },
-  ProxyAgent: class MockUndiciProxyAgent {
-    constructor(...args: unknown[]) {
-      undiciProxyAgentCtorMock(...args);
-    }
-  },
+  fetch: fetchMock,
+  Agent: class {},
+  ProxyAgent: class {},
 }));
-
-type DbModule = typeof import('../../db/index.js');
-type RouteRefreshWorkflowModule = typeof import('../../services/routeRefreshWorkflow.js');
 
 function buildJwt(payload: Record<string, unknown>) {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value))
@@ -54,32 +48,14 @@ function createDeferred<T>() {
 
 describe('oauth routes', { timeout: 15_000 }, () => {
   let app: FastifyInstance;
-  let db: DbModule['db'];
-  let schema: DbModule['schema'];
-  let rebuildRoutesOnly: RouteRefreshWorkflowModule['rebuildRoutesOnly'];
-  let config: typeof import('../../config.js').config;
 
   beforeAll(async () => {
-    vi.resetModules();
-
-    ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./oauth.js');
-    const routeRefreshWorkflow = await import('../../services/routeRefreshWorkflow.js');
-    const configModule = await import('../../config.js');
-    rebuildRoutesOnly = routeRefreshWorkflow.rebuildRoutesOnly;
-    config = configModule.config;
-
-    const { adminHttpRoutes } = await import('./adminHttp.js');
-    app = await createRouteApp(routesModule.oauthRoutes, adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
+    await switchRuntimeDatabase('sqlite', '');
+    app = await createRouteApp(oauthRoutes, adminHttpRoutes, registerAdminRpc);
   });
 
   beforeEach(async () => {
     fetchMock.mockReset();
-    undiciAgentCtorMock.mockReset();
-    undiciProxyAgentCtorMock.mockReset();
-    withConfig({ systemProxyUrl: '' });
-    const { resetRequestRateLimitStore } = await import('../../middleware/requestRateLimit.js');
-
     resetRequestRateLimitStore();
 
     await db.delete(schema.routeChannels).run();
@@ -90,7 +66,6 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     await db.delete(schema.accounts).run();
     await db.delete(schema.settings).run();
     await db.delete(schema.sites).run();
-    const { invalidateSiteProxyCache } = await import('../../services/siteProxy.js');
     invalidateSiteProxyCache();
   });
 
@@ -141,40 +116,8 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
   });
 
-  it('exposes system proxy defaults in oauth provider metadata when configured', async () => {
-    config.systemProxyUrl = 'http://127.0.0.1:7890';
-
-    const response = await app.inject({
-      method: 'GET',
-      url: '/api/oauth/providers',
-    });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      defaults: {
-        systemProxyConfigured: true,
-      },
-    });
-  });
-
-  it('reports when runtime system proxy is configured in oauth provider defaults', async () => {
-    config.systemProxyUrl = 'http://127.0.0.1:7890';
-
-    const response = await app.inject({
-      method: 'GET',
-      url: '/api/oauth/providers',
-    });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      defaults: {
-        systemProxyConfigured: true,
-      },
-    });
-  });
-
-  it('reports when the runtime system proxy is configured', async () => {
-    config.systemProxyUrl = 'http://127.0.0.1:7890';
+  it('授权提供方在配置系统代理后返回已启用状态', async () => {
+    withConfig({ systemProxyUrl: 'http://127.0.0.1:7890' });
 
     const response = await app.inject({
       method: 'GET',
@@ -800,7 +743,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
         chatgpt_plan_type: 'plus',
       },
     });
-    config.systemProxyUrl = 'http://127.0.0.1:7890';
+    withConfig({ systemProxyUrl: 'http://127.0.0.1:7890' });
 
     fetchMock
       .mockResolvedValueOnce({
@@ -994,7 +937,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   });
 
   it('updates oauth account proxy settings without starting reauthorization and refreshes route coverage', async () => {
-    config.systemProxyUrl = 'http://127.0.0.1:7890';
+    withConfig({ systemProxyUrl: 'http://127.0.0.1:7890' });
     fetchMock.mockResolvedValueOnce({
       ok: true,
       status: 200,
@@ -1085,7 +1028,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   });
 
   it('updates oauth account proxy settings without creating a new oauth session and rebuilds routes', async () => {
-    config.systemProxyUrl = 'http://127.0.0.1:7890';
+    withConfig({ systemProxyUrl: 'http://127.0.0.1:7890' });
     fetchMock.mockResolvedValueOnce({
       ok: true,
       status: 200,
@@ -1550,7 +1493,6 @@ describe('oauth routes', { timeout: 15_000 }, () => {
         text: async () => JSON.stringify({ ok: true }),
       });
 
-    const routeRefreshWorkflow = await import('../../services/routeRefreshWorkflow.js');
     const rebuildSpy = vi.spyOn(routeRefreshWorkflow, 'rebuildRoutesOnly');
     rebuildSpy.mockImplementationOnce(async () => {
       throw new Error('route rebuild failed');
@@ -1805,8 +1747,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     const remove = (expectedIdentityRevision: number) => app.inject({
       method: 'DELETE', url: `/api/oauth/connections/${account.id}`, payload: { expectedIdentityRevision },
     });
-    const routes = await import('../../services/routeRefreshWorkflow.js');
-    const rebuild = vi.spyOn(routes, 'rebuildRoutesOnly').mockRejectedValueOnce(new Error('private details'));
+    const rebuild = vi.spyOn(routeRefreshWorkflow, 'rebuildRoutesOnly').mockRejectedValueOnce(new Error('private details'));
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       for (let i = 0; i < 20; i++) expect((await remove(2)).statusCode).toBe(409);
@@ -1833,7 +1774,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
   it('删除最后一个连接时若清理来源失败，管理端重新生成后仍需核对合并路由', async () => {
     const { account } = await seedActiveCodexConnection();
-    await rebuildRoutesOnly();
+    await routeRefreshWorkflow.rebuildRoutesOnly();
     const source = await getRequiredRow(db.select().from(schema.tokenRoutes));
     const group = await db.insert(schema.tokenRoutes).values({
       modelPattern: 'merged', displayName: 'merged', routeMode: 'explicit_group',
@@ -3032,7 +2973,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   });
 
   it('imports multiple native oauth json objects with shared proxy settings in one request', async () => {
-    config.systemProxyUrl = 'http://127.0.0.1:7890';
+    withConfig({ systemProxyUrl: 'http://127.0.0.1:7890' });
     fetchMock
       .mockResolvedValueOnce({
         ok: true,
@@ -3503,8 +3444,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       },
     ]).run();
 
-    const { rebuildRoutesOnly } = await import('../../services/routeRefreshWorkflow.js');
-    await rebuildRoutesOnly();
+    await routeRefreshWorkflow.rebuildRoutesOnly();
     expect(await db.select().from(schema.routeChannels).all()).toHaveLength(2);
 
     const createResponse = await app.inject({
@@ -3619,7 +3559,6 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       { accountId: second.id, modelName: 'gpt-5.4', available: true },
     ]).run();
 
-    const routeRefreshWorkflow = await import('../../services/routeRefreshWorkflow.js');
     await routeRefreshWorkflow.rebuildRoutesOnly();
     const rebuildSpy = vi.spyOn(routeRefreshWorkflow, 'rebuildRoutesOnly');
     rebuildSpy.mockImplementationOnce(async () => {
@@ -3699,7 +3638,6 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       { accountId: second.id, modelName: 'gpt-5.4', available: true },
     ]).run();
 
-    const routeRefreshWorkflow = await import('../../services/routeRefreshWorkflow.js');
     await routeRefreshWorkflow.rebuildRoutesOnly();
 
     const createResponse = await app.inject({
@@ -3790,7 +3728,6 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       { accountId: second.id, modelName: 'gpt-5.4', available: true },
     ]).run();
 
-    const routeRefreshWorkflow = await import('../../services/routeRefreshWorkflow.js');
     await routeRefreshWorkflow.rebuildRoutesOnly();
 
     const createResponse = await app.inject({
@@ -3881,7 +3818,6 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       { accountId: second.id, modelName: 'gpt-5.4', available: true },
     ]).run();
 
-    const routeRefreshWorkflow = await import('../../services/routeRefreshWorkflow.js');
     await routeRefreshWorkflow.rebuildRoutesOnly();
 
     const createResponse = await app.inject({
@@ -3904,7 +3840,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   });
 
   it('imports multiple oauth json objects in one batch and applies the explicit system proxy setting', async () => {
-    config.systemProxyUrl = 'http://127.0.0.1:7890';
+    withConfig({ systemProxyUrl: 'http://127.0.0.1:7890' });
     fetchMock.mockResolvedValueOnce({
       ok: true,
       status: 200,
@@ -4012,7 +3948,6 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       },
     ]).run();
 
-    const routeRefreshWorkflow = await import('../../services/routeRefreshWorkflow.js');
     await routeRefreshWorkflow.rebuildRoutesOnly();
 
     expect(await db.select().from(schema.routeChannels).all()).toHaveLength(2);
@@ -4289,7 +4224,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
         available: true,
       },
     ]).run();
-    await rebuildRoutesOnly();
+    await routeRefreshWorkflow.rebuildRoutesOnly();
 
     expect(await db.select().from(schema.routeChannels).all()).toHaveLength(2);
 
@@ -4404,7 +4339,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
         available: true,
       },
     ]).run();
-    await rebuildRoutesOnly();
+    await routeRefreshWorkflow.rebuildRoutesOnly();
 
     const created = await app.inject({
       method: 'POST',
