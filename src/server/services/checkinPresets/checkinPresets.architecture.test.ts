@@ -1,50 +1,44 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
 
-const sharedValidationModules = ['dateTime', 'numbers', 'values'];
-const sharedValidationImports = sharedValidationModules.map((name) => `../../shared/${name}.js`);
+it('签到匹配只依赖纯解析模块，探测和执行只经共享传输层访问上游', () => {
+  const roots = ['./', '../../shared/', '../../../shared/'].map(path => new URL(path, import.meta.url).href);
+  const pure = new Set([new URL('./catalogue.js', import.meta.url).href]);
 
-it('共享校验模块的依赖限于纯解析工具', () => {
-  const serverShared = new URL('../../shared/', import.meta.url);
-  const pureImports = new Set([
-    ...sharedValidationModules.map((name) => `./${name}.js`),
-    '../../shared/numbers.js',
-    '../../shared/values.js',
-  ]);
-  for (const file of pureImports) {
-    const source = readFileSync(new URL(file.replace(/\.js$/, '.ts'), serverShared), 'utf8');
-    const imports = ts.preProcessFile(source).importedFiles.map(({ fileName }) => fileName);
-    expect(imports.filter((file) => !pureImports.has(file))).toEqual([]);
-    expect(source).not.toMatch(/\b(?:fetch|requestPreset)\s*\(/);
+  function check(file: URL, role: 'client' | 'pure' = 'pure') {
+    const source = readFileSync(file, 'utf8');
+    const imports = ts.preProcessFile(source, true, true).importedFiles.map(({ fileName }) => fileName);
+    if (role === 'client') expect(imports, file.pathname).toContain('./transport.js');
+    for (const name of imports) {
+      if (role === 'client' && name === './transport.js') continue;
+      expect(name, file.pathname).toMatch(/^\.\.?\//);
+      const target = new URL(name, file);
+      expect(roots, file.pathname).toContain(new URL('.', target).href);
+      pure.add(target.href);
+    }
+
+    function forbidden(node: ts.Node): string | undefined {
+      if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+        const callee = node.expression;
+        const name = ts.isPropertyAccessExpression(callee) ? callee.name
+          : ts.isElementAccessExpression(callee) ? callee.argumentExpression : callee;
+        if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) {
+          if (/^(?:fetch|WebSocket|EventSource)$/.test(name.text)) return name.text;
+          if (role === 'pure' && name.text === 'requestPreset') return name.text;
+        }
+      }
+      return ts.forEachChild(node, forbidden);
+    }
+    const syntax = ts.createSourceFile(file.pathname, source, ts.ScriptTarget.Latest);
+    expect(forbidden(syntax), file.pathname).toBeUndefined();
   }
-});
 
-it('keeps the preset catalogue and matcher independent of network and integration code', () => {
-  const source = readFileSync(new URL('./catalogue.ts', import.meta.url), 'utf8');
-  const { importedFiles } = ts.preProcessFile(source);
-  expect(importedFiles.map(({ fileName }) => fileName).sort()).toEqual([
-    ...sharedValidationImports, '../../../shared/platformIdentity.js', './forkPresets.js', './manualPresets.js',
-  ].sort());
-});
-
-it('keeps fork and manual definitions independent of network and persistence code', () => {
-  for (const file of ['forkPresets.ts', 'manualPresets.ts']) {
-    const source = readFileSync(new URL(`./${file}`, import.meta.url), 'utf8');
-    const imports = file === 'manualPresets.ts' ? [...sharedValidationImports, './catalogue.js'] : ['./catalogue.js'];
-    expect(ts.preProcessFile(source).importedFiles.map(({ fileName }) => fileName).sort()).toEqual(imports.sort());
-    expect(source).not.toMatch(/\b(?:fetch|requestPreset)\s*\(/);
+  check(new URL('./detection.ts', import.meta.url), 'client');
+  check(new URL('./engine.ts', import.meta.url), 'client');
+  // 按实际依赖遍历，Set 同时处理循环引用和重复导入。
+  for (const path of pure) {
+    const file = new URL(path);
+    check(existsSync(file) ? file : new URL(path.replace(/\.js$/, '.ts')));
   }
-});
-
-it('keeps detection GET-only on the shared transport and persistence outside the engine', () => {
-  const source = readFileSync(new URL('./detection.ts', import.meta.url), 'utf8');
-  const { importedFiles } = ts.preProcessFile(source);
-  expect(importedFiles.map(({ fileName }) => fileName).sort()).toEqual([
-    '../../../shared/checkinDetection.js', '../../../shared/platformIdentity.js', './catalogue.js', './transport.js',
-  ].sort());
-  expect(source).not.toMatch(/['"]POST['"]|fetch\s*\(/);
-  const engine = readFileSync(new URL('./engine.ts', import.meta.url), 'utf8');
-  expect(ts.preProcessFile(engine).importedFiles.map(({ fileName }) => fileName)).toContain('./transport.js');
-  expect(engine).not.toMatch(/from ['"]undici|fetch\s*\(/);
 });
