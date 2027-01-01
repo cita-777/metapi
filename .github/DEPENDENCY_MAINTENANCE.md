@@ -14,19 +14,16 @@ Docker 的 Node 主版本不由 Dependabot 单独升级。当前发布清单和�
 | 消费者 | 覆盖依赖 | 原因与验证路径 |
 | --- | --- | --- |
 | `minimatch@>=7.0.0 <11.0.8` | `$minimatch` | 修复 `@electron/universal` 和 `app-builder-lib` 的旧 minimatch；它们使用的命名导出、`Minimatch.set`、`negate`、`match` 在 11 保留。版本选择器必须保留，避免连带覆盖旧 glob、asar 使用的 minimatch 3/5 函数接口。 |
-| `app-builder-lib` | `$tar` | 带 `file` 的异步归档与解包调用兼容 tar 8；验证桌面工具包解压和打包。 |
+| `app-builder-lib` | `$tar` | 它通过 `file` 读写归档，兼容 tar 8。仅覆盖这个消费者，避免改变其他工具的流式解包接口。 |
+| `@electron/rebuild` | `node-gyp` | 旧版 node-gyp 从网络解包头文件时依赖 tar 7 的流接口。选用原生支持 tar 8 的版本，等上游升级后移除覆盖。 |
 | `@esbuild-kit/core-utils` | `$esbuild` | Drizzle 工具链仍通过旧 loader 引入 esbuild 0.18；检查 TypeScript 配置加载与迁移生成使用的转换 API。 |
 | `vitepress` | `$vite` | VitePress 1 的默认范围仍引入 Vite 5；使用项目同一条 Vite 6 修复线，验证文档构建和开发服务。 |
 
 npm 的 `package.json.overrides` 与 pnpm 的 `pnpm-workspace.yaml.overrides` 必须同步。上游修复后应重新评估并移除不再需要的 override，避免长期覆盖新的依赖契约。
 
-## node-gyp 的 tar 兼容限制
+## 验证桌面原生依赖
 
-`node-gyp` 当前仍把无 `file/input` 的 `tar.extract()` 用作 Node stream 的 pipeline 末端。tar 8 移除了这一接口，直接覆盖会破坏冷缓存下的 Node/Electron headers 下载。不要为了清空审计结果强制给 `node-gyp` 覆盖 tar 8，也不要自动采纳审计建议中的历史版本降级。
-
-这条开发依赖需要等待兼容的上游修复，或另行交付可重复安装的消费代码适配。重新评估时必须使用全新的 headers 缓存验证下载、校验和原生编译；已有缓存下的 rebuild 不能覆盖该路径。
-
-`package-lock.json` 和 `pnpm-lock.yaml` 中的开发依赖链均为 `node-gyp 12.4.0 → tar 7.5.24`，与 `app-builder-lib` 使用的 `tar 8.1.2` 不同。升级前用 `npm view node-gyp@latest version dependencies.tar engines --json` 核对 tar 依赖范围和项目所用的 Node 版本是否都受支持。
+已有头文件缓存或预编译模块会跳过解包。修改这条依赖链时，用空缓存验证 Node 和 Electron 头文件的下载、校验与解包，再从源码重建 `better-sqlite3`，用目标 Electron 读写临时数据库。重建会改变原生模块的 ABI，使用独立安装目录，避免影响后续 Node 测试。
 
 ## 验证
 

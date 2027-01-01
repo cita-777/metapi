@@ -184,13 +184,16 @@
   "overrides": {
     "minimist": "^1.2.8",
     "@electron/rebuild": {
-      "node-abi": "^4.43.0"
+      "node-abi": "^4.43.0",
+      "node-gyp": "^13.2.0"
     },
     "minimatch@>=7.0.0 <11.0.8": "$minimatch",
     "@esbuild-kit/core-utils": {
       "esbuild": "$esbuild"
     },
-    "tar@7": "$tar",
+    "app-builder-lib": {
+      "tar": "$tar"
+    },
     "semver@>=7 <7.8.6": "^7.8.6",
     "@fastify/static": {
       "glob": "^15.0.20"
