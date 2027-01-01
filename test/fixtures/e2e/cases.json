@@ -8,14 +8,14 @@
       "method": "GET",
       "path": "/",
       "auth": "none",
-      "expect": { "status": 200, "vary": "Accept-Encoding" }
+      "expect": { "status": 200, "vary": "Accept-Encoding", "bodyIncludes": "<meta name=\"metapi-release-version\"" }
     },
     {
       "id": "spa-deep-link",
       "title": "SPA fallback negotiates response encoding",
       "tags": ["smoke"],
       "path": "/routes",
-      "expect": { "status": 200, "vary": "Accept-Encoding" }
+      "expect": { "status": 200, "vary": "Accept-Encoding", "bodyIncludes": "<meta name=\"metapi-release-version\"" }
     },
     {
       "id": "auth-sites-no-token",

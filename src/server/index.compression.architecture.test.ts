@@ -2,8 +2,15 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
 
+function isReferencedName(node: ts.StringLiteralLike) {
+  const { parent } = node;
+  if (ts.isElementAccessExpression(parent)) return parent.argumentExpression === node;
+  if (ts.isComputedPropertyName(parent)) return ts.isBindingElement(parent.parent);
+  return (ts.isImportSpecifier(parent) || ts.isBindingElement(parent)) && parent.propertyName === node;
+}
+
 function findSyncCompression(node: ts.Node): string | undefined {
-  if (ts.isIdentifier(node) || (ts.isStringLiteralLike(node) && ts.isElementAccessExpression(node.parent))) {
+  if (ts.isIdentifier(node) || (ts.isStringLiteralLike(node) && isReferencedName(node))) {
     if (/^(?:gzipSync|brotliCompressSync|deflateSync)$/.test(node.text)) return node.text;
   }
   return ts.forEachChild(node, findSyncCompression);
