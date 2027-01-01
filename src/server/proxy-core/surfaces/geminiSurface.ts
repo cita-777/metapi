@@ -1,4 +1,4 @@
-import { createConversationAttemptLog } from './conversationAttemptLog.js';
+import { executeConversationEndpoints } from './conversationEndpoints.js';
 import { decideOriginalResponse, originalJsonFailure, responseDebugDecision, sendOriginalJson } from '../originalResponse.js';
 import { forwardOriginalStream, settleOriginalStream } from './originalResponseStream.js';
 import { prepareOriginalRequest, type ProxyPost } from '../originalRequest.js';
@@ -19,7 +19,7 @@ import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
 import { refreshOauthAccessTokenSingleflight } from '../../services/oauth/refreshSingleflight.js';
 import { resolveChannelProxyUrl } from '../../services/siteProxy.js';
 import { getDownstreamRoutingPolicy, recordDownstreamCostUsage } from '../../services/downstreamPolicyService.js';
-import { createEndpointRecovery, executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
+import { createEndpointRecovery, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { buildUpstreamEndpointRequest } from '../../services/upstreamRequestBuilder.js';
 import { resolveUpstreamEndpointCandidates } from '../../services/upstreamEndpointDerivation.js';
 import { getUpstreamEndpointRuntimeStateSnapshot } from '../../services/upstreamEndpointRuntimeMemory.js';
@@ -40,7 +40,7 @@ import { summarizeConversationFileInputsInOpenAiBody } from '../capabilities/con
 import { getRuntimeResponseReader, readRuntimeResponseText } from '../executors/types.js';
 import { fetchWithObservedFirstByte, getObservedResponseMeta } from '../firstByteTimeout.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
-import { isProxyRequestParameterError, shouldAbortSameSiteEndpointFallback } from '../../services/proxyRetryPolicy.js';
+import { isProxyRequestParameterError } from '../../services/proxyRetryPolicy.js';
 import {
   buildSurfaceProxyDebugResponseHeaders,
   parseSurfaceProxyDebugTextPayload,
@@ -890,13 +890,11 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             { forceNormalizeClaudeBody },
           ),
         });
-        const attempts = createConversationAttemptLog({
-          debugTrace, endpointCount: endpointCandidates.length, responseDecision,
+        const endpointResult = await executeConversationEndpoints({
+          debugTrace, responseDecision,
           memory: endpointRuntimeContext,
-        });
-        const endpointResult = await executeEndpointFlow({
+          downgrade: null,
           siteUrl: selected.site.url,
-          disableCrossProtocolFallback: config.disableCrossProtocolFallback,
           firstByteTimeoutMs,
           endpointCandidates,
           buildRequest: (endpoint) => buildEndpointRequest(endpoint),
@@ -905,14 +903,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           }),
           dispatchRequest,
           tryRecover: createEndpointRecovery(dispatchRequest, endpointStrategy.tryRecover),
-          shouldAbortRemainingEndpoints: (ctx) => shouldAbortSameSiteEndpointFallback(
-            ctx.response.status,
-            ctx.rawErrText || ctx.errText,
-          ),
-          onAttemptFailure: attempts.failed,
-          onAttemptSuccess: attempts.succeeded,
           shouldDowngrade: endpointStrategy.shouldDowngrade,
-          onDowngrade: attempts.downgraded,
         });
         if (!endpointResult.ok) {
           lastStatus = endpointResult.status;
