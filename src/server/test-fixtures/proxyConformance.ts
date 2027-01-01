@@ -1,11 +1,17 @@
-import { migrateTestDb, parseStoredJson } from './tempDb.js';
+import './isolatedDb.js';
+import { parseStoredJson } from './tempDb.js';
 import { eq } from 'drizzle-orm';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, expect, vi } from 'vitest';
+import { config } from '../config.js';
+import { db, schema, switchRuntimeDatabase } from '../db/index.js';
+import { insertAndGetById } from '../db/insertHelpers.js';
+import { proxyRoutes } from '../routes/proxy/router.js';
 import { parseProxyLogMessageMeta } from '../services/proxyLogMessage.js';
+import { invalidateSiteCaches } from '../services/siteConfigurationService.js';
 
 // 一致性矩阵与录制回放共用：真实代理路由、临时 SQLite、随机回环端口和真实 HTTP。
-// tempDb 必须保持为第一个导入，测试文件也要先导入本模块。
+// 代理路由在收集时加载。要模拟 Undici 的测试须先导入 undiciMock，避免路由绑定到真实的 fetch。
 export const downstreamFormats = ['chat', 'responses', 'messages', 'gemini'] as const;
 export type DownstreamFormat = typeof downstreamFormats[number];
 type RequestFormat = DownstreamFormat | 'completions' | 'embeddings' | 'rerank';
@@ -81,26 +87,22 @@ export function geminiHistory(format: DownstreamFormat) {
 
 export function useProxyConformance() {
   const app = Fastify({ forceCloseConnections: true });
-  let database: Awaited<ReturnType<typeof migrateTestDb>>;
   let address = '';
   let serial = 0;
 
   beforeAll(async () => {
-    database = await migrateTestDb();
-    const { config } = await import('../config.js');
+    await switchRuntimeDatabase('sqlite', '');
     config.notifyEnabled = false;
     config.proxyMaxChannelAttempts = 2;
     config.proxyRequestTimeoutSec = 4;
     config.proxyFirstByteTimeoutSec = 0;
-    await app.register((await import('../routes/proxy/router.js')).proxyRoutes);
+    await app.register(proxyRoutes);
     address = await app.listen({ host: '127.0.0.1', port: 0 });
   });
   afterAll(() => app.close());
 
   /** 每次重建路由：一个下游密钥、一条路由，按顺序为每个上游建站点、账户和通道。 */
   async function fixture(platform: string, channels: ChannelSpec[], requestedModel?: string) {
-    const { db, schema } = database;
-    const { insertAndGetById } = await import('../db/insertHelpers.js');
     // 走跨方言的插入辅助函数，与服务端代码遵守同一条 drift 规则。
     type Table = 'downstreamApiKeys' | 'tokenRoutes' | 'sites' | 'accounts' | 'routeChannels';
     const insert = <T extends Table>(table: T, values: (typeof schema)[T]['$inferInsert']) => (
@@ -132,7 +134,7 @@ export function useProxyConformance() {
         accountId: account.id, routeId: route.id, sourceModel, priority,
       })).id);
     }
-    (await import('../services/siteConfigurationService.js')).invalidateSiteCaches();
+    invalidateSiteCaches();
     return {
       key,
       model,
@@ -176,7 +178,6 @@ export function useProxyConformance() {
     { key, logs }: Awaited<ReturnType<typeof fixture>>,
     { channelId, stream, usage, cost = 0.000008 }: { channelId: number; stream: boolean; usage: ExpectedUsage; cost?: number },
   ) {
-    const { db, schema } = database;
     await vi.waitFor(async () => {
       const attempts = await logs();
       expect(attempts).toMatchObject([{
@@ -247,7 +248,6 @@ export function useProxyConformance() {
       const logs = await vi.waitFor(async () => {
         const entries = await created.logs();
         expect(entries).toHaveLength(1);
-        const { db, schema } = database;
         const saved = await db.select().from(schema.downstreamApiKeys).where(eq(schema.downstreamApiKeys.id, created.key.id)).get();
         expect(saved).toMatchObject({ usedRequests: 1, usedCost: entries[0].estimatedCost ?? 0 });
         return entries;

@@ -1,6 +1,6 @@
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { responseText, useProxyConformance } from '../../test-fixtures/proxyConformance.js';
 import { getRequiredRow, parseStoredJson } from '../../test-fixtures/tempDb.js';
-import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { eq } from 'drizzle-orm';
 import Fastify from 'fastify';

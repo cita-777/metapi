@@ -1,7 +1,7 @@
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import {
   downstreamFormats, downstreamPath, geminiHistory, sseData, useProxyConformance, type DownstreamFormat,
 } from '../../test-fixtures/proxyConformance.js';
-import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import { beforeAll, describe, expect, it } from 'vitest';

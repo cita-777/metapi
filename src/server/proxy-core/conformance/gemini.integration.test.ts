@@ -1,5 +1,5 @@
-import { downstreamFormats, downstreamPath, responseText, sseData, useProxyConformance } from '../../test-fixtures/proxyConformance.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import { downstreamFormats, downstreamPath, responseText, sseData, useProxyConformance } from '../../test-fixtures/proxyConformance.js';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { parseProxyLogMessageMeta } from '../../services/proxyLogMessage.js';
