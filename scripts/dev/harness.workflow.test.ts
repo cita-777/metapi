@@ -60,7 +60,7 @@ function evaluateIf(expression: string, context: Record<string, unknown>): boole
 }
 
 describe('CI change lanes', () => {
-  const lanes = ['server', 'web', 'desktop', 'db', 'e2e', 'docs'];
+  const lanes = ['web', 'desktop', 'db', 'e2e', 'docs'];
   const filter = jobs.changes.steps.find((step) => step.id === 'filter')!;
   const rules = load(filter.with!.filters) as Record<string, unknown[]>;
   // 展开 filters 内的 YAML 锚点。当前规则只使用正向的 * 和 **。
@@ -87,7 +87,7 @@ describe('CI change lanes', () => {
   });
 
   it.each([
-    ['schema-mysql', 'db'], ['schema-postgres', 'db'], ['e2e-proxy', 'e2e'],
+    ['schema-mysql', 'db'], ['schema-postgres', 'db'],
     ['build-desktop', 'desktop'],
   ])('skips %s only with an explicit false from %s', (id, lane) => {
     expect(jobs[id].needs).toBe('changes');
@@ -145,7 +145,7 @@ describe('CI change lanes', () => {
   });
 
   it('keeps core checks independent of change detection and publishing exclusive to push', () => {
-    for (const id of ['test-core', 'typecheck', 'qa-guards', 'build-web', 'build-server', 'schema-sqlite', 'audit']) {
+    for (const id of ['test-core', 'typecheck', 'qa-guards', 'schema-sqlite', 'audit']) {
       expect(jobs[id].if, id).toBeUndefined();
       expect(jobs[id].needs, id).toBeUndefined();
     }
@@ -154,7 +154,7 @@ describe('CI change lanes', () => {
     }
   });
 
-  it('includes shared inputs in every lane and all server inputs in e2e', () => {
+  it('includes shared inputs in every lane', () => {
     const shared = [
       'package.json', 'package-lock.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.nvmrc', '.env.test',
       'tsconfig*', 'vite.config.ts', 'vitest.config.ts', '.github/**', 'scripts/dev/**',
@@ -162,7 +162,6 @@ describe('CI change lanes', () => {
     for (const lane of lanes) {
       expect(patterns(lane), lane).toEqual(expect.arrayContaining(shared));
     }
-    expect(patterns('e2e')).toEqual(expect.arrayContaining(patterns('server')));
   });
 
   it('checks Pages inputs and files excluded from push CI before merging', () => {
@@ -183,17 +182,17 @@ describe('CI change lanes', () => {
   it.each([
     ['docs/.vitepress/config.ts', ['docs']],
     ['src/web/api.ts', ['web']],
-    ['src/server/db/schema.ts', ['server', 'db', 'e2e']],
+    ['src/server/db/schema.ts', ['db', 'e2e']],
     ['package.json', lanes],
     ['.github/workflows/ci.yml', lanes],
     ['test/scripts/e2e/run-proxy-e2e.mjs', ['e2e']],
     ['tsconfig.desktop.json', lanes],
     ['src/desktop/main.ts', ['desktop']],
     ['electron-builder.yml', ['desktop']],
-    ['src/server/index.ts', ['server', 'e2e']],
-    ['src/shared/tokenRouteContract.js', ['server', 'web', 'e2e']],
-    ['drizzle/meta/_journal.json', ['server', 'db', 'e2e']],
-    ['scripts/runtime/database-state.mjs', ['server', 'desktop', 'db', 'e2e']],
+    ['src/server/index.ts', ['e2e']],
+    ['src/shared/tokenRouteContract.js', ['web', 'e2e']],
+    ['drizzle/meta/_journal.json', ['db', 'e2e']],
+    ['scripts/runtime/database-state.mjs', ['desktop', 'db', 'e2e']],
   ] as const)('matches the expected lanes for %s', (path, expected) => {
     expect(lanes.filter((lane) => matches(lane, path))).toEqual(expected);
   });
@@ -211,17 +210,22 @@ describe('harness workflows', () => {
     }));
   });
 
-  it.each(['required', 'e2e-proxy'])('uses the shared Node version in %s', (id) => {
+  it.each(['required', 'build'])('uses the shared Node version in %s', (id) => {
     const setup = jobs[id].steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
     expect(setup?.with?.['node-version']).toBe('${{ env.NODE_VERSION }}');
   });
 
-  it('runs the local proxy suite and always uploads its default report for seven days', () => {
-    const { steps } = jobs['e2e-proxy'];
-    expect(steps.some((step) => step.run === 'npm run e2e:proxy')).toBe(true);
-    const upload = steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'));
-    expect(upload).toMatchObject({ if: 'always()', with: { 'retention-days': 7 } });
-    expect(resolve(upload!.with!.path)).toBe(parseOptions([]).report);
+  it('始终构建前后端，只在明确无关时跳过代理测试', () => {
+    const { steps, needs } = jobs.build;
+    expect(needs).toBe('changes');
+    expect(jobs.build.if).toBeUndefined();
+    const proxy = steps.findIndex((step) => step.run === 'npm run e2e:proxy');
+    for (const target of ['server', 'web']) {
+      expect(steps.slice(0, proxy).some((step) => !step.if && step.run?.includes(`npm run build:${target}`))).toBe(true);
+    }
+    expect(steps[proxy].if).toBe("needs.changes.outputs.e2e != 'false'");
+    const upload = steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'))!;
+    expect(resolve(upload.with!.path)).toBe(parseOptions([]).report);
   });
 
   it('在常规 QA 中检查仓库边界', () => {

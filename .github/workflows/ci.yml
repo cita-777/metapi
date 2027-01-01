@@ -33,7 +33,6 @@ jobs:
       pull-requests: read
     # 非 PR、超出 API 上限或缺少输出时全跑。下游也只在明确为 false 时跳过。
     outputs:
-      server: ${{ steps.filter.outputs.server || 'true' }}
       web: ${{ steps.filter.outputs.web || 'true' }}
       desktop: ${{ steps.filter.outputs.desktop || 'true' }}
       db: ${{ steps.filter.outputs.db || 'true' }}
@@ -60,13 +59,6 @@ jobs:
               - 'vitest.config.ts'
               - '.github/**'
               - 'scripts/dev/**'
-            server: &server
-              - *shared
-              - 'src/server/**'
-              - 'src/shared/**'
-              - 'drizzle/**'
-              - 'drizzle.config.ts'
-              - 'scripts/runtime/**'
             web:
               - *shared
               - 'src/web/**'
@@ -94,7 +86,12 @@ jobs:
               - 'src/server/test-fixtures/tempDir.ts'
               - 'scripts/runtime/**'
             e2e:
-              - *server
+              - *shared
+              - 'src/server/**'
+              - 'src/shared/**'
+              - 'drizzle/**'
+              - 'drizzle.config.ts'
+              - 'scripts/runtime/**'
               - 'test/**'
             docs:
               - *shared
@@ -188,48 +185,9 @@ jobs:
           retention-days: 3
           overwrite: true
 
-  build-web:
-    name: Build Web
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci --prefer-offline --no-audit --no-fund
-
-      - name: Build web and verify stale files are removed
-        run: |
-          mkdir -p dist/web
-          touch dist/web/previous-build
-          npm run build:web
-          test -s dist/web/index.html
-          test ! -e dist/web/previous-build
-
-      - name: Verify the web build rejects 1.x
-        shell: bash
-        run: |
-          version=1.4.0-dev.1
-          npm version --no-git-tag-version --ignore-scripts "$version"
-          if output=$(npm run build:web 2>&1); then
-            echo "Expected the web build to reject $version" >&2
-            exit 1
-          fi
-          if ! grep -Fq "No web entry for Metapi $version (supported release majors: 2)" <<< "$output"; then
-            printf '%s\n' "$output" >&2
-            exit 1
-          fi
-
-  build-server:
-    name: Build Server
+  build:
+    name: Build Web and Server
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -249,42 +207,42 @@ jobs:
       - name: Build server
         run: npm run build:server
 
-  e2e-proxy:
-    name: E2E Proxy
-    needs: changes
-    if: needs.changes.outputs.e2e != 'false'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci --prefer-offline --no-audit --no-fund
-
-      - name: Build server and web for the homepage smoke check
+      - name: Build web and verify stale files are removed
         run: |
-          npm run build:server
+          mkdir -p dist/web
+          touch dist/web/previous-build
           npm run build:web
+          test -s dist/web/index.html
+          test ! -e dist/web/previous-build
 
       - name: Run proxy E2E
+        id: proxy
+        if: needs.changes.outputs.e2e != 'false'
         run: npm run e2e:proxy
 
       - name: Upload proxy E2E report
-        if: always()
+        if: always() && (steps.proxy.outcome == 'success' || steps.proxy.outcome == 'failure')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: e2e-proxy-report
           path: tmp/e2e-proxy/report.json
           retention-days: 7
           if-no-files-found: error
+
+      # 此步骤修改 package.json 版本，放在使用正式构建产物的步骤之后。
+      - name: Verify the web build rejects 1.x
+        shell: bash
+        run: |
+          version=1.4.0-dev.1
+          npm version --no-git-tag-version --ignore-scripts "$version"
+          if output=$(npm run build:web 2>&1); then
+            echo "Expected the web build to reject $version" >&2
+            exit 1
+          fi
+          if ! grep -Fq "No web entry for Metapi $version (supported release majors: 2)" <<< "$output"; then
+            printf '%s\n' "$output" >&2
+            exit 1
+          fi
 
   build-desktop:
     name: Build Desktop
@@ -329,8 +287,12 @@ jobs:
       - name: Install dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
 
-      - name: Run typecheck
-        run: npm run typecheck
+      # build 已运行 tsc -p tsconfig.server.json，桌面端构建则可能按路径跳过。
+      - name: Typecheck web and desktop
+        run: |
+          npm run typecheck:web
+          npm run typecheck:web:test
+          npm run typecheck:desktop
 
   qa-guards:
     name: QA Guards
@@ -665,9 +627,7 @@ jobs:
       - changes
       - test-core
       - storybook
-      - build-web
-      - build-server
-      - e2e-proxy
+      - build
       - build-desktop
       - typecheck
       - qa-guards
