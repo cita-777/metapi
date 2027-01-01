@@ -75,16 +75,19 @@ const changes = () => server.writes().filter((item) => !/routes\.(decisions|prev
 
 const rowNames = () =>
   screen
-    .getAllByRole('switch', { name: /^启用路由 / })
+    .queryAllByRole('switch', { name: /^启用路由 / })
     .map((item) => item.getAttribute('aria-label')!.replace('启用路由 ', ''));
-const list = async (count: number) => waitFor(() => expect(rowNames()).toHaveLength(count));
+const list = (count: number) => waitFor(() => {
+  const names = rowNames();
+  expect(names).toHaveLength(count);
+  return names;
+});
 
-async function openFilter() {
-  fireEvent.click(screen.getByRole('button', { name: '筛选' }));
-  await screen.findByRole('group', { name: '排序' });
+async function openFilter(group: string) {
+  fireEvent.click(screen.getByRole('button', { name: '筛选', expanded: false }));
+  const options = within(await screen.findByRole('group', { name: group }));
+  return (name: string | RegExp) => fireEvent.click(options.getByRole('button', { name }));
 }
-const pickFacet = (group: string, option: RegExp | string) =>
-  fireEvent.click(within(screen.getByRole('group', { name: group })).getByRole('button', { name: option }));
 
 const power = (name: string) => screen.getByRole('switch', { name: `启用路由 ${name}` });
 const isOn = (name: string) => power(name).getAttribute('aria-checked') === 'true';
@@ -127,14 +130,13 @@ describe('路由列表', () => {
   it('默认按使用次数排列，可以换成别的顺序', async () => {
     serve(routes);
     renderPage(<RoutesPage />);
-    await list(5);
-    expect(rowNames()).toEqual(['claude-b', 'fast', 'gpt-a', 'empty', 'gemini-all']);
-    await openFilter();
-    pickFacet('排序', '通道最多');
+    expect(await list(5)).toEqual(['claude-b', 'fast', 'gpt-a', 'empty', 'gemini-all']);
+    const sort = await openFilter('排序');
+    sort('通道最多');
     expect(rowNames()[0]).toBe('gpt-a');
-    pickFacet('排序', '可用通道最少');
+    sort('可用通道最少');
     expect(rowNames()[0]).toBe('empty');
-    pickFacet('排序', '名称 Z–A');
+    sort('名称 Z–A');
     expect(rowNames()).toEqual(['gpt-a', 'gemini-all', 'fast', 'empty', 'claude-b']);
   });
 
@@ -160,12 +162,12 @@ describe('路由列表', () => {
     ['状态', /没有通道/, ['empty']],
   ])('按%s筛选 %s', async (group, option, names) => {
     serve(routes);
-    renderPage(<RoutesPage />);
+    const { container } = renderPage(<RoutesPage />);
     await list(5);
-    await openFilter();
-    pickFacet(group, option);
+    const select = await openFilter(group);
+    select(option);
     expect(rowNames()).toEqual(names);
-    fireEvent.click(screen.getByRole('button', { name: `清除${group}筛选` }));
+    fireEvent.click(within(container).getByRole('button', { name: `清除${group}筛选` }));
     expect(rowNames()).toHaveLength(5);
   });
 
@@ -176,17 +178,15 @@ describe('路由列表', () => {
     });
     renderPage(<RoutesPage />);
     await list(5);
-    await openFilter();
-    await screen.findByRole('group', { name: '接口' });
-    pickFacet('接口', /Messages/);
+    const select = await openFilter('接口');
+    select(/Messages/);
     expect(rowNames()).toEqual(['claude-b']);
   });
 
   it('?model= 只显示能调用这个模型的路由，清除后显示全部', async () => {
     serve(routes, { models: [marketplaceModel('gpt-a', { routeIds: [1, 4] })] });
     const { address } = renderPage(<RoutesPage />, { path: '/routes?model=gpt-a' });
-    await list(2);
-    expect(rowNames()).toEqual(['fast', 'gpt-a']);
+    expect(await list(2)).toEqual(['fast', 'gpt-a']);
     fireEvent.click(screen.getByRole('button', { name: '清除模型筛选' }));
     await list(5);
     expect(address()).toBe('/routes');
@@ -599,8 +599,7 @@ describe('路由操作', () => {
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('model-b');
     expect(alert.textContent).toContain(status === 409 ? '路由正在使用' : '路由已变更');
-    await list(2);
-    expect(rowNames()).toEqual(['model-b', 'model-c']);
+    expect(await list(2)).toEqual(['model-b', 'model-c']);
     expect(['model-b', 'model-c'].map(isPicked)).toEqual([true, false]);
     expect(changes()).toEqual(['POST /api/trpc/routes.remove', 'POST /api/trpc/routes.remove']);
     expect(server.requests('POST /api/trpc/routes.remove').map(request => request.body)).toMatchObject([{ id: 7 }, { id: 8 }]);
@@ -955,8 +954,7 @@ describe('新建路由', () => {
     expect(address()).toBe('/routes');
     server.on({ 'GET /api/trpc/routes.list': routes });
     press('重试');
-    await list(1);
-    expect(rowNames()).toEqual(['model-a']);
+    expect(await list(1)).toEqual(['model-a']);
     expect(isOn('model-a')).toBe(false);
     expect(server.requests('POST /api/trpc/routes.create')[0]!.body).toMatchObject({ enabled: false });
     expect(changes()).toEqual(['POST /api/trpc/routes.create']);
@@ -1192,8 +1190,26 @@ describe('编辑路由', () => {
   const unchanged = ({ body }: { body: { id: number; expectedUpdatedAt: string | null } }) =>
     rpc({ ...receipt([{ id: body.id, write: 'unchanged', sync: 'notRequired' }]), updatedAt: body.expectedUpdatedAt });
 
-  async function failChannelsAfterRename(concurrent: boolean, syncFailed = false) {
-    const item = three({ channels: channels(7, { id: 1 }, { id: 2 }, { id: 3 }) });
+  // 改权重需要两条同档通道。排除站点会移走第一条，此时要再多准备一条。
+  const renameRoute = (exclude = false) => route({
+    id: 7, modelPattern: 'model-a', channels: channels(7, { id: 1 }, { id: 2 }, ...(exclude ? [{ id: 3 }] : [])),
+  });
+
+  async function renameAndChangeWeight() {
+    const { editor } = await openEditor('/routes?edit=7');
+    fireEvent.click(editor.getByRole('button', { name: '高级设置', expanded: false }));
+    const name = await editor.findByRole('textbox', { name: '对外模型名' });
+    const weight = () => editor.getByRole('spinbutton', { name: 'user-2 权重' });
+    fireEvent.change(name, { target: { value: 'A' } });
+    fireEvent.change(weight(), { target: { value: '30' } });
+    await act(async () => { fireEvent.click(editor.getByRole('button', { name: '保存更改' })); });
+    return { editor, name, weight };
+  }
+
+  async function failChannelsAfterRename({ concurrent, syncFailed, exclude }: {
+    concurrent?: boolean; syncFailed?: boolean; exclude?: boolean;
+  } = {}) {
+    const item = renameRoute(exclude);
     serve([item]);
     server.on({
       [updateRoute]: ({ body }: { body: { displayName: string; expectedUpdatedAt: string } }) => {
@@ -1214,21 +1230,15 @@ describe('编辑路由', () => {
         return reply(409, { message: '通道写入失败' });
       },
     });
-    const { editor } = await openEditor('/routes?edit=7');
-    press('高级设置');
-    const name = await editor.findByRole('textbox', { name: '对外模型名' });
-    const weight = () => editor.getByRole('spinbutton', { name: 'user-2 权重' });
-    fireEvent.change(name, { target: { value: 'A' } });
-    fireEvent.change(weight(), { target: { value: '30' } });
-    save();
+    const { editor, name, weight } = await renameAndChangeWeight();
     expect((await editor.findByRole('alert')).textContent).toContain('已保存部分配置');
-    await editor.findByText(concurrent ? 'B' : 'A');
+    await screen.findByRole('dialog', { name: concurrent ? 'B' : 'A' });
     server.on({ [updateChannels]: savedChannels });
     return { item, editor, name, weight };
   }
 
   it.each([false, true])('部分保存后他人已改名，直接重试也要核对版本（已撤回通道变更 %s）', async (undoChannel) => {
-    const { editor, name, weight } = await failChannelsAfterRename(true);
+    const { editor, name, weight } = await failChannelsAfterRename({ concurrent: true });
     if (undoChannel) fireEvent.change(weight(), { target: { value: '10' } });
     save();
     expect((await editor.findByRole('alert')).textContent).toContain('路由已变更');
@@ -1239,19 +1249,20 @@ describe('编辑路由', () => {
   });
 
   it('重试时路由已删除，列表刷新仍保留打开的草稿', async () => {
-    const { editor, name } = await failChannelsAfterRename(false);
+    const { editor } = await failChannelsAfterRename();
     server.on({ 'GET /api/trpc/routes.list': rpc([]) });
-    save();
+    await act(async () => { save(); });
     expect((await editor.findByRole('alert')).textContent).toContain('路由不存在');
     await screen.findByText('还没有路由');
-    expect(screen.getByRole('dialog')).toBeTruthy();
-    expect(name).toHaveProperty('value', 'A');
-    expect(editor.getAllByRole('spinbutton', { name: /权重$/ })[1]).toHaveProperty('value', '30');
+    const draft = within(screen.getByRole('dialog'));
+    expect(draft.getByRole('textbox', { name: '对外模型名' })).toHaveProperty('value', 'A');
+    const weights = draft.getAllByRole<HTMLInputElement>('spinbutton', { name: / 权重$/ });
+    expect(weights.map((input) => input.value)).toEqual(['10', '30']);
     expect(changes()).toEqual([updateRoute, updateChannels]);
   });
 
   it('列表上次刷新后路由版本又变了，即使名称相同也不继续写入通道', async () => {
-    const { item, editor } = await failChannelsAfterRename(false);
+    const { item, editor } = await failChannelsAfterRename();
     item.updatedAt = newer;
     save();
     expect((await editor.findByRole('alert')).textContent).toContain('路由已变更');
@@ -1259,14 +1270,14 @@ describe('编辑路由', () => {
   });
 
   it('重试时版本未变，只续存通道', async () => {
-    await failChannelsAfterRename(false);
+    await failChannelsAfterRename();
     save();
     await screen.findByText('路由已保存');
     expect(changes()).toEqual([updateRoute, updateChannels, updateChannels]);
   });
 
   it('核对路由版本期间切换会话，迟到的回读不能触发通道写入或成功提示', async () => {
-    const { item } = await failChannelsAfterRename(false);
+    const { item } = await failChannelsAfterRename();
     const list = 'GET /api/trpc/routes.list';
     const reading = deferred<ManagedRoute[]>();
     const before = server.requests(list).length;
@@ -1284,7 +1295,7 @@ describe('编辑路由', () => {
   });
 
   it('丢失后续回执时，核对到新配置也要保留之前的待同步目标', async () => {
-    const { item, editor, name } = await failChannelsAfterRename(false, true);
+    const { item, editor, name } = await failChannelsAfterRename({ syncFailed: true });
     server.on({
       [updateRoute]: () => {
         item.displayName = 'C';
@@ -1295,7 +1306,7 @@ describe('编辑路由', () => {
     fireEvent.change(name, { target: { value: 'C' } });
     save();
     expect((await editor.findByRole('alert')).textContent).toContain('请求超时');
-    await editor.findByText('C');
+    await screen.findByRole('dialog', { name: 'C' });
     save();
     await screen.findByText('路由配置已核对，未收到上次的通道同步结果，请检查通道');
     const retry = await screen.findByRole('button', { name: '重试同步' });
@@ -1307,7 +1318,7 @@ describe('编辑路由', () => {
     { committed: true, next: 'A' }, { committed: true, next: 'C' },
     { committed: false, next: 'A' }, { committed: false, next: 'C' },
   ])('改名为 A 超时，再保存 $next 前核对原提交（已落库 $committed）', async ({ committed, next }) => {
-    const item = three();
+    const item = renameRoute();
     const original = item.updatedAt;
     serve([item]);
     server.on({
@@ -1326,14 +1337,9 @@ describe('编辑路由', () => {
       },
       [updateChannels]: savedChannels,
     });
-    const { editor } = await openEditor('/routes?edit=7');
-    press('高级设置');
-    const name = await editor.findByRole('textbox', { name: '对外模型名' });
-    fireEvent.change(name, { target: { value: 'A' } });
-    fireEvent.change(editor.getByRole('spinbutton', { name: 'user-2 权重' }), { target: { value: '30' } });
-    save();
+    const { editor, name } = await renameAndChangeWeight();
     expect((await editor.findByRole('alert')).textContent).toContain('请求超时');
-    if (committed) await editor.findByText('A');
+    if (committed) await screen.findByRole('dialog', { name: 'A' });
     expect(name).toHaveProperty('value', 'A');
     expect(changes()).toEqual([updateRoute]);
     if (next !== 'A') fireEvent.change(name, { target: { value: next } });
@@ -1348,7 +1354,7 @@ describe('编辑路由', () => {
   });
 
   it('部分保存后下一次改名未落库，核对到已保存的名称和版本才能提交最新草稿', async () => {
-    const { editor, item, name, weight } = await failChannelsAfterRename(false, true);
+    const { editor, item, name, weight } = await failChannelsAfterRename({ syncFailed: true });
     server.on({ [updateRoute]: reply(504, { message: '请求超时' }) });
     fireEvent.change(name, { target: { value: 'C' } });
     save();
@@ -1406,7 +1412,7 @@ describe('编辑路由', () => {
   });
 
   it('部分保存后再改名称，沿用已确认的版本并继续保存待提交的权重', async () => {
-    const { name, item } = await failChannelsAfterRename(false);
+    const { name, item } = await failChannelsAfterRename();
     fireEvent.change(name, { target: { value: 'C' } });
     save();
     await screen.findByText('路由已保存');
@@ -1417,7 +1423,7 @@ describe('编辑路由', () => {
   });
 
   it('部分保存后他人已改名，继续编辑或改回先前的名称都不能覆盖对方的修改', async () => {
-    const { editor, name, weight, item } = await failChannelsAfterRename(true);
+    const { editor, name, weight, item } = await failChannelsAfterRename({ concurrent: true });
     for (const value of ['C', 'A']) {
       fireEvent.change(name, { target: { value } });
       save();
@@ -1430,7 +1436,7 @@ describe('编辑路由', () => {
   });
 
   it.each([false, true])('恢复草稿并采纳新基线后，改回先前的名称仍提交（排除站点模型 %s）', async (exclude) => {
-    const { item, name, weight } = await failChannelsAfterRename(true);
+    const { item, name, weight } = await failChannelsAfterRename({ concurrent: true, exclude });
     if (exclude) {
       server.on({
         'GET /api/trpc/sites.disabledModels': { siteId: 1, models: [] },
