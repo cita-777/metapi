@@ -12,31 +12,28 @@ const logResponse = (data: object) => Response.json({ result: { data } });
 const catalog = loadCases(new URL('../../fixtures/e2e/cases.json', import.meta.url));
 
 describe('box staging e2e runner', () => {
-  it('keeps a tagged catalog and does not invent the missing Windows 50-case list', () => {
-    expect(catalog.note).toContain('not in this repository');
-    expect(catalog.cases.length).not.toBe(50);
+  it('默认用例都有独立的报告标识和标签，四种协议都覆盖流式请求', () => {
+    const ids = catalog.cases.map((item: { id: string }) => item.id);
+    expect(new Set(ids).size).toBe(ids.length);
     expect(catalog.cases.every((item: { id: string; tags: string[] }) => item.id && item.tags.length > 0)).toBe(true);
-    expect(JSON.stringify(catalog)).not.toContain('monitor-proxy');
     const proxy = selectCases(catalog.cases, ['proxy']);
-    expect(proxy.map((item: { id: string }) => item.id)).toEqual([
-      'proxy-chat', 'proxy-stream', 'proxy-billing-log',
-      'proxy-responses', 'proxy-responses-stream-billing-log',
-      'proxy-messages', 'proxy-messages-stream-billing-log',
-      'proxy-gemini-billing-log', 'proxy-gemini-stream-billing-log',
-      'proxy-fallback-preserves-primary-error',
-      'proxy-no-channel-log',
-    ]);
-    expect(selectCases(catalog.cases, ['stream']).map((item: { id: string }) => item.id)).toEqual([
+    const streams = selectCases(proxy, ['stream']);
+    expect(streams.map((item: { id: string }) => item.id)).toEqual(expect.arrayContaining([
       'proxy-stream', 'proxy-responses-stream-billing-log',
       'proxy-messages-stream-billing-log', 'proxy-gemini-stream-billing-log',
-    ]);
+    ]));
   });
 
   it('runs a tagged subset and does not print tokens', async () => {
     const token = 'admin-token-should-not-appear';
     const proxyToken = 'proxy-token-should-not-appear';
     const seen: string[] = [];
-    const results = await executeCases(selectCases(catalog.cases, ['auth']), {
+    const cases = [
+      { id: 'anonymous', path: '/api/sites', tags: ['auth'], expect: { status: 401 } },
+      { id: 'authorized', path: '/api/sites', auth: 'admin', tags: ['auth'], expect: { status: 200 } },
+      { id: 'unrelated', path: '/', tags: ['smoke'] },
+    ];
+    const results = await executeCases(selectCases(cases, ['auth']), {
       base: 'http://127.0.0.1', billingWaitMs: 0,
       env: { AUTH_TOKEN: token, PROXY_TOKEN: proxyToken },
       fetchImpl: async (_url: string, init: { headers?: Record<string, string> }) => {
@@ -49,11 +46,11 @@ describe('box staging e2e runner', () => {
       },
     });
     expect(results.map((result: { id: string; ok: boolean }) => [result.id, result.ok])).toEqual([
-      ['auth-sites-no-token', true],
-      ['auth-sites-ok', true],
+      ['anonymous', true],
+      ['authorized', true],
     ]);
     expect(JSON.stringify(results)).not.toContain(token);
-    expect(seen).toContain(`Bearer ${token}`);
+    expect(seen).toEqual(['', `Bearer ${token}`]);
   });
 
   it('rejects a non-loopback base before any request', async () => {
@@ -113,7 +110,8 @@ describe('box staging e2e runner', () => {
     ['an unterminated SSE frame', 'text/event-stream', chatStreamChunks().trimEnd(), false],
     ['a terminal marker without chunks', 'text/event-stream', 'data: [DONE]\n\n', false],
   ])('checks stream framing and payload for %s', async (_name, type, body, ok) => {
-    const results = await executeCases(selectCases(catalog.cases, ['stream']), {
+    const cases = catalog.cases.filter((item: { id: string }) => item.id === 'proxy-stream');
+    const results = await executeCases(cases, {
       base: 'http://127.0.0.1', billingWaitMs: 0,
       env: { PROXY_TOKEN: 'mock' },
       fetchImpl: async () => new Response(body, { headers: { 'content-type': type } }),

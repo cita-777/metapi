@@ -1,5 +1,4 @@
 // Box-staging e2e runner. Filter with --tag so one PR can run its subset.
-// The original Windows 50-case list is not in this repository; pass --cases when that file is available.
 // Tokens are read from AUTH_TOKEN and PROXY_TOKEN and are never printed.
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
