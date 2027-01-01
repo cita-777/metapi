@@ -1,5 +1,5 @@
 import { fetchMock } from '../test-fixtures/undiciMock.js';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { NewApiAdapter } from './platforms/newApi.js';
 
 const adapterMock = {
@@ -500,12 +500,17 @@ describe('checkinService auto relogin', () => {
   });
 
   it.each([
-    [new Date().toISOString(), undefined, 2.5],
-    ['2000-01-01T00:00:00.000Z', undefined, undefined],
-    [new Date().toISOString(), 'identity_changed', undefined],
-    [new Date().toISOString(), 'site_disabled', undefined],
-    [new Date().toISOString(), 'proxy_only', undefined],
-  ] as const)('签到仅在基准余额新鲜且本次刷新未跳过时推算奖励（%s，%s）', async (lastBalanceRefresh, skipReason, expectedReward) => {
+    [0, undefined, 2.5],
+    [5 * 60_000, undefined, 2.5],
+    [5 * 60_000 + 1, undefined, undefined],
+    [-1, undefined, undefined],
+    [0, 'identity_changed', undefined],
+    [0, 'site_disabled', undefined],
+    [0, 'proxy_only', undefined],
+  ] as const)('签到仅在基准余额新鲜且本次刷新未跳过时推算奖励（间隔 %i ms，跳过原因 %s）', async (ageMs, skipReason, expectedReward) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-01-01T12:00:00Z') });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const lastBalanceRefresh = new Date(Date.now() - ageMs).toISOString();
     selectAllMock.mockReturnValue([
       {
         accounts: {

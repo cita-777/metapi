@@ -265,13 +265,21 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     expect(await stored(site.id)).toMatchObject({ state: 'blocked' });
   });
   it.each(['oversized', 'lost', 'timeout'])('keeps %s replies retryable with no retry within a probe', async (mode) => {
+    const { site, account } = await seed();
+    const controller = new AbortController();
+    if (mode === 'timeout') {
+      const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(controller.signal);
+      onTestFinished(() => timeout.mockRestore());
+    }
     reply = (res, path) => {
       if (!path.endsWith(paths[0])) { res.writeHead(404).end(); return; }
-      if (mode === 'timeout') return;
+      if (mode === 'timeout') {
+        controller.abort(new DOMException('Probe timed out', 'TimeoutError'));
+        return;
+      }
       if (mode === 'lost') { res.destroy(); return; }
       json(res, { data: 'x'.repeat(70 * 1024) });
     };
-    const { site, account } = await seed();
     expect((await checkinAccount(account.id)).message).toContain('暂时失败');
     expectProbes();
     expect(await stored(site.id)).toMatchObject({ state: 'temporary_failure' });
