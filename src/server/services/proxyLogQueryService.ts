@@ -8,7 +8,7 @@ import {
   type UsageLogStatusCounts, type UsageLogSummary, type UsageLogSummaryResult,
 } from '../../shared/adminDataContract.js';
 import { usageInteger } from '../db/usageInteger.js';
-import { AdminDataError, sanitizeDisplayText, utcSecondBoundary, withAdminDataErrors } from './adminDataSupport.js';
+import { AdminDataError, sanitizeDisplayText, utcMillisecondBoundary, utcSecondBoundary, withAdminDataErrors } from './adminDataSupport.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { and, asc, desc, eq, getTableColumns, gt, gte, isNull, like, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
@@ -161,7 +161,8 @@ async function freezeScope(client: typeof db, filter: UsageLogFilter, nowMs: num
   const upper = await client.select({ id: sql`max(${schema.proxyLogs.id})` }).from(schema.proxyLogs).get();
   signal?.throwIfAborted();
   const maxId = Math.min(filter.maxId ?? Infinity, usageInteger(upper?.id ?? 0));
-  const to = new Date(Math.min(filter.to ? Date.parse(filter.to) : nowMs, nowMs)).toISOString();
+  // 快照保留两个边界的原始精度。单独把终点向上取整会让整 31 天的窗口多出一毫秒。
+  const to = filter.to && Date.parse(filter.to) < nowMs ? filter.to : new Date(nowMs).toISOString();
   const snapshot = usageLogSnapshotSchema.parse({ ...filter, maxId, to, timezone: filter.timezone ?? 'UTC' });
   const { status, terminationReason, ...scope } = snapshot;
   const base = buildInsightLogFilter(scope);
@@ -346,13 +347,11 @@ async function openExport(filter: UsageLogFilter, limit: number, nowMs: number, 
   const count = usageInteger(totals.count);
   const { maxId, to, timezone } = snapshot;
   const from = snapshot.from ?? parseStoredUtcDateTime(totals.first)?.toISOString()
-    ?? new Date(Date.parse(to) - USAGE_LOG_EXPORT_WINDOW_MS).toISOString();
-  if (Date.parse(from) >= Date.parse(to) || Date.parse(to) - Date.parse(from) > USAGE_LOG_EXPORT_WINDOW_MS) {
-    throw new InsightLogExportError('导出时间范围最多为 31 天，请缩小日期范围');
-  }
+    ?? new Date(utcMillisecondBoundary(to).getTime() - USAGE_LOG_EXPORT_WINDOW_MS).toISOString();
   if (count > limit) throw new InsightLogExportError(`筛选结果超过 ${limit} 条，请缩小日期范围后导出`);
-  const metadata = usageLogExportMetadataSchema.parse({ maxId, from, to, timezone, count, limit, currency: 'USD' });
-  return { ...metadata, csv: streamCsv(scope.where, count, timezone, signal) };
+  const metadata = usageLogExportMetadataSchema.safeParse({ maxId, from, to, timezone, count, limit, currency: 'USD' });
+  if (!metadata.success) throw new InsightLogExportError('导出时间范围最多为 31 天，请缩小日期范围');
+  return { ...metadata.data, csv: streamCsv(scope.where, count, timezone, signal) };
 }
 
 export async function prepareUsageLogExport(input: UsageLogExport, signal?: AbortSignal) {

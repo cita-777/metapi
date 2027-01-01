@@ -121,6 +121,7 @@ describe('后台任务的终态', () => {
 
 describe('任务快照与补发', () => {
   it('一次发布完整终态，保留模板计算期间追加的最后一条日志', async () => {
+    vi.setSystemTime(new Date('2026-03-08T08:00:00.123Z'));
     const result = { saved: [{ id: 1 }] };
     const events: BackgroundTaskEvent[] = [];
     const onComplete = vi.fn();
@@ -146,8 +147,9 @@ describe('任务快照与补发', () => {
         logs: [],
       },
     ]);
+    expect(finished?.finishedAt).toBe('2026-03-08T08:00:00.123Z');
     expect(record).toHaveBeenLastCalledWith(expect.objectContaining({
-      message: '连接已保存', createdAt: finished?.finishedAt, level: 'info',
+      message: '连接已保存', createdAt: '2026-03-08 08:00:00.123', level: 'info',
     }));
     expect(Reflect.set(finished!, 'status', 'running')).toBe(false);
     expect(Reflect.set(finished!.logs[0], 'message', '篡改')).toBe(false);

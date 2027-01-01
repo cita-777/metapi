@@ -1297,6 +1297,7 @@ export const serverTranslations: Record<string, string> = {
   '无法确认保存结果，请刷新后核实': 'Could not confirm whether the changes were saved. Refresh to check',
   '读取数据失败，请稍后重试': 'Could not load the data. Try again later',
   '搜索繁忙，请稍后重试': 'Search is busy. Try again later',
+  '事件时间无效': 'Invalid event timestamp',
   '日志时间无效，无法完成导出': 'An invalid log timestamp prevented the export from completing',
   '日志已变动，请重新查询后导出': 'The logs have changed. Refresh the results before exporting',
   '没有可同步公告的站点': 'No sites are available for announcement sync',

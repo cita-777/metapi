@@ -29,6 +29,15 @@ describe('管理端数据查询契约', () => {
     ]) expect(usageLogQuerySchema.safeParse(input).success).toBe(false);
   });
 
+  it('导出区间精确比较毫秒后的数字，末尾补零或换时区不改变边界', () => {
+    const from = '2026-01-01T08:00:00.0001+08:00';
+    const accepts = (to: string) => usageLogExportSchema.safeParse({ from, to }).success;
+    expect(accepts('2026-01-01T00:00:00.000100Z')).toBe(false);
+    expect(accepts('2026-01-01T00:00:00.000101Z')).toBe(true);
+    expect(accepts('2026-02-01T00:00:00.000100Z')).toBe(true);
+    expect(accepts('2026-02-01T00:00:00.000101Z')).toBe(false);
+  });
+
   it('拒绝隐式转换、越界分页、非法过滤和导出参数', () => {
     for (const schema of [usageLogQuerySchema, eventQuerySchema, announcementQuerySchema]) {
       expect(schema.parse({ limit: 100, offset: 0 })).toMatchObject({ limit: 100, offset: 0 });

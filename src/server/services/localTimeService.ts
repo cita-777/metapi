@@ -67,7 +67,7 @@ export function parseStoredUtcDateTime(raw: StoredUtcDateTimeInput): Date | null
   }
 
   let parsed: Date;
-  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(text)) {
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{3})?$/.test(text)) {
     parsed = new Date(`${text.replace(' ', 'T')}Z`);
   } else {
     parsed = new Date(text);

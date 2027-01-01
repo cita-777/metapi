@@ -6,6 +6,8 @@ import { lockSiteForWrite, sharedOAuthSiteMessage, siteHasOAuthAccounts } from '
 import { exactTextMatch } from '../db/textComparison.js';
 import { and, asc, eq, exists, inArray, isNull, max, sql } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { insertEvent } from './eventStore.js';
+import { formatUtcSqlDateTime } from './localTimeService.js';
 import { forUpdate } from '../db/dialectQueries.js';
 import { getInsertedRowId } from '../db/insertHelpers.js';
 import type { z } from 'zod';
@@ -16,7 +18,6 @@ import { getSiteInitializationPreset } from '../../shared/siteInitializationPres
 import { analyzePrimarySiteUrl } from '../../shared/sitePrimaryUrl.js';
 import type { CheckinDetection } from '../../shared/checkinDetection.js';
 import { isCheckinPresetSetting, parseCheckinDetection, validateCheckinPresetEdit } from './checkinPresets/index.js';
-import { formatUtcSqlDateTime } from './localTimeService.js';
 import { normalizeSiteApiEndpointBaseUrl } from './siteApiEndpointService.js';
 import { parseSiteCustomHeadersInput } from './siteCustomHeaders.js';
 import { getAdapter } from './platforms/index.js';
@@ -222,7 +223,7 @@ async function logSiteStatusChange(siteId: number, siteName: string, status: Sit
     ? disabled ? `${siteName} 已禁用，关联账号状态不变` : `${siteName} 已启用，关联账号状态不变`
     : disabled ? `${siteName} 已禁用，关联账号已全部置为禁用` : `${siteName} 已启用，关联禁用账号已恢复为活跃`;
   try {
-    await writeSite((tx) => tx.insert(schema.events).values({
+    await writeSite((tx) => insertEvent(tx, {
       type: 'status',
       title: disabled ? '站点已禁用' : '站点已启用',
       message,
@@ -230,7 +231,7 @@ async function logSiteStatusChange(siteId: number, siteName: string, status: Sit
       relatedId: siteId,
       relatedType: 'site',
       createdAt: formatUtcSqlDateTime(new Date()),
-    }).run());
+    }));
   } catch (error) {
     console.warn(`[SiteConfig] 站点 #${siteId} 的状态事件写入失败`, error instanceof Error ? error.name : typeof error);
   }

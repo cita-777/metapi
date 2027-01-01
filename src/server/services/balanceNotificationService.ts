@@ -3,10 +3,11 @@ import { and, eq, exists } from 'drizzle-orm';
 import { z } from 'zod';
 import { config } from '../config.js';
 import { db, schema } from '../db/index.js';
+import { insertEvent } from './eventStore.js';
+import { formatUtcSqlDateTime } from './localTimeService.js';
 import { forUpdate } from '../db/dialectQueries.js';
 import { parseSettingValue, upsertSetting } from '../db/upsertSetting.js';
 import type { BalanceInfo } from './platforms/base.js';
-import { formatUtcSqlDateTime } from './localTimeService.js';
 import { sendNotification } from './notifyService.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 
@@ -67,7 +68,7 @@ export async function observeAccountBalance(account: Account, siteName: string, 
     };
     await upsertSetting(key, state, tx);
     if (change.event) {
-      await tx.insert(schema.events).values({
+      await insertEvent(tx, {
         type: 'balance',
         title: '账号余额不足',
         message: `账号 #${account.id} 余额 $${balance.balance.toFixed(4)}，阈值 $${threshold.toFixed(4)}`,
@@ -75,7 +76,7 @@ export async function observeAccountBalance(account: Account, siteName: string, 
         relatedId: account.id,
         relatedType: 'account',
         createdAt: formatUtcSqlDateTime(new Date(now)),
-      }).run();
+      });
     }
     return change.notify ? state : undefined;
   });

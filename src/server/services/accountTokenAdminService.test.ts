@@ -58,6 +58,17 @@ function beforeCreation(tokens: ApiTokenInfo[] = []) {
 }
 
 describe('账号令牌的身份和默认选择', () => {
+  it('同步事件在当天的消息列表中按发生时间排序，无需重启', async ({ onTestFinished }) => {
+    const { db, schema } = database;
+    const { listEvents } = await import('./messageRecordService.js');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    vi.setSystemTime(new Date('2026-03-08T08:00:00.500Z'));
+    await service.syncAdminAccountTokens(owner);
+    await db.insert(schema.events).values({ type: 'status', title: 'later', createdAt: '2026-03-08 09:00:00' }).run();
+    expect(await listEvents({})).toMatchObject({ items: [{ title: 'later' }, { type: 'token' }] });
+  });
+
   it('保留指定的默认令牌和手动停用项，只有上游提供分组时才采用新分组', async () => {
     await service.setAdminDefaultToken(target);
     upstream.getApiTokens.mockResolvedValueOnce([

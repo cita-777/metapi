@@ -231,6 +231,25 @@ for (const [dialect, url] of [
       });
     });
 
+    it('日志导出按原始时间范围校验，查询和快照只在比较记录时取整', async () => {
+      const { db, schema: s } = database;
+      const range = { from: '2026-01-01T00:00:00.0001Z', to: '2026-02-01T00:00:00.0001Z' };
+      await db.insert(s.proxyLogs).values([
+        { ...log, id: 1, createdAt: '2026-01-01 00:00:00' },
+        { ...log, id: 2, createdAt: '2026-02-01 00:00:00' },
+      ]).run();
+      const page = await logs.queryUsageLogs(range);
+      expect(page.items.map(row => row.id)).toEqual([2]);
+      for (const filter of [range, page.snapshot]) {
+        const file = await logs.prepareUsageLogExport(filter);
+        expect(file.count).toBe(1);
+        expect((await collect(file.csv))[1]).toMatch(/^"2",/);
+      }
+      const short = { from: '2026-02-01T00:00:00Z', to: range.to };
+      expect((await logs.prepareUsageLogExport(short)).count).toBe(1);
+      expect((await logs.prepareUsageLogExport({ ...short, from: '2026-02-01T00:00:00.00001Z' })).count).toBe(0);
+    });
+
     it('独立核算缺失的费用和用量，跨秒边界不丢记录，安全整数越界时报错', async () => {
       const { db, schema: s } = database;
       await db.insert(s.proxyLogs).values([
@@ -239,6 +258,10 @@ for (const [dialect, url] of [
         { ...log, id: 3, totalTokens: 10, estimatedCost: null, createdAt: '2026-03-08 08:00:02' },
       ]).run();
       const before = await logs.queryUsageLogs({ to: '2026-03-08T08:00:01.500Z' });
+      const boundary = await logs.queryUsageLogs({ to: '2026-03-08T08:00:01.0001Z' });
+      expect(boundary.summary.totalCount).toBe(2);
+      expect((await logs.prepareUsageLogExport(boundary.snapshot)).count).toBe(2);
+      expect((await logs.prepareUsageLogExport({ to: '2026-03-08T08:00:00.0001Z' })).count).toBe(1);
       expect(before.summary).toMatchObject({
         totalCount: 2, tokenSamples: 1, totalTokens: null, knownTokens: 5, estimatedCost: 0.1 + 0.2, unknownCostCount: 0,
       });
@@ -361,6 +384,34 @@ for (const [dialect, url] of [
       await expect(interrupted.csv.next()).rejects.toMatchObject({ code: 'EXPORT_REJECTED' });
     });
 
+    it('事件按实际时间排序、分页和筛选，保留旧后台任务的毫秒边界', async () => {
+      const { db, schema: s } = database;
+      const { repairStoredCreatedAtValues } = await import('./storedTimestampRepairService.js');
+      const { insertEvent } = await import('./eventStore.js');
+      await db.insert(s.events).values(['2026-03-08 09:00:00', '2026-03-08T08:00:00.200Z'].map((createdAt, i) => ({
+        id: i + 1, type: 'status', title: 'fixture', createdAt,
+      }))).run();
+      await repairStoredCreatedAtValues();
+      await insertEvent(db, { id: 3, type: 'status', title: 'task', createdAt: '2026-03-08T08:00:00.500Z' });
+      await insertEvent(db, { id: 4, type: 'token', title: 'sync', createdAt: new Date('2026-03-08T08:00:00Z') });
+      const first = await messages.listEvents({ limit: 2 });
+      expect(first.items.map(row => row.id)).toEqual([1, 3]);
+      const second = await messages.listEvents({ limit: 2, offset: 2 });
+      expect(second.items.map(row => row.id)).toEqual([2, 4]);
+      expect(await messages.listEvents({
+        from: '2026-03-08T16:00:00.200+08:00', to: '2026-03-08T08:00:00.500Z',
+      })).toMatchObject({ total: 1, items: [{ id: 2, createdAt: '2026-03-08 08:00:00.200' }] });
+      const between = '2026-03-08T16:00:00.2001+08:00';
+      expect((await messages.listEvents({ from: between })).items.map(row => row.id)).toEqual([1, 3]);
+      expect((await messages.listEvents({ to: between })).items.map(row => row.id)).toEqual([2, 4]);
+      expect((await messages.listEvents({ to: '2026-03-08T08:00:00.2000Z' })).items.map(row => row.id)).toEqual([4]);
+      expect((await messages.listEvents({ from: '2026-03-08T08:00:00.2Z', to: between })).items.map(row => row.id)).toEqual([2]);
+      const { cleanupProgramLogs } = await import('./logCleanupService.js');
+      const cleanup = await cleanupProgramLogs(7, Date.parse('2026-03-15T09:00:00Z'));
+      expect(cleanup.deleted).toBe(3);
+      expect(await messages.listEvents({})).toMatchObject({ total: 1, items: [{ id: 1 }] });
+    });
+
     for (const kind of ['events', 'announcements'] as const) {
       it(`${kind} 重复、缺失、并发已读和清空不误报变更或影响另一类消息`, async () => {
         const { db, schema: s } = database;
@@ -374,6 +425,10 @@ for (const [dialect, url] of [
         const page = () => kind === 'events' ? messages.listEvents({ read: false, limit: 1, ...window })
           : messages.listAnnouncements({ read: false, limit: 1, platform: 'new-api', ...window });
         expect(await page()).toMatchObject({ total: 3, globalUnread: 3, items: [{ id: 3 }] });
+        if (kind === 'announcements') {
+          const result = await messages.listAnnouncements({ to: '2026-03-08T08:00:00.000001Z' });
+          expect(result.total).toBe(3);
+        }
         const batch = await messages.markRecordsRead(kind, { ids: [2, 2, 99] });
         expect(batch).toEqual({ affected: 1, globalUnread: 2, items: [{ id: 2, status: 'marked' }, { id: 99, status: 'missing' }] });
         const before = await messages.readAnnouncement(2);

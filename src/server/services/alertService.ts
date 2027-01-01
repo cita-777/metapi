@@ -1,10 +1,11 @@
 import { db, schema } from '../db/index.js';
+import { insertEvent } from './eventStore.js';
+import { formatUtcSqlDateTime } from './localTimeService.js';
 import { and, eq } from 'drizzle-orm';
 import { config } from '../config.js';
 import { sendNotification } from './notifyService.js';
 import { setAccountRuntimeHealth } from './accountHealthService.js';
 import { appendSessionTokenRebindHint } from './alertRules.js';
-import { formatUtcSqlDateTime } from './localTimeService.js';
 import { getCurrentRequestLifecycle, runOutsideLogicalRequest } from '../proxy-core/logicalRequestLifecycle.js';
 
 type TokenExpiredParams = {
@@ -34,17 +35,15 @@ export async function recordTokenExpired(database: typeof db, params: TokenExpir
   const detailText = params.detail ? appendSessionTokenRebindHint(params.detail) : '';
   const detail = detailText ? ` (${detailText})` : '';
   const message = `${accountLabel} @ ${siteLabel} 的 Token 无效或已过期${detail}`;
-  const createdAt = formatUtcSqlDateTime(new Date());
-
-  await database.insert(schema.events).values({
+  await insertEvent(database, {
     type: 'token',
     title: 'Token 已失效',
     message,
     level: 'error',
     relatedId: params.accountId,
     relatedType: 'account',
-    createdAt,
-  }).run();
+    createdAt: formatUtcSqlDateTime(new Date()),
+  });
 
   await setAccountRuntimeHealth(params.accountId, {
     expectedIdentityRevision: revision,
@@ -59,15 +58,14 @@ export async function recordTokenExpired(database: typeof db, params: TokenExpir
 export async function reportProxyAllFailed(params: { model: string; reason: string }) {
   const lifecycle = getCurrentRequestLifecycle();
   if (lifecycle && !lifecycle.claimFailureAlert()) return;
-  const createdAt = formatUtcSqlDateTime(new Date());
-  await db.insert(schema.events).values({
+  await insertEvent(db, {
     type: 'proxy',
     title: '代理全部失败',
     message: `模型=${params.model}, 原因=${params.reason}`,
     level: 'error',
     relatedType: 'route',
-    createdAt,
-  }).run();
+    createdAt: formatUtcSqlDateTime(new Date()),
+  });
 
   if (!config.notifyErrors) return;
   await runOutsideLogicalRequest(() => sendNotification(

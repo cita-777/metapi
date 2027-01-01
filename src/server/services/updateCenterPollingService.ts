@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { parseJsonSafe } from '../shared/values.js';
 import { backgroundErrorSummary, summarizeError } from '../shared/errors.js';
 import { db, schema } from '../db/index.js';
+import { insertEvent } from './eventStore.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 import { notificationTestSchema } from '../../shared/adminOperations.js';
 import { sendNotification, type NotificationChannel } from './notifyService.js';
@@ -94,9 +95,9 @@ async function deliverReminder(
     const existing = await tx.select({ id: events.id }).from(events).where(and(
       eq(events.relatedType, 'update_center'), eq(events.title, event.title), eq(events.message, event.message),
     )).get();
-    if (!existing) await tx.insert(events).values({
+    if (!existing) await insertEvent(tx, {
       ...event, type: 'status', level: 'info', relatedType: 'update_center', createdAt: checkedAt,
-    }).run();
+    });
   });
 
   const delivery = await sendNotification(event.title, event.message, 'info', {
