@@ -340,25 +340,17 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: Fetch main
-        run: git fetch origin main --no-tags
-
       - name: Install dependencies for syntax and workflow parsers
         run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
 
       - name: Check repository boundaries
         run: npm run repo:drift-check
-
-      - name: Check auth boundary against main
-        run: node test/scripts/ci/auth-boundary-guard.mjs --base origin/main
 
       - name: Check workflow action uses
         env:

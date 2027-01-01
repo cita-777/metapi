@@ -1,5 +1,4 @@
 {
-  "note": "The original Windows 50-case list is not in this repository (main 63894b7, docs, scripts, or other branches). This catalog is the box-staging runner input. Add cases with tags here, or pass another file to the runner. It is not a replacement 50-case list.",
   "cases": [
     {
       "id": "home-ok",
@@ -34,6 +33,36 @@
       "path": "/api/sites",
       "auth": "admin",
       "expect": { "status": 200 }
+    },
+    {
+      "id": "auth-desktop-health",
+      "title": "Desktop health is public",
+      "tags": ["auth"],
+      "path": "/api/desktop/health",
+      "expect": { "status": 200, "bodyIncludes": "\"ok\":true" }
+    },
+    {
+      "id": "auth-rpc-no-token",
+      "title": "Management RPC requires an admin token",
+      "tags": ["auth"],
+      "path": "/api/trpc/database.state",
+      "expect": { "status": 401 }
+    },
+    {
+      "id": "auth-rpc-proxy-token",
+      "title": "A proxy token cannot read management RPC data",
+      "tags": ["auth"],
+      "path": "/api/trpc/database.state",
+      "auth": "proxy",
+      "expect": { "status": 403 }
+    },
+    {
+      "id": "auth-models-admin-token",
+      "title": "An admin token cannot be used as a proxy token",
+      "tags": ["auth"],
+      "path": "/v1/models",
+      "auth": "admin",
+      "expect": { "status": 401 }
     },
     {
       "id": "database-runtime-read",

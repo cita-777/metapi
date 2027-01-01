@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ALLOW_FILE, BOUNDARY_FILES } from '../../test/scripts/ci/auth-boundary-guard.mjs';
 import {
   GATE_SPEC_PATH,
   checkMigrationJournal,
@@ -199,10 +198,19 @@ describe('release gate table', () => {
       expect(unmatched).toEqual([]);
     });
 
-    it('covers every file watched by the auth boundary guard', () => {
-      const auth = gates.find(({ id }) => id === 'auth-boundary')!;
-      const watched = [...BOUNDARY_FILES.map(({ path }: { path: string }) => path), ALLOW_FILE];
-      expect(matchGates([auth], watched)[0].matched).toEqual(watched);
+    it.each([
+      'src/server/middleware/apiPath.ts', 'src/server/middleware/auth.ts',
+      'src/server/desktop.ts', 'src/server/config.ts', 'src/server/index.ts',
+    ])('鉴权相关改动仍需要发版前复核 %s', (path) => {
+      const { row } = preflight({
+        files: { [GATE_SPEC_PATH]: spec },
+        responses: scenario({ overrides: {
+          'git diff --name-status --no-renames -z v1.4.0 HEAD': `M\0${path}\0`,
+        } }),
+      });
+      expect(row('gate：鉴权边界（auth-boundary）')).toMatchObject({
+        verdict: 'needs a human', detail: expect.stringContaining(path),
+      });
     });
   });
 });

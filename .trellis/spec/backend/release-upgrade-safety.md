@@ -24,7 +24,7 @@
 | `update-center` | 更新中心 | `src/server/services/updateCenter*` `src/server/trpc/updateCenter*` `src/server/trpc/operations.ts` `src/server/trpc/operationServices.ts` `src/server/routes/health.ts` `src/shared/operationResults.ts` `src/shared/updateCenterReminder*` `src/web/v2g/src/pages/operations/UpdateCenterPanel*` `scripts/runtime/**` `scripts/release/build-server-bundle.mjs` `scripts/release/release-metadata.mjs` `test/fixtures/mock-release/**` `docker/Dockerfile` `docker/docker-compose*.yml` `.nvmrc` |
 | `desktop` | 桌面打包 | `src/desktop/**` `scripts/desktop/**` `electron-builder.yml` `build/**` `tsconfig.desktop.json` `scripts/runtime/**` `package.json` `package-lock.json` `.github/workflows/release.yml` |
 | `docker` | Docker 多架构 | `docker/**` `.dockerignore` `.nvmrc` `scripts/runtime/**` `scripts/release/build-server-bundle.mjs` `package.json` `package-lock.json` `.github/workflows/release.yml` `.github/workflows/promote-release.yml` `.github/workflows/publish-ghcr.yml` |
-| `auth-boundary` | 鉴权边界 | `src/server/middleware/**` `src/server/desktop.ts` `src/server/config.ts` `test/ci/auth-boundary-allow.txt` `test/scripts/ci/auth-boundary-guard.mjs` |
+| `auth-boundary` | 鉴权边界 | `src/server/middleware/**` `src/server/desktop.ts` `src/server/config.ts` `src/server/index.ts` |
 | `live-e2e` | 本地 Live E2E | `@stable` |
 <!-- release-gates:end -->
 
@@ -65,11 +65,15 @@ Linux、Windows、macOS ARM64 和 macOS x64 都要构建成功，并通过安装
 
 #### `auth-boundary` 鉴权边界
 
+将 `BASE_TAG` 设为预检给出的基线 tag，核对实际差异并验证候选版本。
+
 ```bash
-node test/scripts/ci/auth-boundary-guard.mjs --base <基线 tag>
+git diff "${BASE_TAG:?请指定预检基线 tag}" HEAD -- src/server/middleware src/server/desktop.ts src/server/config.ts src/server/index.ts
+npm test -- src/server/middleware src/server/config.test.ts src/server/desktop.test.ts src/server/routes/api/oauth.registration.test.ts
+npm run build:server && npm run build:web && npm run e2e:proxy
 ```
 
-输出 `matches` 就是通过。输出 `differs` 时，即使命令成功退出，也要逐项确认每处差异都来自审查过的改动并有测试，确认完才算通过，否则停下。`test/ci/auth-boundary-allow.txt` 里的理由只针对单个 PR，不能代表整个版本。
+逐项核对从基线到候选版本的鉴权变化。确认公开路由、管理和代理令牌的权限、可信代理范围均符合预期，每处行为变化都经过评审并有回归测试。缺少证据时暂停发布。候选提交上通过的 CI 可以复用，须确认代理测试步骤确实运行过。
 
 #### `live-e2e` 本地 Live E2E
 
