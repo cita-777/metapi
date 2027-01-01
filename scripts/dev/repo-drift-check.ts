@@ -34,15 +34,30 @@ function checkImports(file: string, source: string, report: (pos: number, messag
   }
 }
 
+function unwrapExpression(node: ts.Expression) {
+  while (ts.isParenthesizedExpression(node) || ts.isAssertionExpression(node)
+    || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) {
+    node = node.expression;
+  }
+  return node;
+}
+
 // 事件使用应用记录的发生时间，不能依赖不同数据库的列默认值。
 function hasEventTime(insert: ts.CallExpression) {
   const values = insert.parent;
   if (!ts.isPropertyAccessExpression(values) || values.name.text !== 'values' || !ts.isCallExpression(values.parent)) return false;
-  const [row] = values.parent.arguments;
-  return row && ts.isObjectLiteralExpression(row) && row.properties.some(field => {
+  const [input] = values.parent.arguments;
+  if (!input) return false;
+  const row = unwrapExpression(input);
+  return ts.isObjectLiteralExpression(row) && row.properties.some(field => {
     if (ts.isShorthandPropertyAssignment(field)) return field.name.text === 'createdAt';
-    return ts.isPropertyAssignment(field) && (ts.isIdentifier(field.name) || ts.isStringLiteral(field.name))
-      && field.name.text === 'createdAt' && !['null', 'undefined', "''", '""'].includes(field.initializer.getText());
+    if (!ts.isPropertyAssignment(field)) return false;
+    const { name } = field;
+    if (!(ts.isIdentifier(name) || ts.isStringLiteral(name)) || name.text !== 'createdAt') return false;
+    const value = unwrapExpression(field.initializer);
+    return value.kind !== ts.SyntaxKind.NullKeyword
+      && !(ts.isIdentifier(value) && value.text === 'undefined')
+      && !(ts.isStringLiteralLike(value) && value.text === '');
   });
 }
 
