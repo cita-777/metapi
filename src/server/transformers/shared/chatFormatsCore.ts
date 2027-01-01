@@ -45,6 +45,15 @@ type ResponsesTextPart = {
   fragments?: Array<{ seq: number; text: string }>;
 };
 
+type FlatResponseText = {
+  responseId: string;
+  text: string;
+  // 收到扁平快照时若只有一条已声明的消息，即使正文为空也要保留其归属。
+  owner?: ResponsesTextPart;
+  // 扁平帧后又收到实时增量时，下一帧既可能重放全文，也可能按消息列出这些增量。
+  live?: Array<{ part: ResponsesTextPart; text: string }>;
+};
+
 export type StreamTransformContext = ResponsesToolState & {
   id: string;
   model: string;
@@ -60,6 +69,7 @@ export type StreamTransformContext = ResponsesToolState & {
   nextResponsesTextSeq: number;
   unboundTextIndices?: Set<number>;
   pendingTextSnapshots?: Map<number, string>;
+  lastFlatText?: FlatResponseText;
   responsesItems?: Map<string | number, ResponsesItemState>;
   thinkTagParser: ThinkTagParserState;
   chatChoiceIndex?: number;
@@ -83,6 +93,7 @@ export type ClaudeDownstreamContext = {
 export type NormalizedStreamEvent = {
   role?: 'assistant';
   openedToolIndex?: number;
+  textItem?: ResponsesItemState;
   contentDelta?: string;
   refusalDelta?: string;
   contentBlocks?: ContentBlock[];
@@ -94,7 +105,7 @@ export type NormalizedStreamEvent = {
   done?: boolean;
 };
 
-type ContentBlock = { type: 'text' | 'refusal'; text: string; thought?: true } | { type: 'tool'; index: number };
+type ContentBlock = { type: 'text' | 'refusal'; text: string; thought?: true; textItem?: ResponsesItemState } | { type: 'tool'; index: number };
 
 export type NormalizedFinalResponse = {
   // 支持有序块的协议按此顺序读取。Chat 仍使用合并的 content 和独立的 toolCalls。
@@ -231,10 +242,11 @@ function parseClaudeMessageContent(content: unknown): string {
   return extractTextAndReasoning(content).content;
 }
 
-function parseResponsesOutputText(payload: Record<string, unknown>): string {
-  const direct = typeof payload.output_text === 'string' ? payload.output_text : '';
-  if (direct) return direct;
+function flatResponseText(payload: Record<string, unknown>) {
+  return typeof payload.output_text === 'string' ? payload.output_text : '';
+}
 
+function responsesOutputTextParts(payload: Record<string, unknown>): string[] {
   const output = Array.isArray(payload.output) ? payload.output : [];
   const parts: string[] = [];
   for (const item of output) {
@@ -243,7 +255,7 @@ function parseResponsesOutputText(payload: Record<string, unknown>): string {
     if (text) parts.push(text);
   }
 
-  return parts.join('\n\n');
+  return parts;
 }
 
 function parseResponsesReasoning(payload: Record<string, unknown>, context?: StreamTransformContext): {
@@ -362,16 +374,33 @@ export function orderedContentBlocks(normalized: {
 }
 
 // 只有快照与本次增量一一对应时才按块拆开。已经交付的工具不能随终帧再次发出。
-export function orderedStreamEvents(event: NormalizedStreamEvent): NormalizedStreamEvent[] {
+export function orderedStreamEvents(
+  event: NormalizedStreamEvent, previousTools?: StreamTransformContext['toolCalls'],
+): NormalizedStreamEvent[] {
   if (!event.contentBlocks || event.contentBlocks.length < 2) return [event];
   const { contentBlocks, contentDelta, refusalDelta, toolCallDeltas = [], finishReason, done, ...start } = event;
   if (contentBlocks.filter((part) => part.type === 'tool').length !== toolCallDeltas.length) return [event];
-  return contentBlocks.map((part, index) => ({
-    ...(index === 0 && start),
-    ...(part.type === 'tool' ? { toolCallDeltas: [toolCallDeltas[part.index]] }
-      : part.type === 'refusal' ? { refusalDelta: part.text } : { contentDelta: part.text }),
-    ...(index === contentBlocks.length - 1 && { finishReason, done }),
-  }));
+  const events: NormalizedStreamEvent[] = [];
+  const updates: ToolCallDelta[] = [];
+  for (const part of contentBlocks) {
+    if (part.type === 'tool') {
+      const delta = toolCallDeltas[part.index];
+      if (previousTools?.[delta.index]) updates.push(delta);
+      else events.push({ toolCallDeltas: [delta] });
+    } else {
+      const value = part.type === 'refusal' ? { refusalDelta: part.text } : { contentDelta: part.text };
+      events.push(part.textItem ? { ...value, textItem: part.textItem } : value);
+    }
+  }
+  // Messages 收到下一块就可能连续关闭多个工具。一次补全已有调用，同时交付首段正文，
+  // 让仍在续写的消息先发完后缀，避免工具插在同一条消息中间。
+  if (updates.length) {
+    if (events[0] && !events[0].toolCallDeltas) events[0].toolCallDeltas = updates;
+    else events.unshift({ toolCallDeltas: updates });
+  }
+  Object.assign(events[0], start);
+  Object.assign(events[events.length - 1], { finishReason, done });
+  return events;
 }
 
 export { allocateOutputId };
@@ -428,6 +457,24 @@ function normalizeContentParts(parts: unknown, source: 'messages' | 'gemini', mo
   return { content, reasoningContent: reasoning, toolCalls, ...(toolCalls.length > 0 && { contentBlocks }) };
 }
 
+// 紧凑终帧可能省略先前的消息。正文沿用已确认的下标，拒答按内容块核对已发送的前缀。
+function snapshotMessageIndex(context: StreamTransformContext, id: string, item: Record<string, unknown>, position: number) {
+  const prior = context.responsesItems?.get(position);
+  if (prior?.refusals && !prior.id) {
+    if (!Array.isArray(item.content)) return -1;
+    const named = context.responsesItems?.get(id);
+    for (const [i, part] of prior.refusals) {
+      const other = named?.refusals?.get(i);
+      const prefix = other ? joinResponsesFragments([part, other]) : part.text;
+      const refusal = item.content[i]?.refusal;
+      if (typeof refusal !== 'string' || !refusal.startsWith(prefix)) return -1;
+    }
+    return position;
+  }
+  const text = context.responsesText.get(id);
+  return text || context.responsesText.has(position) ? text?.index ?? -1 : position;
+}
+
 // 拒答、推理和签名快照按输出项定位。下标与 ID 可以分帧到达，相同文本的不同项不能相互去重。
 export function responsesItemState(
   context: StreamTransformContext, itemId: unknown, source: Record<string, unknown>, position?: number,
@@ -435,7 +482,10 @@ export function responsesItemState(
   const items = context.responsesItems ??= new Map<string | number, ResponsesItemState>();
   const id = asTrimmedString(itemId);
   const named = items.get(id);
-  const index = extractResponsesOutputIndex(source, named?.index ?? position ?? (id ? -1 : 0));
+  let index = extractResponsesOutputIndex(source, named?.index ?? (id ? -1 : position ?? 0));
+  if (index < 0 && position !== undefined) {
+    index = source.type === 'message' ? snapshotMessageIndex(context, id, source, position) : position;
+  }
   const indexed = items.get(index);
   const state = named ?? (id && indexed?.id && indexed.id !== id ? undefined : indexed) ?? {};
   if (id && index >= 0 && (!state.id || state.index === undefined)) {
@@ -500,7 +550,7 @@ export function responsesReasoningItemDelta(
 
 // 保留同一快照内拒答、正文与工具的相对位置。流式只交付尚未发送的快照后缀。
 function responsesContentBlocks(
-  output: unknown, context?: StreamTransformContext, singleItem?: ResponsesItemState,
+  output: unknown, context?: StreamTransformContext, singleItem?: ResponsesItemState, sentText?: ReadonlyMap<number, number>,
 ): ContentBlock[] {
   const blocks: ContentBlock[] = [];
   if (!Array.isArray(output)) return blocks;
@@ -509,16 +559,19 @@ function responsesContentBlocks(
     if (!isRecord(item)) continue;
     if (isResponsesToolCallType(item.type)) {
       blocks.push({ type: 'tool', index: toolIndex++ });
-    } else if (item.type === 'message' && Array.isArray(item.content)) {
+    } else if (item.type === 'message') {
+      const textItem = context ? singleItem ?? responsesItemState(context, item.id, item, position) : undefined;
+      if (!Array.isArray(item.content)) continue;
+      let sent = sentText?.get(position) ?? 0;
       for (const [index, part] of item.content.entries()) {
         if (!isRecord(part)) continue;
         if (part.type === 'refusal' && typeof part.refusal === 'string') {
-          const text = context ? responsesItemTextDelta(
-            context, singleItem ?? responsesItemState(context, item.id, item, position), index, part.refusal,
-          ) : part.refusal;
-          if (text) blocks.push({ type: 'refusal', text });
+          const text = textItem ? responsesItemTextDelta(context, textItem, index, part.refusal) : part.refusal;
+          if (text) blocks.push({ type: 'refusal', text, ...(textItem && { textItem }) });
         } else if (typeof part.text === 'string' && part.text) {
-          blocks.push({ type: 'text', text: part.text });
+          const text = part.text.slice(sent);
+          sent = Math.max(0, sent - part.text.length);
+          if (text) blocks.push({ type: 'text', text, ...(textItem && { textItem }) });
         }
       }
     }
@@ -526,18 +579,30 @@ function responsesContentBlocks(
   return blocks;
 }
 
+function blockText(blocks: ContentBlock[]) {
+  return blocks.map((block) => block.type === 'text' ? block.text : '').join('');
+}
+
+function matchesResponseText(blocks: string, raw: string, parts: string[]) {
+  return blocks === raw || (blocks === parts.join('')
+    && (raw === parts.join('\n') || raw === parts.join('\n\n')));
+}
+
 function refusalText(blocks: ContentBlock[]) {
   return blocks.map((block) => block.type === 'refusal' ? block.text : '').join('');
 }
 
-function snapshotRefusal(
-  context: StreamTransformContext, output: unknown, text: string, singleItem?: ResponsesItemState, changedTools?: Set<number>,
+function snapshotContent(
+  context: StreamTransformContext, output: unknown, text: string,
+  { singleItem, changedTools, sentText }: {
+    singleItem?: ResponsesItemState; changedTools?: Set<number>; sentText?: ReadonlyMap<number, number>;
+  } = {},
 ) {
-  const blocks = responsesContentBlocks(output, context, singleItem);
+  const blocks = responsesContentBlocks(output, context, singleItem, sentText);
   const refusalDelta = refusalText(blocks);
-  if (!refusalDelta) return {};
-  const fullText = blocks.map((block) => block.type === 'text' ? block.text : '').join('');
-  if (!fullText.endsWith(text)) return { refusalDelta };
+  if (!refusalDelta && !(text && context.nextResponsesToolCallIndex)) return {};
+  const fullText = blockText(blocks);
+  if (!fullText.endsWith(text)) return refusalDelta ? { refusalDelta } : {};
   // 正文可能只补一个后缀，工具也可能只剩部分槽位有新增参数。按快照位置裁掉已发出的部分。
   let skip = fullText.length - text.length;
   let toolIndex = 0;
@@ -548,10 +613,11 @@ function snapshotRefusal(
     } else if (block.type === 'text' && skip) {
       const remaining = block.text.slice(skip);
       skip = Math.max(0, skip - block.text.length);
-      if (remaining) contentBlocks.push({ type: 'text', text: remaining });
+      if (remaining) contentBlocks.push({ ...block, text: remaining });
     } else contentBlocks.push(block);
   }
-  return { refusalDelta, contentBlocks };
+  if (!refusalDelta && !changedTools?.size && contentBlocks.length < 2) return {};
+  return { ...(refusalDelta && { refusalDelta }), contentBlocks };
 }
 
 function extractResponsesItemText(item: Record<string, unknown>): string {
@@ -588,11 +654,12 @@ function joinResponsesFragments(parts: ResponsesTextPart[]): string {
 
 function responsesTextDelta(
   context: StreamTransformContext, text: string, itemId: unknown, index: number,
-  source: 'delta' | 'done' | 'snapshot' = 'snapshot',
+  source: 'delta' | 'done' | 'snapshot' | 'terminal' = 'terminal',
 ): string {
   let id = asTrimmedString(itemId);
   const key = index >= 0 ? index : id || 0;
   const parts = context.responsesText;
+  const flat = context.lastFlatText;
   const unbound = context.unboundTextIndices;
   let part = (id ? parts.get(id) : undefined) ?? parts.get(key);
   // 前缀相同不能证明是同一条消息。只暂存尚未交付的下标快照，等配对或终帧确认。
@@ -616,6 +683,10 @@ function responsesTextDelta(
     if (prefix && alias && named?.index === undefined) {
       const combined = named ? joinResponsesFragments([prefix, named]) : prefix.text;
       if (paired || (prefix.text && text.startsWith(combined))) {
+        if (flat && named) {
+          if (flat.owner === named) flat.owner = prefix;
+          for (const chunk of flat.live ?? []) if (chunk.part === named) chunk.part = prefix;
+        }
         id = alias;
         prefix.text = combined;
         part = prefix;
@@ -644,12 +715,45 @@ function responsesTextDelta(
     else if (!delta.startsWith(missing)) delta = missing + delta;
   }
   appendResponsesFragment(context, part, delta, part.index === undefined || !!context.unboundTextIndices?.has(part.index));
+  // 只有扁平快照实际补过未定位的正文时，才需要在下一份快照中扣除这段文字。
+  if (flat?.responseId === context.id && source !== 'terminal' && delta) {
+    if (source !== 'delta' && text.startsWith(flat.text) && text.endsWith(delta)
+      && (flat.owner ? flat.owner === part : [...parts.values()].every((entry) => entry === part))) {
+      context.lastFlatText = undefined;
+      return afterLiveText(flat, text.slice(Math.max(flat.text.length, text.length - delta.length)), part);
+    }
+    recordLiveText(flat, part, delta);
+  }
   return delta;
 }
 
-function terminalResponsesTextDelta(response: Record<string, unknown>, context: StreamTransformContext): string {
+function recordLiveText(flat: FlatResponseText, part: ResponsesTextPart | undefined, delta: string) {
+  if (!part || !delta) return;
+  const last = flat.live?.at(-1);
+  if (last?.part === part) last.text += delta;
+  else (flat.live ??= []).push({ part, text: delta });
+}
+
+function afterLiveText(flat: FlatResponseText, suffix: string, part?: ResponsesTextPart) {
+  if (!flat.live?.length) return suffix;
+  const delivered = flat.live.map((chunk) => !part || chunk.part === part ? chunk.text : '').join('');
+  return suffix.startsWith(delivered) ? suffix.slice(delivered.length) : suffix;
+}
+
+type FlatMessage = { position: number; text: string; part?: ResponsesTextPart; deltaIndex: number };
+
+function terminalResponsesTextDelta(
+  response: Record<string, unknown>, context: StreamTransformContext, sentText: Map<number, number>,
+): string {
   const deltas: string[] = [];
   const pending = context.pendingTextSnapshots;
+  const previous = context.lastFlatText;
+  const responseId = isNonEmptyString(response.id) ? response.id : context.id;
+  const flat = previous?.responseId === responseId ? previous : undefined;
+  const messages: FlatMessage[] = [];
+  // 压缩的消息列表可能只有新消息。必须先确认扁平快照前已经交付的各条消息也在本帧。
+  const unconfirmed = flat && !flat.owner
+    ? new Set([...context.responsesText.values()].filter((part) => part.text)) : undefined;
   if (Array.isArray(response.output)) {
     for (const [position, item] of response.output.entries()) {
       if (!isRecord(item) || item.type !== 'message') continue;
@@ -662,33 +766,105 @@ function terminalResponsesTextDelta(response: Record<string, unknown>, context: 
         || (!named && (!indexed || text.startsWith(indexed.text)));
       const index = extractResponsesOutputIndex(item, matches ? position : -1);
       if (!text && !pending?.has(index)) continue;
-      deltas.push(responsesTextDelta(context, text, item.id, index));
+      const delta = responsesTextDelta(context, text, item.id, index);
+      if (flat && text) {
+        const part = context.responsesText.get(id) ?? context.responsesText.get(index);
+        messages.push({ position, text, part, deltaIndex: deltas.length });
+        if (part) unconfirmed?.delete(part);
+      }
+      // 各条消息可能分别发过一部分。合成单段正文以后无法区分工具两侧内容相同的消息。
+      if (delta.length < text.length && text.endsWith(delta)) sentText.set(position, text.length - delta.length);
+      deltas.push(delta);
     }
   }
-  const text = deltas.length ? '' : parseResponsesOutputText(response);
+  const text = deltas.length ? '' : flatResponseText(response) || responsesOutputTextParts(response).join('\n\n');
   // 终帧未列出该项，且扁平正文也没有确认快照时，保留这条独立消息。
   for (const [index, snapshot] of pending ?? []) {
     if (!text.startsWith(snapshot)) deltas.push(responsesTextDelta(context, snapshot, undefined, index));
   }
   pending?.clear();
-  if (!text) return deltas.join('');
-  const parts = [...new Set(context.responsesText.values())];
+  if (text) {
+    if (text === flat?.text) return deltas.join('');
+    const replay = flat && text.startsWith(flat.text);
+    const parts = [...new Set(context.responsesText.values())];
+    const novel = replay ? afterLiveText(flat, text.slice(flat.text.length)) : flatResponseDelta(parts, text);
+    const owner = parts.length === 1 ? parts[0] : undefined;
+    context.lastFlatText = novel || replay ? { responseId, text, owner } : undefined;
+    return deltas.join('') + novel;
+  }
+  // 压缩列表可能只含其他消息。等原消息出现，再从它开始扣除扁平正文。
+  if (flat?.owner) {
+    const start = messages.findIndex(({ part }) => part === flat.owner);
+    if (start < 0) {
+      for (const { part, deltaIndex } of messages) recordLiveText(flat, part, deltas[deltaIndex]);
+      return deltas.join('');
+    }
+    messages.splice(0, start);
+  }
+  // 空帧或仅补用量时，保留当前响应中尚未定位的正文。
+  if (messages.length || !flat) context.lastFlatText = undefined;
+  if (flat && messages.length && !unconfirmed?.size) {
+    skipFlatPrefix(flat, messages, deltas, sentText);
+  }
+  return deltas.join('');
+}
+
+// 扁平快照可能在消息之间加换行。只扣除各条消息的已发前缀，不把分隔符计入正文长度。
+function skipFlatPrefix(
+  flat: FlatResponseText, messages: FlatMessage[], deltas: string[], sentText: Map<number, number>,
+) {
+  const parts = messages.map((message) => message.text);
+  const separator = ['', '\n', '\n\n'].find((joiner) => parts.join(joiner).startsWith(flat.text));
+  if (separator === undefined) return;
+  let remaining = flat.text.length;
+  for (const { position, text, part, deltaIndex } of messages) {
+    const delta = deltas[deltaIndex];
+    const suffix = text.slice(remaining);
+    const novel = part && suffix ? afterLiveText(flat, suffix, part) : suffix;
+    if (novel.length < delta.length && text.endsWith(delta)) {
+      sentText.set(position, text.length - novel.length);
+      deltas[deltaIndex] = novel;
+    }
+    remaining -= text.length + separator.length;
+    if (remaining <= 0) break;
+  }
+}
+
+function flatResponseDelta(parts: ResponsesTextPart[], text: string) {
   if (parts.every((part) => part.index !== undefined)) {
     parts.sort((a, b) => a.index! - b.index!);
   } else if (parts.every((part) => part.fragments)) {
     // 扁平终帧没有标识可供绑定，只在它确认到达顺序时才按该顺序补差。
     const combined = joinResponsesFragments(parts);
-    if (text.startsWith(combined)) return deltas.join('') + text.slice(combined.length);
+    if (text.startsWith(combined)) return text.slice(combined.length);
   }
   const messages = parts.map((part) => part.text).filter(Boolean);
   if (messages.length > 1) {
     // 扁平快照可能在消息之间插入换行。只在整段前缀匹配时跳过这些分隔符。
     for (const separator of ['\n\n', '\n']) {
       const prefix = messages.join(separator);
-      if (text.startsWith(prefix)) return deltas.join('') + text.slice(prefix.length);
+      if (text.startsWith(prefix)) return text.slice(prefix.length);
     }
   }
-  return deltas.join('') + computeNovelResponsesDelta(messages.join(''), text);
+  return computeNovelResponsesDelta(messages.join(''), text);
+}
+
+function terminalResponsesContent(
+  context: StreamTransformContext, response: Record<string, unknown>, changedTools?: Set<number>, reasoning?: string,
+) {
+  const sent = new Map<number, number>();
+  const delta = terminalResponsesTextDelta(response, context, sent);
+  const parsed = consumeThinkTaggedText(context.thinkTagParser, delta);
+  // 拆分内容前先取出解析器暂存的空白和残缺标签。此前暂存的字符还没有发给下游。
+  const tail = flushThinkTaggedText(context.thinkTagParser);
+  const contentDelta = parsed.content + tail.content;
+  const reasoningDelta = (reasoning || parsed.reasoning) + tail.reasoning;
+  const sentText = delta.endsWith(contentDelta) ? sent : undefined;
+  return {
+    ...snapshotContent(context, response.output, contentDelta, { changedTools, sentText }),
+    ...(contentDelta && { contentDelta }),
+    ...(reasoningDelta && { reasoningDelta }),
+  };
 }
 
 function formatAnthropicBase64DataUrl(mimeType: string, data: string): string {
@@ -1258,14 +1434,20 @@ export function normalizeUpstreamFinalResponse(
     const responsesReasoning = parseResponsesReasoning(payload);
     const blocks = responsesContentBlocks(payload.output);
     const refusal = refusalText(blocks);
-    const rawText = parseResponsesOutputText(payload);
+    const textParts = responsesOutputTextParts(payload);
+    const rawText = flatResponseText(payload) || textParts.join('\n\n');
     const parsed = extractInlineThinkTags(rawText);
+    // Chat 的消息分隔符不属于原始块。扁平正文与块不一致或剥离过思考标签时，以解析后的正文为准。
+    const textAfterFirst = toolCalls.length > 0 && blocks.some((block, i) => i > 0 && block.type === 'text');
+    const ordered = (refusal || textAfterFirst) && parsed.content === rawText
+      && matchesResponseText(blockText(blocks), rawText, textParts);
     return {
       id: isNonEmptyString(payload.id) ? payload.id : fallbackId,
       model: isNonEmptyString(payload.model) ? payload.model : fallbackModel,
       created: ensureIntegerTimestamp(payload.created_at ?? payload.created, now),
       content: parsed.content,
-      ...(refusal && { refusal, ...(!parsed.reasoning && { contentBlocks: blocks }) }),
+      ...(refusal && { refusal }),
+      ...(ordered && { contentBlocks: blocks }),
       reasoningContent: responsesReasoning.reasoningContent || parsed.reasoning,
       ...(responsesReasoning.reasoningSignature ? { reasoningSignature: responsesReasoning.reasoningSignature } : {}),
       finishReason: responsesStatusToChatFinishReason(
@@ -1375,7 +1557,14 @@ export function normalizeUpstreamStreamEvent(
   const event = parseUpstreamStreamEvent(payload, context, fallbackModel, chatFormat);
   if (event.finishReason || event.done) {
     flushThinkTagDelta(context.thinkTagParser, event);
+    const snapshotTools = event.toolCallDeltas?.length ?? 0;
     flushPendingToolArguments(context, event, payload);
+    // 未配对参数和声明中的空对象都是前面工具的补充，不能让它们破坏当前快照的块顺序。
+    if (event.contentBlocks && event.toolCallDeltas && event.toolCallDeltas.length > snapshotTools) {
+      const prior: ContentBlock[] = [];
+      for (let index = snapshotTools; index < event.toolCallDeltas.length; index++) prior.push({ type: 'tool', index });
+      event.contentBlocks = prior.concat(event.contentBlocks);
+    }
   }
   return event;
 }
@@ -1448,12 +1637,8 @@ function parseUpstreamStreamEvent(
 
   if (type === 'response.incomplete') {
     const responsePayload = isNonNullObject(payload.response) ? payload.response : null;
-    const delta = terminalResponsesTextDelta(responsePayload ?? {}, context);
-    const parsed = consumeThinkTaggedText(context.thinkTagParser, delta);
     return {
-      ...snapshotRefusal(context, responsePayload?.output, parsed.content),
-      ...(parsed.content ? { contentDelta: parsed.content } : {}),
-      ...(parsed.reasoning ? { reasoningDelta: parsed.reasoning } : {}),
+      ...terminalResponsesContent(context, responsePayload ?? {}),
       finishReason: responsesStatusToChatFinishReason(
         'incomplete',
         responsePayload?.incomplete_details ?? payload.incomplete_details,
@@ -1482,7 +1667,7 @@ function parseUpstreamStreamEvent(
       const parsed = consumeThinkTaggedText(context.thinkTagParser, novelDelta);
       return {
         role: item.role === 'assistant' ? 'assistant' : undefined,
-        ...snapshotRefusal(context, [item], parsed.content, state),
+        ...snapshotContent(context, [item], parsed.content, { singleItem: state }),
         contentDelta: parsed.content || undefined,
         reasoningDelta: parsed.reasoning || undefined,
       };
@@ -1496,17 +1681,12 @@ function parseUpstreamStreamEvent(
     const responsePayload = payload.response;
     if (isNonEmptyString(responsePayload.id)) context.id = responsePayload.id;
     if (isNonEmptyString(responsePayload.model)) context.model = responsePayload.model;
-    const delta = terminalResponsesTextDelta(responsePayload, context);
-    const { content: contentDelta, reasoning } = consumeThinkTaggedText(context.thinkTagParser, delta);
-    const responsesReasoning = parseResponsesReasoning(responsePayload, context);
-    const reasoningDelta = responsesReasoning.reasoningContent || reasoning;
-    const signature = responsesReasoning.reasoningSignature;
+    const { reasoningContent, reasoningSignature: signature } = parseResponsesReasoning(responsePayload, context);
     const { toolCallDeltas, changedTools, hasKnownToolCalls } = responsesToolSnapshot(responsePayload, context);
+    const content = terminalResponsesContent(context, responsePayload, changedTools, reasoningContent);
     return {
-      ...snapshotRefusal(context, responsePayload.output, contentDelta, undefined, changedTools),
-      ...(contentDelta || reasoningDelta ? { role: 'assistant' as const } : {}),
-      ...(contentDelta ? { contentDelta } : {}),
-      ...(reasoningDelta ? { reasoningDelta } : {}),
+      ...content,
+      ...(content.contentDelta || content.reasoningDelta ? { role: 'assistant' as const } : {}),
       ...(signature ? { reasoningSignature: signature } : {}),
       ...(toolCallDeltas.length > 0 ? { toolCallDeltas } : {}),
       finishReason: hasKnownToolCalls

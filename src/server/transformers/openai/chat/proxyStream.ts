@@ -377,7 +377,10 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       const events: OpenAiChatNormalizedStreamEvent[] = isFailurePayload
         ? [{ finishReason: 'error', done: true }]
         : adaptGemini ? adaptGemini(record, completion.confirmed)
-          : orderedStreamEvents(downstreamTransformer.transformStreamEvent(parsedPayload, streamContext, input.modelName));
+          : orderedStreamEvents(
+            downstreamTransformer.transformStreamEvent(parsedPayload, streamContext, input.modelName),
+            messages && type === 'response.completed' ? streamContext.toolCalls : undefined,
+          );
       for (const normalizedEvent of events) {
         if (messages && type === 'response.completed' && normalizedEvent === events.at(-1)) normalizedEvent.done = true;
         // message_delta 只给出停止原因，直到 message_stop 才能把它交给 Chat。
