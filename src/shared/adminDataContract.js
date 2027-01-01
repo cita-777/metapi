@@ -23,7 +23,18 @@ const instant = z.iso.datetime({ offset: true }).refine(value =>
   (value.endsWith('Z') || offsetPattern.test(value.slice(-6))) && Number.isFinite(Date.parse(value)));
 const timeRange = { from: instant.optional(), to: instant.optional(), timezone: timezoneSchema.optional() };
 const pagination = { limit: z.int().min(1).max(100).optional(), offset: count.optional() };
-const ordered = ({ from, to }) => !from || !to || Date.parse(from) < Date.parse(to);
+// 区间校验使用输入的精度。只有比较数据库记录时才按列的精度向上取整。
+function endsAfter(from, to, durationMs) {
+  const boundary = Date.parse(from) + durationMs;
+  const end = Date.parse(to);
+  if (end !== boundary) return end > boundary;
+  // Date.parse 只保留毫秒。同一毫秒内按相同位数比较小数，避免浮点舍入。
+  const startDigits = /\.\d{3}(\d+)/.exec(from)?.[1] ?? '';
+  const endDigits = /\.\d{3}(\d+)/.exec(to)?.[1] ?? '';
+  const width = Math.max(startDigits.length, endDigits.length);
+  return endDigits.padEnd(width, '0') > startDigits.padEnd(width, '0');
+}
+const ordered = ({ from, to }) => !from || !to || endsAfter(from, to, 0);
 const orderError = { message: '开始时间必须早于结束时间', path: ['from'] };
 
 const accessType = z.enum(['account', 'oauth', 'unknown']);
@@ -47,7 +58,7 @@ export const usageLogQuerySchema = z.strictObject({ ...logFilters, ...pagination
 export const usageLogSnapshotSchema = z.strictObject({
   ...logFilters, maxId, timezone: timezoneSchema, to: instant,
 }).refine(ordered, orderError);
-const withinExportWindow = ({ from, to }) => !from || !to || Date.parse(to) - Date.parse(from) <= USAGE_LOG_EXPORT_WINDOW_MS;
+const withinExportWindow = ({ from, to }) => !from || !to || !endsAfter(from, to, USAGE_LOG_EXPORT_WINDOW_MS);
 export const usageLogExportSchema = z.strictObject({
   ...logFilters, limit: exportLimit.optional(),
 }).refine(ordered, orderError).refine(withinExportWindow, { message: '导出时间范围最多为 31 天，请缩小日期范围' });

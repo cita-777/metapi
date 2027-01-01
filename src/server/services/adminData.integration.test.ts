@@ -231,6 +231,25 @@ for (const [dialect, url] of [
       });
     });
 
+    it('日志导出按原始时间范围校验，查询和快照只在比较记录时取整', async () => {
+      const { db, schema: s } = database;
+      const range = { from: '2026-01-01T00:00:00.0001Z', to: '2026-02-01T00:00:00.0001Z' };
+      await db.insert(s.proxyLogs).values([
+        { ...log, id: 1, createdAt: '2026-01-01 00:00:00' },
+        { ...log, id: 2, createdAt: '2026-02-01 00:00:00' },
+      ]).run();
+      const page = await logs.queryUsageLogs(range);
+      expect(page.items.map(row => row.id)).toEqual([2]);
+      for (const filter of [range, page.snapshot]) {
+        const file = await logs.prepareUsageLogExport(filter);
+        expect(file.count).toBe(1);
+        expect((await collect(file.csv))[1]).toMatch(/^"2",/);
+      }
+      const short = { from: '2026-02-01T00:00:00Z', to: range.to };
+      expect((await logs.prepareUsageLogExport(short)).count).toBe(1);
+      expect((await logs.prepareUsageLogExport({ ...short, from: '2026-02-01T00:00:00.00001Z' })).count).toBe(0);
+    });
+
     it('独立核算缺失的费用和用量，跨秒边界不丢记录，安全整数越界时报错', async () => {
       const { db, schema: s } = database;
       await db.insert(s.proxyLogs).values([
@@ -386,6 +405,7 @@ for (const [dialect, url] of [
       expect((await messages.listEvents({ from: between })).items.map(row => row.id)).toEqual([1, 3]);
       expect((await messages.listEvents({ to: between })).items.map(row => row.id)).toEqual([2, 4]);
       expect((await messages.listEvents({ to: '2026-03-08T08:00:00.2000Z' })).items.map(row => row.id)).toEqual([4]);
+      expect((await messages.listEvents({ from: '2026-03-08T08:00:00.2Z', to: between })).items.map(row => row.id)).toEqual([2]);
       const { cleanupProgramLogs } = await import('./logCleanupService.js');
       const cleanup = await cleanupProgramLogs(7, Date.parse('2026-03-15T09:00:00Z'));
       expect(cleanup.deleted).toBe(3);
