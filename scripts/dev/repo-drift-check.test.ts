@@ -60,3 +60,16 @@ it('允许测试夹具、数据库适配、注释与无关的同名代码', () =
     'scripts/runtime/runtime-state-async.mjs': 'Atomics.waitAsync(view, 0, 0); lock.wait();',
   })).toEqual([]);
 });
+
+it('事件写入忽略类型标注和括号，仍拒绝空时间和无法确认的行', () => {
+  const file = 'src/server/services/events.ts';
+  expect(scan({
+    [file]: [
+      'db.insert(events).values(({ createdAt } as const) satisfies EventRow);',
+      'db.insert(events).values({ createdAt: (undefined) });',
+      'db.insert(events).values({ createdAt: null! });',
+      'db.insert(events).values({ createdAt: `` });',
+      'db.insert(events).values(row satisfies EventRow);',
+    ].join('\n'),
+  })).toEqual([2, 3, 4, 5].map(line => file + ':' + line));
+});
