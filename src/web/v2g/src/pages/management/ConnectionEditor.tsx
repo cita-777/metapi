@@ -1,4 +1,4 @@
-import { useModelKeyCreation, usesManagementKey } from "../../../../domain/modelKey";
+import { useModelKeyCreation } from "../../../../domain/modelKey";
 import { balanceRefreshWarning } from "../../../../domain/commandResult";
 import { toast } from "@/components/ui/toast";
 import { ModelKeyLimit } from "./ModelKeyLimit";
@@ -22,15 +22,13 @@ import { ErrorText } from "@/components/shared/ErrorText";
 import { TimeAgo } from "@/components/shared/TimeAgo";
 import { cn } from "@/lib/utils";
 import { invalidateDomains, useDomainResource } from "@/app/domainResources";
-import { ApiError, type ApiRequestOptions } from "../../../../api";
+import type { ApiRequestOptions } from "../../../../api";
 import { createUuid } from "../../../../browser";
 import { resolveConnectionLabel, siteBeside } from "../../../../domain/connectionLabel";
 import { formatUsd } from "../../../../domain/displayFormat";
 import { resolveProviderLabel } from "../../../../domain/enumLabels";
 import { isRecord } from "../../../../valueHelpers";
-import { buildBatchApiKeyConnectionName, parseBatchApiKeys } from "../../../../../shared/apiKeyBatch.js";
 import { isNewApiAccessToken } from "../../../../../shared/newApiAccessToken.js";
-import { detectSiteInitializationPreset } from "../../../../../shared/siteInitializationPresets.js";
 import { Streak } from "../proxy-logs/Streak";
 import { AccountModels, useModelsTitle } from "./AccountModels";
 import { ModelScope } from "./ModelScope";
@@ -44,10 +42,8 @@ import {
   api,
   commandResult,
   commandWarnings,
-  discoverModels,
   discoveredModelCount,
   hasSiteTokens,
-  savedResourceId,
   useResourceAction,
   useSites,
   type ManagementAccount,
@@ -60,52 +56,17 @@ import {
   needsCredentialRepair,
 } from "./connectionState";
 import { createModelKeyPath, officialBrand } from "./siteSetup";
-import { connectionModes, ordinarySiteName, requiresOAuth, siteProvider, type OrdinaryMode } from "../../../../domain/siteConnection";
+import { ordinarySiteName, siteProvider } from "../../../../domain/siteConnection";
+import { initialConnectionDraft, resolveConnectionDraft, type SavedProgress } from "./connectionDraft";
+import { saveConnection } from "./connectionSave";
 
 const CREATE_SITE_OPTION = "__create_site__";
-
-type SavedProgress = {
-  id: number;
-  signature: string;
-  revision?: number;
-  identity: string;
-  credentialSignature: string;
-  draftSignature?: string;
-  authorizationSessionId?: string;
-  proxy?: string;
-  /** 连接已保存，但还没有读到模型。 */
-  discoveryPending?: boolean;
-  result?: Record<string, unknown>;
-};
 
 const MODE_HINTS: Record<string, string> = {
   apikey: "通常以 sk- 开头，只能调用模型",
   session: "可用操作取决于站点授予的权限",
   password: "登录失效时会自动重新登录",
 };
-
-// 根据服务器返回的原因，说明如何在当前表单中重试。
-const SITE_REFUSALS = {
-  "needs-user-id": "这个站点还需要平台用户 ID，请填写后重试",
-  "invalid-user-id": "平台用户 ID 和凭据不匹配，请核对后重试",
-  "shield-blocked":
-    "站点开启了防护验证，不能用账号凭据连接。请在站点后台创建 API Key，再用 API Key 方式添加。",
-};
-
-function credentialResult(value: unknown): Record<string, unknown> {
-  if (isRecord(value)) {
-    for (const [flag, message] of Object.entries(SITE_REFUSALS))
-      if (value.reason === flag || value.code === flag || (flag === 'shield-blocked' && value.shieldBlocked === true)) throw new Error(message);
-    if (value.verified === false) throw new Error(value.reason === 'invalid-access-token' ? '访问令牌无效或已过期' : '凭据没有通过验证，请再试一次');
-  }
-  return commandResult(value);
-}
-
-function requireIdentityRevision(value: unknown): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0)
-    throw new Error("服务器未返回已提交的身份代次，请重新读取连接");
-  return value;
-}
 
 const MODE_LABELS: Record<string, string> = {
   apikey: "API Key",
@@ -201,39 +162,9 @@ export function ConnectionEditor({
   const siteRows = availableSites ?? sites.data;
   const initialName = value ? resolveConnectionLabel(value).label : "";
   const sourceMode: string = oauthMode ? "oauth" : value && hasSiteTokens(value) ? "session" : "apikey";
-  const [draft, setDraft] = useState({
-    name: initialName,
-    note: value?.note ?? "",
-    isPinned: value?.isPinned ?? false,
-    sortOrder: value?.sortOrder ?? 0,
-    unitCost: value?.unitCost == null ? "" : String(value.unitCost),
-    siteId: String(value?.siteId ?? initialSiteId ?? ""),
-    mode: sourceMode,
-    provider: oauthMode ? (value?.oauthProvider ?? initialProvider) : "",
-    projectId: "",
-    accessToken: "",
-    autoCreateModelKey: true,
-    limitUsd: "",
-    platformUserId: value?.platformUserId ? String(value.platformUserId) : "",
-    proxyUrl: "",
-    clearProxy: false,
-    // 没改过时沿用连接现在的设置。
-    useSystemProxy: undefined as boolean | undefined,
-    username: value?.username ?? "",
-    password: "",
-    refreshToken: "",
-    tokenExpiresAt: "",
-    // 留空时沿用站点预设的建议。
-    skipModelFetch: undefined as boolean | undefined,
-    // 编辑时保留 expired，直到用户操作开关；即使关掉再打开，重试时也要明确提交 active。
-    status:
-      !value || value.status === "active"
-        ? "active"
-        : value.status === "expired"
-          ? "expired"
-          : "disabled",
-    checkin: value?.checkinEnabled ?? true,
-  });
+  const [draft, setDraft] = useState(() =>
+    initialConnectionDraft(value, initialName, sourceMode, initialSiteId, initialProvider),
+  );
   const providers = useDomainResource(
     ["oauth"],
     (signal) => api.listOAuthProviders({ signal }),
@@ -258,63 +189,17 @@ export function ConnectionEditor({
   const action = useResourceAction();
   const operationKey = useRef(createUuid());
 
-  const apiKeyMode = draft.mode === "apikey";
-  const selectableSites = (siteRows ?? []).filter((site) => !requiresOAuth(site));
-  const siteId = draft.siteId ||
-    (!oauthMode && !value && selectableSites.length === 1 ? String(selectableSites[0].id) : "");
-  const selectedSite = selectableSites.find((site) => String(site.id) === siteId);
-
-  // 原有面板账号只能在原站点重新登录，换站点时需要提供新凭据。
-  const availableModes = (site?: ManagementSite): readonly OrdinaryMode[] =>
-    site ? connectionModes(site).filter((mode) =>
-      mode !== "password" || !value || (hasSiteTokens(value) && value.siteId === site.id),
-    ) : [];
-  const modes = availableModes(selectedSite);
-  const managed = usesManagementKey(selectedSite?.platform);
+  const form = resolveConnectionDraft({ draft, value, saved, sourceMode, initialName, siteRows, editedModels });
+  const {
+    apiKeyMode, selectableSites, siteId, selectedSite, availableModes, modes, managed, preset,
+    skipModelFetch, manualModels, keys, defaultName, proxyUrl, currentAccountId, currentRevision, identityChanged,
+  } = form;
   const modelKeyCreation = useModelKeyCreation(managed ? Number(siteId) : 0);
   const panel = !managed && modes.includes("session");
   const sub2api = selectedSite?.platform === "sub2api";
-  // 仅新建且默认跳过模型列表的预设会预填模型。
-  const detectedPreset =
-    apiKeyMode && selectedSite
-      ? detectSiteInitializationPreset(selectedSite.url, selectedSite.platform)
-      : null;
-  const preset =
-    !value && detectedPreset?.recommendedSkipModelFetch ? detectedPreset : null;
-  const skipModelFetch =
-    apiKeyMode && !managed &&
-    (draft.skipModelFetch ??
-      Boolean(detectedPreset?.recommendedSkipModelFetch ||
-        (value && detectedPreset?.skipModelValidationOnKeyChange)));
-  const manualModels = editedModels ?? preset?.recommendedModels ?? [];
-  const keys = apiKeyMode ? parseBatchApiKeys(draft.accessToken) : [];
-  const accessToken = apiKeyMode ? keys[0] ?? "" : draft.accessToken.trim();
-  const batch = !value && !saved && keys.length > 1;
-  // 普通连接的编号不包含同址的订阅账号。
-  const linked = selectedSite ? selectedSite.accountCount - (selectedSite.oauthAccountCount ?? 0) : 0;
-  const defaultBaseName = !value && !saved && (apiKeyMode || managed) && selectedSite
-    ? ordinarySiteName(selectedSite)
-    : "";
-  // 批量按本次输入顺序从 #1 开始，单条接着已有连接编号。
-  const defaultName = batch ? defaultBaseName : buildBatchApiKeyConnectionName(defaultBaseName, linked, linked + 1);
-  // 单独的代理优先于系统代理，改用系统代理时要一起清掉。
   const useSystemProxy =
     oauthMode &&
     (draft.useSystemProxy ?? oauthDetail.data?.useSystemProxy === true);
-  const dropsProxy =
-    draft.clearProxy || (oauthMode && draft.useSystemProxy === true);
-  const proxyUrl = dropsProxy ? "" : draft.proxyUrl.trim();
-  const proxyChange = dropsProxy ? null : proxyUrl || undefined;
-  const oauthProxyChange =
-    proxyChange === undefined && draft.useSystemProxy === undefined
-      ? undefined
-      : {
-          ...(proxyChange === undefined ? {} : { proxyUrl: proxyChange }),
-          ...(draft.useSystemProxy === undefined
-            ? {}
-            : { useSystemProxy: draft.useSystemProxy }),
-        };
-
   const signature = JSON.stringify([
     siteId,
     draft.mode,
@@ -325,34 +210,6 @@ export function ConnectionEditor({
     draft.clearProxy,
     draft.useSystemProxy,
   ]);
-  const identity = JSON.stringify([
-    Number(siteId),
-    draft.mode === "password" ? "session" : draft.mode,
-    draft.provider,
-  ]);
-  const credentialSignature = JSON.stringify([
-    apiKeyMode ? accessToken : draft.accessToken,
-    draft.platformUserId,
-    draft.refreshToken,
-    draft.tokenExpiresAt,
-    ...(draft.mode === "password" ? [draft.username, draft.password] : []),
-  ]);
-  const currentAccountId = saved?.id ?? value?.id;
-  const currentRevision = saved?.revision ?? value?.identityRevision;
-  const identityChanged = Boolean(
-    currentAccountId &&
-    identity !==
-      (saved?.identity ??
-        JSON.stringify([
-          value?.siteId,
-          sourceMode,
-          value?.oauthProvider ?? "",
-        ])),
-  );
-  const enablesWithoutModels =
-    value?.status === "disabled" &&
-    value.modelCount === 0 &&
-    draft.status === "active";
 
   const patch = (change: Partial<typeof draft>) => {
     setDraft((previous) => ({ ...previous, ...change }));
@@ -373,419 +230,17 @@ export function ConnectionEditor({
   if (!oauthMode && modes.length && !modes.some((mode) => mode === draft.mode)) {
     changeTarget({ mode: modes[0] });
   }
-  /** 站点要求平台用户 ID 时，把这一项从高级设置移到凭据下面。 */
-  const checkCredential = (result: unknown) => {
-    if (isRecord(result) && ["needs-user-id", "invalid-user-id"].includes(String(result.reason ?? result.code)))
-      setUserIdRequired(true);
-    return credentialResult(result);
-  };
   const onAuthorized = useCallback((result: OAuthAuthorizationResult) => {
     setAuthorization(result);
     if (!result.prepared) invalidateDomains(["oauth", "accounts", "sites"]);
   }, []);
 
-  const save = async (
-    options: ApiRequestOptions,
-  ): Promise<Record<string, unknown>> => {
-    const snapshot = JSON.stringify({ draft, siteId, manualModels });
-    if (
-      saved?.signature === snapshot &&
-      (!authorization || authorization.sessionId === saved.authorizationSessionId)
-    )
-      return saved.result ?? { success: true, id: saved.id };
-    const draftSignature = JSON.stringify(draft);
-    const name = draft.name.trim() || defaultName;
-    if (value && !name) throw new Error("请填写连接名称");
-    // 没有名称的旧连接标题上写的是用户名或编号，没改过就不替它存成名称。
-    const submittedName = value && name === initialName ? value.displayName : name;
-    const metadata = {
-      ...(submittedName ? { displayName: submittedName } : {}),
-      // API Key 连接没有平台用户名，写入名称后，路由和日志里才不会只显示编号。
-      ...(submittedName && apiKeyMode ? { username: submittedName } : {}),
-      note: draft.note,
-      isPinned: draft.isPinned,
-      sortOrder: draft.sortOrder,
-      unitCost: draft.unitCost === "" ? null : Number(draft.unitCost),
-      ...(draft.status === "expired" ? {} : { status: draft.status === "active" ? "active" as const : "disabled" as const }),
-      checkinEnabled: !managed && draft.checkin && !apiKeyMode && draft.mode !== "oauth",
-    };
-    // 服务器没有在这次保存里读取模型时补上这一步，否则启用后仍是 0 个模型。
-    const finish = async (
-      id: number,
-      revision: number,
-      discoveryPending: boolean,
-      receipt: Record<string, unknown> = {},
-    ) => ({
-      ...receipt,
-      success: true,
-      id,
-      ...(discoveryPending &&
-      receipt.coverageRefresh === undefined &&
-      draft.status !== "disabled"
-        ? await discoverModels(id, revision, options)
-        : {}),
-    });
-
-    if (draft.mode === "oauth") {
-      if (identityChanged && !authorization?.prepared)
-        throw new Error("请先完成目标 OAuth 授权");
-      const newAuthorization =
-        authorization && authorization.sessionId !== saved?.authorizationSessionId
-          ? authorization
-          : null;
-      const committed = newAuthorization?.prepared
-        ? await api.commitOAuthIdentity(newAuthorization.sessionId, options)
-        : undefined;
-      const id = currentAccountId ?? authorization?.accountId;
-      if (committed && committed.resourceId !== id) throw new Error("授权结果与当前连接不一致，请重新授权");
-      if (!id) throw new Error("OAuth 未返回连接 ID");
-      if (authorization && authorization.accountId !== id)
-        throw new Error("授权结果与当前连接不一致，请重新授权");
-      const committedState: SavedProgress = {
-        id,
-        signature: "",
-        revision: requireIdentityRevision(
-          committed?.revision ??
-            (newAuthorization
-              ? newAuthorization.identityRevision
-              : currentRevision),
-        ),
-        identity,
-        credentialSignature,
-        authorizationSessionId: authorization?.sessionId ?? saved?.authorizationSessionId,
-        // 新授权先以停用状态保存，更换身份也不读取模型；重新授权时服务器已经读过。
-        discoveryPending: Boolean(
-          saved?.discoveryPending ||
-          committed ||
-          (!value && newAuthorization) ||
-          enablesWithoutModels,
-        ),
-      };
-      setSaved(committedState);
-      const updated =
-        saved?.draftSignature === draftSignature && !newAuthorization
-          ? { identityRevision: committedState.revision }
-          : await api.updateManagementAccount(
-              id,
-              { ...metadata, expectedIdentityRevision: requireIdentityRevision(committedState.revision) },
-              options,
-            );
-      const revision = requireIdentityRevision(
-        commandResult(updated).identityRevision,
-      );
-      const configured = { ...committedState, revision, draftSignature };
-      setSaved(configured);
-      if (
-        oauthProxyChange !== undefined &&
-        // 新建和重绑已随本次授权保存代理。只有单独编辑或显式更换身份还需应用设置。
-        (!newAuthorization || newAuthorization.prepared) &&
-        (saved?.proxy !== JSON.stringify(oauthProxyChange) || newAuthorization)
-      )
-        commandResult(
-          await api.updateOAuthConnectionProxy(id, { ...oauthProxyChange, expectedIdentityRevision: revision }, options),
-        );
-      setSaved({
-        ...configured,
-        signature: snapshot,
-        proxy: JSON.stringify(oauthProxyChange),
-      });
-      return finish(id, revision, configured.discoveryPending === true);
-    }
-
-    if (!selectedSite) throw new Error("请选择所属站点");
-    if (!modes.some((mode) => mode === draft.mode)) throw new Error("请选择站点支持的连接方式");
-    if (draft.mode === "password" && (!draft.username.trim() || !draft.password))
-      throw new Error("请填写用户名和密码");
-    if (!managed && apiKeyMode && keys.some(isNewApiAccessToken))
-      throw new Error("这是站点级访问令牌，不是 API Key");
-    if (draft.mode !== "password" && !accessToken) {
-      if (identityChanged)
-        throw new Error("更换站点或连接方式后，请填写新的凭据");
-      // 编辑时留空沿用原凭据。只输入分隔符时要提示补填 Key。
-      if (!currentAccountId || draft.accessToken.trim())
-        throw new Error(
-          apiKeyMode ? "请填写 API Key" : managed ? "请填写管理 Key" : "请填写访问令牌或 Cookie",
-        );
-    }
-    if (currentAccountId && keys.length > 1)
-      throw new Error("一个连接只能保存一个 API Key；要添加更多，请新建连接");
-    const credential = {
-      siteId: selectedSite.id,
-      credentialMode: apiKeyMode ? ("apikey" as const) : ("session" as const),
-      accessToken,
-      platformUserId: draft.platformUserId
-        ? Number(draft.platformUserId)
-        : undefined,
-      proxyUrl: proxyUrl || undefined,
-    };
-    const login = {
-      siteId: selectedSite.id,
-      username: draft.username,
-      password: draft.password,
-      proxyUrl: proxyUrl || undefined,
-    };
-    const explainRefusal = async (error: unknown): Promise<never> => {
-      if (apiKeyMode || !(error instanceof ApiError) || !isRecord(error.payload)) throw error;
-      const payload = error.payload;
-      if (typeof payload.code === "string" && payload.code in SITE_REFUSALS) checkCredential(payload);
-      if (isRecord(payload.error) && isRecord(payload.error.data)) checkCredential({ code: payload.error.data.reason });
-      throw error;
-    };
-
-    if (currentAccountId) {
-      const identityCommit = identityChanged
-        ? await api.changeAccountIdentity(
-            currentAccountId,
-            {
-              ...credential,
-              expectedRevision: requireIdentityRevision(currentRevision),
-              operationKey: operationKey.current,
-            },
-            options,
-          ).catch(explainRefusal)
-        : undefined;
-      const discoveryPending = Boolean(
-        saved?.discoveryPending || identityCommit || enablesWithoutModels,
-      );
-      if (identityCommit)
-        setSaved({
-          id: identityCommit.resourceId,
-          signature: "",
-          revision: identityCommit.revision,
-          identity,
-          credentialSignature: draft.refreshToken ? "" : credentialSignature,
-          discoveryPending,
-        });
-      const credentialsChanged =
-        credentialSignature !== saved?.credentialSignature && !identityCommit;
-      const revision = requireIdentityRevision(
-        identityCommit?.revision ?? currentRevision,
-      );
-      // 普通保存接口不接受平台用户 ID，改了它要连同凭据一起重新绑定。
-      const rebindsUserId =
-        draft.mode === "session" &&
-        credentialsChanged &&
-        draft.platformUserId !== "" &&
-        draft.platformUserId !== String(value?.platformUserId ?? "");
-      if (rebindsUserId && !accessToken)
-        throw new Error("更换平台用户 ID 时，请同时填写新的凭据");
-      const replacingApiKey =
-        apiKeyMode && Boolean(accessToken) && credentialsChanged && !rebindsUserId;
-      // 更换 API Key 前先验证，没通过不覆盖原有可用 Key；没有模型列表接口的站点可以跳过。
-      if (
-        replacingApiKey &&
-        !skipModelFetch &&
-        saved?.draftSignature !== draftSignature
-      ) {
-        checkCredential(
-          await api.verifyAccount(
-            // 没改代理时不提交，由服务器沿用连接保存的代理。
-            { ...credential, accountId: currentAccountId, proxyUrl: proxyChange },
-            options,
-          ),
-        );
-      }
-      const loggedIn =
-        draft.mode === "password" && credentialsChanged
-          ? checkCredential(
-              await api.loginManagementAccount(
-                { accountId: currentAccountId, ...login, ...metadata, expectedIdentityRevision: revision, proxyUrl: proxyChange },
-                options,
-              ),
-            )
-          : undefined;
-      const updated: Record<string, unknown> = loggedIn
-        ? {
-            coverageRefresh: loggedIn.coverageRefresh,
-            identityRevision: loggedIn.identityRevision, initialization: loggedIn.initialization,
-          }
-        : saved?.draftSignature === draftSignature && !identityCommit
-          ? { identityRevision: revision }
-          : commandResult(
-              await api.updateManagementAccount(
-                currentAccountId,
-                {
-                  ...metadata,
-                  expectedIdentityRevision: revision,
-                  ...(proxyChange === undefined
-                    ? {}
-                    : { proxyUrl: proxyChange }),
-                  ...(accessToken && credentialsChanged && !rebindsUserId
-                    ? apiKeyMode
-                      ? { apiToken: accessToken }
-                      : { accessToken }
-                    : {}),
-                  ...(!apiKeyMode &&
-                  !rebindsUserId &&
-                  draft.refreshToken &&
-                  (credentialsChanged || identityCommit)
-                    ? {
-                        refreshToken: draft.refreshToken,
-                        tokenExpiresAt: Number(draft.tokenExpiresAt) || undefined,
-                      }
-                    : {}),
-                },
-                options,
-              ).catch(explainRefusal),
-            );
-      // 代理等设置先保存，站点验证新凭据时才会用上。
-      if (rebindsUserId && !loggedIn) {
-        const rebound = await api.replaceAccountSession(
-          currentAccountId,
-          {
-            accessToken,
-            platformUserId: Number(draft.platformUserId),
-            status: draft.status === "disabled" ? "disabled" : "active",
-            refreshToken: draft.refreshToken || undefined,
-            tokenExpiresAt: Number(draft.tokenExpiresAt) || undefined,
-            expectedIdentityRevision: requireIdentityRevision(
-              updated.identityRevision,
-            ),
-          },
-          options,
-        ).catch(explainRefusal);
-        updated.identityRevision = rebound.identityRevision;
-        updated.initialization = rebound.initialization;
-      }
-      const { coverageRefresh } = updated;
-      const progress: SavedProgress = {
-        id: currentAccountId,
-        signature: "",
-        revision: requireIdentityRevision(updated.identityRevision),
-        identity,
-        credentialSignature,
-        draftSignature,
-        discoveryPending:
-          coverageRefresh === undefined
-            ? discoveryPending
-            : commandWarnings({ coverageRefresh }).length > 0,
-        // 新建后还有未完成的后台初始化时，重试要继续等它。
-        result:
-          !credentialsChanged && !identityCommit ? saved?.result : undefined,
-      };
-      setSaved(progress);
-      if (manualModels.length)
-        commandResult(
-          await api.addAccountAvailableModels(
-            currentAccountId,
-            manualModels,
-            options,
-          ),
-        );
-      setSaved({ ...progress, signature: snapshot });
-      return finish(
-        currentAccountId,
-        requireIdentityRevision(progress.revision),
-        progress.discoveryPending === true,
-        {
-          ...progress.result,
-          ...(updated.initialization !== undefined && { initialization: updated.initialization }),
-          ...(coverageRefresh === undefined ? {} : { coverageRefresh }),
-        },
-      );
-    }
-
-    const create = (key: string, label?: string) => {
-      return api.createAccount({
-        ...credential,
-        ...metadata,
-        accessToken: key,
-        ...(label && { username: label, displayName: label }),
-        ...(managed && !apiKeyMode ? {
-          autoCreateModelKey: draft.autoCreateModelKey,
-          ...(draft.autoCreateModelKey ? modelKeyCreation(draft.limitUsd) : {}),
-        } : {}),
-        ...(skipModelFetch ? { skipModelFetch } : {}),
-        refreshToken: draft.refreshToken || undefined,
-        tokenExpiresAt: Number(draft.tokenExpiresAt) || undefined,
-      }, options);
-    };
-    const createMany = async () => {
-      const items: Record<string, unknown>[] = [];
-      for (const [index, key] of keys.entries()) {
-        try {
-          const username = buildBatchApiKeyConnectionName(submittedName, index, keys.length);
-          const saved = await create(key, username);
-          items.push({ index, status: 'created', id: saved.accountId, username, initialization: saved.initialization });
-        } catch (error) {
-          if (options.signal?.aborted) throw error;
-          const confirmed = error instanceof ApiError && error.status !== 408;
-          items.push({ index: confirmed ? index : undefined, status: 'failed', message: error instanceof Error ? error.message : '操作失败' });
-          if (!confirmed) {
-            for (let next = index + 1; next < keys.length; next++) items.push({ status: 'failed', index: next, message: '尚未提交' });
-            break;
-          }
-        }
-      }
-      return { batch: true, items, createdCount: items.filter(item => item.status === 'created').length };
-    };
-    const result = checkCredential(
-      draft.mode === "password"
-        ? await api.loginManagementAccount({ ...login, ...metadata }, options)
-        : batch ? await createMany() : await create(accessToken).catch(explainRefusal),
-    );
-    if (result.batch === true) {
-      const items = Array.isArray(result.items)
-        ? result.items.filter(isRecord)
-        : [];
-      // 只留下添加失败的 Key，再次保存不会重复创建。
-      patch({
-        accessToken: items
-          .flatMap((item) =>
-            item.status === "failed" && typeof item.index === "number"
-              ? (keys[item.index] ?? [])
-              : [],
-          )
-          .join("\n"),
-      });
-      if (manualModels.length)
-        for (const item of [...items]) {
-          if (item.status !== "created" || typeof item.id !== "number") continue;
-          try {
-            commandResult(
-              await api.addAccountAvailableModels(
-                item.id,
-                manualModels,
-                options,
-              ),
-            );
-          } catch (error) {
-            if (options.signal?.aborted) throw error;
-            items.push({
-              id: item.id,
-              status: "failed",
-              message:
-                error instanceof Error ? error.message : "手工模型添加失败",
-            });
-          }
-        }
-      return { ...result, items };
-    }
-    const progress: SavedProgress = {
-      id: savedResourceId({ id: result.accountId }),
-      signature: "",
-      identity,
-      credentialSignature,
-      draftSignature,
-    };
-    setSaved(progress);
-    const configured = {
-      ...progress,
-      revision: requireIdentityRevision(result.identityRevision),
-      result,
-    };
-    setSaved(configured);
-    if (manualModels.length)
-      commandResult(
-        await api.addAccountAvailableModels(
-          configured.id,
-          manualModels,
-          options,
-        ),
-      );
-    setSaved({ ...configured, signature: snapshot });
-    return result;
-  };
+  const save = (options: ApiRequestOptions) => saveConnection({
+    form, options, authorization, modelKeyCreation, operationKey: operationKey.current,
+    setSaved,
+    requireUserId: () => setUserIdRequired(true),
+    keepKeys: (accessToken) => patch({ accessToken }),
+  });
 
   const savedMessage = (completed: Record<string, unknown>) => {
     if (managed && !apiKeyMode && !draft.autoCreateModelKey && !value) return "还没有可用于转发的模型 Key，请到令牌页新建或粘贴";
@@ -830,6 +285,8 @@ export function ConnectionEditor({
   // 新的订阅账号要先授权，授权完成后才有内容可以保存。
   const awaitingAuthorization =
     draft.mode === "oauth" && !currentAccountId && !authorization;
+  // 换绑只完成设置写入时，凭据尚未保存，离开编辑器仍需提示。
+  const connectionSaved = saved && !saved.pendingSession;
 
   // 变更授权提供商时由服务端登记的宿主决定目标，不能任意指定普通站点。
   const providerSite = (provider: string) => siteRows?.find((site) => siteProvider(site) === provider);
@@ -1292,17 +749,17 @@ export function ConnectionEditor({
       saving={action.busy}
       saveLabel={value || saved ? undefined : "添加连接"}
       savingLabel={
-        value ? undefined : saved ? "正在读取模型…" : action.notice ? "正在初始化…" : "正在验证并添加…"
+        value ? undefined : connectionSaved ? "正在读取模型…" : action.notice ? "正在初始化…" : "正在验证并添加…"
       }
       notice={
-        saved && action.busy
+        connectionSaved && action.busy
           ? "连接已保存，正在读取模型，可以先关闭"
-          : saved && action.error
+          : connectionSaved && action.error
             ? "连接已保存，再次保存会继续未完成的步骤"
             : action.notice
       }
       error={action.error}
-      draft={saved || (action.notice && !draft.accessToken) ? undefined : { draft, editedModels }}
+      draft={connectionSaved || (action.notice && !draft.accessToken) ? undefined : { draft, editedModels }}
       onSave={awaitingAuthorization || (!oauthMode && !selectedSite) ? undefined : submit}
       inner={
         live && models?.open
