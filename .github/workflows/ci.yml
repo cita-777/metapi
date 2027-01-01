@@ -520,11 +520,8 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
 
-      - name: Install dependencies
-        run: npm ci --prefer-offline --no-audit --no-fund
-
+      # npm audit 从锁文件读取依赖树，无需下载依赖或执行安装脚本。
       - name: Audit production dependencies
         run: |
           set +e
