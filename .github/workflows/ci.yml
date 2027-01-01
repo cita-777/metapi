@@ -106,9 +106,13 @@ jobs:
               - 'CODE_OF_CONDUCT.md'
 
   test-core:
-    name: Test Core
+    name: Test Core (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
 
     steps:
       - name: Checkout
@@ -123,12 +127,11 @@ jobs:
       - name: Install dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
 
-      - name: Run tests
-        env:
-          DB_PARITY_SKIP_LIVE_SCHEMA: 'true'
-        run: npm test
+      - name: Run tests including SQLite parity and upgrade
+        run: npm test -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
       - name: Test static preview archive checks
+        if: matrix.shard == 1
         run: python3 -I -B scripts/preview/test_extract_preview.py
 
   storybook:
@@ -318,30 +321,6 @@ jobs:
         env:
           METAPI_ENFORCE_ACTION_SHA: '1'
         run: node test/scripts/ci/action-uses-guard.mjs
-
-  schema-sqlite:
-    name: Schema Check (SQLite)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci --prefer-offline --no-audit --no-fund
-
-      - name: Run sqlite schema parity
-        run: npm run test:schema:parity
-
-      - name: Run sqlite schema upgrade
-        run: npm run test:schema:upgrade
 
   schema-mysql:
     name: Schema Check (MySQL)
@@ -623,7 +602,6 @@ jobs:
       - build-desktop
       - typecheck
       - qa-guards
-      - schema-sqlite
       - schema-mysql
       - schema-postgres
       - docs-build

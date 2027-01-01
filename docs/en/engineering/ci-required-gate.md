@@ -2,20 +2,19 @@
 
 `All required checks pass` (`required`) always runs after all other CI jobs finish.
 The gate passes only if every result is either `success` or `skipped`. Failures, cancellations, unknown statuses, and empty input all cause the gate to fail.
-Conditionally skipped documentation builds and image publishing jobs do not block PRs. A failure in either `QA Guards` (which includes repository boundary checks) or `E2E Proxy` blocks the PR.
+Conditionally skipped documentation builds and image publishing jobs do not block PRs. A failure in either `QA Guards` (which includes repository boundary checks) or the black-box proxy tests blocks the PR.
 When adding a job, also update `required.needs` in `.github/workflows/ci.yml`. `scripts/dev/harness.workflow.test.ts` checks for omissions.
 
 ## CI Routing {#ci-路由}
 
-To investigate a skipped check, look at the outputs of `changes` in the [CI workflow](https://github.com/cita-777/metapi/blob/main/.github/workflows/ci.yml). It filters paths only on PRs. A file can match several lanes. CI selects the union of matches across all changed files. Shared inputs such as `package.json`, `.github/**`, and `scripts/dev/**` match all six lanes.
+To investigate a skipped check, look at the outputs of `changes` in the [CI workflow](https://github.com/cita-777/metapi/blob/main/.github/workflows/ci.yml). It filters paths only on PRs. A file can match several lanes. CI selects the union of matches across all changed files. Shared inputs such as `package.json`, `.github/**`, and `scripts/dev/**` match all five lanes.
 
 | Lane | Example change | Effect |
 | --- | --- | --- |
-| `server` | `src/server/**` | `e2e` also covers these paths |
 | `web` | `src/web/**` | Runs `storybook` |
 | `desktop` | `src/desktop/**` | Runs `build-desktop` |
 | `db` | `src/server/db/**` | Runs `schema-mysql` and `schema-postgres` |
-| `e2e` | `test/**` | Runs `e2e-proxy` |
+| `e2e` | `src/server/**`, `src/shared/**`, `test/**` | Runs the black-box proxy tests in `build` |
 | `docs` | `docs/**`, `scripts/docs/**`, `src/brand/**` | Runs `storybook`. See below for the documentation build. |
 
 **If you cannot find the documentation build**, check where the PR came from. For a same-repository PR that matches `web` or `docs`, `storybook` also builds the documentation and demo and uploads `static-preview`. CI skips `docs-build` in this case. Fork PRs do not upload previews. They build the documentation in `docs-build` only when they match `docs`.
@@ -24,15 +23,12 @@ To investigate a skipped check, look at the outputs of `changes` in the [CI work
 - If a push includes any changes outside the paths listed above, CI runs and treats all lanes as `true`. Manual triggers (`workflow_dispatch`) also run the full suite of checks. Only pushes publish Docker images.
 - For PRs, CI uses `pull-requests: read` to retrieve the file list. The [pinned version of paths-filter](https://github.com/dorny/paths-filter/blob/ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d/src/main.ts#L225-L244) matches both the old and new paths of renamed files. If the file count exceeds the [API limit of 3,000 files](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files), CI skips filtering and runs all checks.
 - If the filtering step does not run or an output is missing, the corresponding lane defaults to `true`. Downstream jobs skip a lane based on paths only when the corresponding output is explicitly `false`. If change detection fails, the aggregate gate fails.
-- `test-core`, `typecheck`, `qa-guards`, `build-web`, `build-server`, `schema-sqlite`, and `audit` run independently of path filtering. For example, if only `src/server/db/**` changes, CI runs both external database checks and `e2e-proxy` in addition to these standard checks.
+- After path detection succeeds, `build` always builds both the web app and the server. The black-box proxy tests reuse those artifacts. For a documentation-only change, the build succeeds and the proxy test step is skipped. The server build checks server types. The `typecheck` job checks the admin app, its tests, and the desktop app.
+- `test-core`, `typecheck`, `qa-guards`, and `audit` run independently of path filtering. The `test-core` job splits Vitest into parallel shards, including checks for new SQLite databases and upgrades. A failure in any shard blocks the merge. To reproduce a single shard, use the number in the job name, for example `npm test -- --shard=1/2`.
 
-## Updating the Ruleset After Merging {#合并后切换规则集}
+## Merge checks {#合并检查}
 
-1. Maintainers should first confirm that the new workflow has produced `All required checks pass` in the target repository and verify the results of its dependencies.
-2. In the GitHub repository, go to **Settings → Rules → Rulesets** and edit the ruleset that protects the target branch.
-3. Under **Require status checks to pass**, add `All required checks pass` from GitHub Actions and remove the previously required individual checks. Save the ruleset with only the new check required. Open a new PR to verify that the requirement is in effect.
-
-If the same ruleset also protects maintenance branches such as `release/*`, first confirm that `ci.yml` on those branches also includes the `required` job. Otherwise, PRs targeting those branches will wait indefinitely for this check. You can either create a separate ruleset for `main` or backport the gate to the maintenance branches before updating the ruleset.
+`main` requires `All required checks pass` and `Changelog Fragment`. When adding or combining CI jobs, update the dependencies of the aggregate check. Other maintenance branches follow their own workflows and rulesets.
 
 ## Running Locally {#本地运行}
 
