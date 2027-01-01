@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { build, type Metafile } from 'esbuild';
+import { build, transformSync, type Metafile } from 'esbuild';
 import ts from 'typescript';
 import { assert, beforeAll, expect, it } from 'vitest';
 
@@ -16,14 +16,16 @@ const read = (name: string) => readFileSync(resolve(root, name), 'utf8');
 const keepNodeEnv = { 'process.env.NODE_ENV': 'process.env.NODE_ENV' };
 
 let modules: Metafile['inputs'];
-const reachable = new Set([entry]);
+const aggregation = new Set(['src/shared/routingInsightAggregation.ts']);
+const reachable = new Set([entry, ...aggregation]);
 
 beforeAll(async () => {
   // 一次收集真实运行时依赖，包括懒加载和转发。额外纳入 Storybook 和没有从入口加载的文件，
-  // 以便检查它们对演示数据的引用。页面与服务端的边界只沿实际入口遍历。
+  // 以便检查它们对演示数据的引用。聚合独立检查，无需工作台主动导入。
   const sources = readdirSync(resolve(root, 'src/web'), { recursive: true })
     .map(file => 'src/web/' + String(file).replaceAll('\\', '/'))
     .filter(file => /\.[cm]?[jt]sx?$/.test(file) && !/\.test\.|\.d\.ts$|\/node_modules\//.test(file));
+  sources.push(...aggregation);
   const { metafile } = await build({
     absWorkingDir: root,
     stdin: { contents: sources.map(file => 'import ' + JSON.stringify('./' + file)).join(';\n'), resolveDir: root },
@@ -34,20 +36,23 @@ beforeAll(async () => {
     logOverride: { 'unsupported-dynamic-import': 'error' },
   });
   modules = metafile.inputs;
-  for (const file of reachable) {
-    for (const edge of modules[file].imports) {
-      if (!edge.external) reachable.add(edge.path);
+  for (const files of [reachable, aggregation]) {
+    for (const file of files) {
+      for (const edge of modules[file].imports) {
+        if (!edge.external) files.add(edge.path);
+      }
     }
   }
 }, 15_000);
 
-it('工作台和演示不加载旧页面、服务端或数据库，所有管理请求共用同一会话客户端', () => {
+it('工作台与聚合不加载服务端或数据库，聚合独立于界面，所有管理请求共用同一会话客户端', () => {
   const clients = new Set<string>();
   const transports = new Set<string>();
   for (const file of reachable) {
     expect(file).not.toMatch(/^src\/(?:server\/|web\/(?:pages\/|(?:main|App)\.tsx$))/);
     expect(file).not.toMatch(/\/v2g\/src\/state\/(?:data|store)\.[jt]sx?$|snapshot.*\.json$/i);
     for (const { path } of modules[file].imports) {
+      if (aggregation.has(file)) expect(path, file).not.toMatch(/^(?:src\/(?:web|desktop)|react|react-dom|react-router-dom|vue|lucide-react|@[^/]+\/react)(?:\/|$)/);
       expect(path, file).not.toMatch(/^(?:node:|virtual:|(?:@trpc\/server|fastify|@fastify|effect|@effect|drizzle-orm|better-sqlite3|mysql2|pg|@db|@services)(?:\/|$))/);
       if (/^@trpc\/client(?:\/|$)/.test(path)) clients.add(file);
       if (path === transport) transports.add(file);
@@ -70,13 +75,25 @@ function browserPath(node: ts.Expression) {
   return parts.join('.');
 }
 
-it('页面通过会话传输发请求，不把业务数据存入浏览器，兼容局域网 HTTP', () => {
+// esbuild 只替换未绑定的全局标识，保留 facts.window、局部变量和字符串。
+const browserGlobals = Object.fromEntries(
+  ['window', 'document', 'self', 'fetch', 'navigator', 'localStorage', 'sessionStorage']
+    .flatMap(key => [[key, '__aggregationBrowser'], ['globalThis.' + key, '__aggregationBrowser']]),
+);
+
+it('聚合不访问浏览器，页面通过会话传输请求，不在浏览器存业务数据，兼容局域网 HTTP', () => {
   for (const file of Object.keys(modules)) {
     if ((!file.startsWith(workbench) && !reachable.has(file)) || file === transport || !/\.[cm]?[jt]sx?$/.test(file)) continue;
-    const source = read(file);
-    if (!/\b(fetch|XMLHttpRequest|WebSocket|EventSource|localStorage|sessionStorage|crypto|navigator)\b/.test(source)) continue;
+    let source = read(file);
+    const shared = aggregation.has(file);
+    if (!/\b(fetch|XMLHttpRequest|WebSocket|EventSource|localStorage|sessionStorage|crypto|navigator)\b/.test(source)
+      && !(shared && /\b(window|document|self)\b/.test(source))) continue;
+    if (shared) {
+      source = transformSync(source, { loader: file.endsWith('x') ? 'tsx' : 'ts', define: browserGlobals }).code;
+    }
     const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
     function visit(node: ts.Node) {
+      if (shared && ts.isIdentifier(node) && node.text === '__aggregationBrowser') assert.fail(file + ' 引用了浏览器全局变量');
       if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
         const call = browserPath(node.expression);
         expect(call, file).not.toMatch(/^(?:fetch|XMLHttpRequest|WebSocket|EventSource)$/);
