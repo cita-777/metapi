@@ -6,26 +6,23 @@ body:
   - type: markdown
     attributes:
       value: |
-        Use this template when documentation is missing, incorrect, outdated, or hard to follow.
+        This issue is public. Remove credentials, private addresses and user data. [Report security issues privately](https://github.com/cita-777/metapi/security/advisories/new).
 
-        如果文档存在缺失、错误、过时或难以理解的问题，请使用这个模板。
+        这里的内容会公开。请移除凭据、部署地址和用户数据。安全问题请[私下报告](https://github.com/cita-777/metapi/security/advisories/new)。
 
-  - type: checkboxes
-    id: checks
+  - type: textarea
+    id: issue
     attributes:
-      label: Before submitting / 提交前确认
-      options:
-        - label: I searched existing issues to avoid creating a duplicate / 我已搜索现有 issue，确认这不是重复反馈
-          required: true
+      label: What is missing or unclear? / 哪里缺失或不清楚？
+      description: Which task were you trying to complete, and where did the instructions fall short? / 你想完成什么操作？文档哪一步没讲清楚，或缺少什么内容？
+    validations:
+      required: true
 
   - type: input
     id: location
     attributes:
-      label: Documentation Location / 文档位置
-      description: Link the page or file that needs attention. / 请填写需要修改的页面、章节或文件路径。
-      placeholder: e.g. README.md or docs/getting-started.md / 例如 README.md 或 docs/getting-started.md
-    validations:
-      required: true
+      label: Documentation location / 文档位置
+      description: Link the page or name the section if it exists. / 如果已有相关页面，可以附链接或写明章节。
 
   - type: dropdown
     id: doc-area
@@ -41,25 +38,9 @@ body:
         - FAQ / 常见问题
         - Operations / 运维
         - Other / 其他
-    validations:
-      required: false
-
-  - type: textarea
-    id: issue
-    attributes:
-      label: What Is Wrong Or Missing? / 哪里有问题或缺失？
-      description: Describe the missing, inaccurate, outdated, or confusing part. / 请描述缺失、不准确、过时或不清晰的内容。
-      placeholder: |
-        Describe the missing, inaccurate, or confusing part.
-        请说明哪一部分有问题，以及为什么会造成困惑。
-    validations:
-      required: true
 
   - type: textarea
     id: fix
     attributes:
-      label: Suggested Improvement / 建议修改方式
-      description: Describe how the documentation could be improved. / 请描述您建议的修改方式或理想写法。
-      placeholder: |
-        Describe how the documentation could be improved.
-        请尽量给出建议内容、结构或示例。
+      label: Suggested wording / 建议写法
+      description: If you have an example or a correction, include it here. / 可以补充示例或更正后的内容。

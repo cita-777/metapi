@@ -8,8 +8,9 @@ Metapi 是 AI API 聚合平台（New API、One API、OneHub 等）的元聚合�
 
 ## Before You Start / 开始之前
 
-- Check existing [Issues](https://github.com/cita-777/metapi/issues) and [Pull Requests](https://github.com/cita-777/metapi/pulls) to avoid duplicates. / 检查现有的 [Issues](https://github.com/cita-777/metapi/issues) 和 [Pull Requests](https://github.com/cita-777/metapi/pulls) 以避免重复。
-- For major changes, open an issue first to discuss your proposal. / 对于重大更改，请先开启 issue 讨论您的提案。
+- Search [issues](https://github.com/cita-777/metapi/issues) and [pull requests](https://github.com/cita-777/metapi/pulls) for related work. A short description is enough to start a report. Include your version and steps when you have them. / 可以先搜索相关 Issue 和 PR。反馈问题时先说明遇到了什么，知道版本和复现步骤时再补充。
+- Small fixes can go straight to a PR. For larger changes, consider discussing the trade-offs first. / 小修复可以直接开 PR。影响面较大的改动，建议先讨论取舍。
+- Keep credentials, deployment addresses and real user data private. Follow [SECURITY.md](SECURITY.md) for private reports. / 请勿公开凭据、部署地址和真实用户数据。安全问题按[安全政策](SECURITY.md)私下报告。
 - Read our [Code of Conduct](CODE_OF_CONDUCT.md). / 阅读我们的[行为准则](CODE_OF_CONDUCT.md)。
 
 ## Local Development Setup / 本地开发环境设置
@@ -139,41 +140,17 @@ npm run schema:generate  # Generate schema artifacts / 生成 schema 构件
 
 ### Before Submitting / 提交之前
 
-1. **Keep PRs focused and small** / **保持 PR 专注且小巧**
-   - One feature or fix per PR, including the server, UI, test and doc changes it needs / 每个 PR 一个功能或修复，它需要的服务端、界面、测试和文档改动放在一起
-   - Split large changes into multiple PRs / 将大型更改拆分为多个 PR
-
-2. **Write tests** / **编写测试**
-   - Update tests for behavior changes / 为行为变更更新测试
-   - Add a test when it would catch a real regression that types, lint and existing tests miss. See [AGENTS.md](./AGENTS.md#测试写法). / 新测试要能拦住类型、lint 和已有测试发现不了的真实回归，标准见 [AGENTS.md](./AGENTS.md#测试写法)
-
-3. **Update documentation** / **更新文档**
-   - Update README if adding user-facing features / 如果添加面向用户的功能，请更新 README
-   - Update docs/ for configuration or API changes / 配置或 API 更改请更新 docs/
-   - Comment only what the code cannot show, such as the reason for a constraint / 注释只写代码看不出来的内容，例如约束的原因
-
-4. **Run checks** / **运行检查**
-   - In a new worktree, run `npm run setup:worktree` and resolve any Node.js version mismatch first. / 新工作树先运行 `npm run setup:worktree`，按提示解决 Node.js 版本不匹配。
-   - Run `npm run test:changed` or `npm run test:related -- <file>` plus the relevant type check. / 运行 `npm run test:changed` 或 `npm run test:related -- <文件>`，并按改动范围运行 `npm run typecheck:web`、`npm run typecheck:web:test`、`npm run typecheck:server`、`npm run typecheck:server:test` 或 `npm run typecheck:desktop`。
-   - Schema changes: use isolated databases for `npm run smoke:db` and the `test:schema:parity`, `test:schema:upgrade` and `test:schema:runtime` scripts. / schema 更改：使用隔离测试库补跑数据库冒烟、结构一致性、升级和运行时初始化检查。
-   - Architecture / repo drift changes: `npm run repo:drift-check` / 架构与仓库漂移检查：`npm run repo:drift-check`
-   - Leave the full suite and builds to CI. / 全量测试和构建交给 CI。
-
-5. **Follow code style** / **遵循代码风格**
-   - Use TypeScript for type safety / 使用 TypeScript 确保类型安全
-   - Follow existing code patterns / 遵循现有代码模式
-   - Follow repo-level engineering rules in `AGENTS.md` / 遵循仓库根目录 `AGENTS.md` 中的工程规则
-   - Keep functions small and focused / 保持函数小而专注
+- Keep related code, tests and docs together. Add regression coverage where the current checks would miss a failure. / 一个 PR 解决一个问题，相关代码、测试和文档一起提交。现有检查会漏掉真实回归时再补测试。
+- Update the relevant guide when usage changes. Add a [changelog fragment](changelog.d/README.md) for user-visible changes. / 用法有变化时更新相应文档。用户能感知的变化需要[发布说明片段](changelog.d/README.md)。
+- Run the [checks relevant to the change](AGENTS.md#验证) locally. CI handles full tests and builds. / 本地按[改动范围选测](AGENTS.md#验证)，全量测试和构建交给 CI。
 
 ### Describing the PR / 描述 PR
 
-Follow the [template](.github/pull_request_template.md) and delete sections that do not apply. / 按[模板](.github/pull_request_template.md)填写，用不上的小节直接删掉。
+Use the [PR template](.github/pull_request_template.md) in Chinese. State who is affected, what changes, what you verified and what remains untested. For fixes, compare the same input before and after. / 按[模板](.github/pull_request_template.md)用中文说明影响、改动、实测结果和未验证的部分。修复问题时用相同输入对照改前和改后。
 
-- **Problem first.** Say in a sentence or two who hits it and what should happen instead, then how you fixed it. / **先写问题。** 用一两句话说清谁会遇到、应该怎样，再写怎么改。
-- **Show that it works.** "Tests pass" is not enough. Say what you did and what you saw. For a bug, show that it reproduces before the fix and not after. / **证明它有效。** 只写“测试通过”不够，要写做了什么、看到了什么。修 bug 时说明修复前能复现，修复后不再出现。
-- **UI changes need before and after images,** plus a short video when motion or timing matters. Use synthetic data and upload the files to the PR instead of committing them. / **界面改动附前后对比图，** 涉及动效或时序时附短视频。只用合成数据，直接上传到 PR，不提交到仓库。
-- **Say what you did not check.** / **写明没有验证的部分。**
-- **Credit AI assistance.** End the PR with a sentence or two naming who wrote or reviewed the change. Include each model, reasoning effort and tool from the session records. Update the credit if others contribute later. / **注明 AI 协助。** 在 PR 正文末尾用一两句话写清谁编写、谁复核。按会话记录写出各自的模型、推理强度和工具。后续有人接手或复核时，更新这句话。
+- For changes to billing, credentials, migrations or upgrades, explain failure and recovery. / 涉及计费、凭据、迁移或升级时，说明失败的影响和恢复办法。
+- Show visible UI changes with before and after images. Use a short video for motion or timing. Use synthetic data and attach files to the PR. / 界面外观有变化时附前后对比图，涉及动效或时序时附短视频。只用合成数据，直接附在 PR 中。
+- If AI helped, end the PR with the roles, models, reasoning efforts and tools used. Update the credit when others contribute. / 有 AI 参与时，末尾注明分工、模型、推理强度和工具。后续有人接手或复核时更新署名。
 
 ### Commit Messages / 提交信息
 

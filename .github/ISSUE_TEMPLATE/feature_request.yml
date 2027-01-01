@@ -6,29 +6,15 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to suggest a new feature. A focused request with enough context helps us evaluate the idea much faster.
+        This issue is public. Remove credentials, private addresses and user data. [Report security issues privately](https://github.com/cita-777/metapi/security/advisories/new).
 
-        感谢您提出功能建议。一个聚焦、信息完整的功能请求，通常能让我们更快判断需求价值和实现方向。
-
-  - type: checkboxes
-    id: pre-submission
-    attributes:
-      label: Pre-submission Checklist / 提交前检查清单
-      description: Please confirm the following before submitting / 提交前请确认以下内容
-      options:
-        - label: I searched existing issues to avoid creating a duplicate / 我已检索现有 issue，确认这不是重复需求
-          required: true
-        - label: I confirmed this feature is not already available in the latest release or main branch / 我已确认该功能尚未在最新 release 或 main 分支中提供
-          required: true
+        这里的内容会公开。请移除凭据、部署地址和用户数据。安全问题请[私下报告](https://github.com/cita-777/metapi/security/advisories/new)。
 
   - type: textarea
     id: problem
     attributes:
-      label: Problem Or Use Case / 使用场景或问题背景
-      description: What problem are you trying to solve? What is inconvenient today? / 您想解决什么问题？当前使用上哪里不方便？
-      placeholder: |
-        Explain the workflow or pain point behind this request.
-        请描述当前流程、痛点或为什么需要这个功能。
+      label: What would you like to do? / 希望完成什么？
+      description: Describe where you get stuck and what outcome you need. / 请说说在哪一步遇到了困难，希望得到什么结果。
     validations:
       required: true
 
@@ -48,31 +34,9 @@ body:
         - Desktop App / 桌面端
         - Deployment / Database / 部署或数据库
         - Other / 其他
-    validations:
-      required: false
 
   - type: textarea
     id: proposal
     attributes:
-      label: Proposed Solution / 建议的解决方案
-      description: Describe the change you want to see. / 请描述您希望增加的功能或行为变化。
-      placeholder: |
-        Explain the feature or behavior you want added.
-        请尽量具体描述您希望如何实现。
-    validations:
-      required: true
-
-  - type: textarea
-    id: alternatives
-    attributes:
-      label: Alternatives Considered / 考虑过的替代方案
-      description: Describe any workaround or alternative approach you considered. / 请描述您考虑过的替代方案、当前 workaround，或为什么现有方式不够好。
-
-  - type: textarea
-    id: context
-    attributes:
-      label: Additional Context / 其他信息
-      description: Add screenshots, examples, related issues, or links if they help explain the request. / 如果截图、示例、关联 issue 或参考链接有帮助，请补充在这里。
-      placeholder: |
-        You can include route examples, API paths, screenshots, upstream platform names, or migration concerns.
-        可以补充路由示例、API 路径、截图、上游平台名称，或兼容性/迁移方面的考虑。
+      label: Ideas or workarounds / 想法或临时办法
+      description: If you have an idea, a workaround or a related issue, share it here. / 如果已有设想、临时办法或相关 Issue，可以写在这里。
