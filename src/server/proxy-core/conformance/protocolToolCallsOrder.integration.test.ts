@@ -181,6 +181,164 @@ describe.each(['chat', 'messages', 'responses'] as const)('%s 接收 Gemini 并�
   });
 });
 
+describe.each(['messages', 'gemini'] as const)('Responses 转 %s 保留终帧中工具两侧的正文', (downstream) => {
+  it.each(['整包', '重放完成帧', '前面有待补齐的无参工具'])('%s', async (mode) => {
+    const message = (text: string) => ({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] });
+    const read = { type: 'function_call', id: 'fc', call_id: call.id, name: call.name, arguments: JSON.stringify(call.args) };
+    const empty = { type: 'function_call', id: 'other', call_id: 'call_0', name: 'list' };
+    const pending = mode === '前面有待补齐的无参工具';
+    const output = [...(pending ? [empty] : []), message(before.text), read, message(after.text)];
+    const response = { object: 'response', status: 'completed', output };
+    const completed = { type: 'response.completed', response };
+    const first = pending
+      ? { type: 'response.output_item.added', output_index: 0, item: { ...empty, arguments: '{}' } }
+      : completed;
+    const { raw, log } = await replay(downstream, 'responses', mode === '整包' ? response : [first, completed]);
+    expect(log).toMatchObject({ status: 'success', terminationReason: 'completed' });
+    const events = mode === '整包' ? undefined : sseData(raw);
+    if (downstream === 'messages') {
+      const initial = { type: 'tool_use', id: empty.call_id, name: empty.name, input: {} };
+      expect(events ? messageBlocks(events) : JSON.parse(raw).content)
+        .toEqual([...(pending ? [initial] : []), before, tool, after]);
+    } else {
+      const initial = { functionCall: { id: empty.call_id, name: empty.name, args: {} } };
+      expect((events ?? [JSON.parse(raw)]).flatMap((e) => e.candidates[0].content.parts))
+        .toEqual([...(pending ? [initial] : []), { text: before.text }, { functionCall: call }, { text: after.text }]);
+    }
+  });
+});
+
+describe('Responses 转 Messages，工具名晚于同一消息的前半段', () => {
+  const item = { type: 'function_call', id: 'fc', call_id: call.id, arguments: '' };
+  const read = { ...item, name: call.name, arguments: JSON.stringify(call.args) };
+  const next = { type: 'message', id: 'next', content: [{ type: 'output_text', text: after.text }] };
+
+  it.each(['output_text', 'refusal'])('%s 从输出项补完后再交付工具', async (kind) => {
+    const content = kind === 'refusal' ? [{ type: kind, refusal: before.text }] : [{ type: kind, text: before.text }];
+    const message = { type: 'message', id: 'm', content };
+    const { raw, log } = await replay('messages', 'responses', [
+      { type: 'response.' + kind + '.delta', item_id: 'm', delta: 'BEF' },
+      { type: 'response.output_item.added', output_index: 1, item },
+      { type: 'response.output_item.done', output_index: 0, item: message },
+      { type: 'response.completed', response: { status: 'completed', output: [message, read, next] } },
+    ]);
+    expect(log.status).toBe('success');
+    expect(messageBlocks(sseData(raw))).toEqual([before, tool, after]);
+  });
+
+  it('终帧才将 ID 和下标配对且没有新增文字时，Messages 先交付等候中的同源正文，再交付新旧工具', async () => {
+    const message = { type: 'message', id: 'm', output_index: 0, content: [{ type: 'output_text', text: before.text }] };
+    const list = { type: 'function_call', id: 'other', call_id: 'all', name: 'list', arguments: '{}' };
+    const { raw, log } = await replay('messages', 'responses', [
+      { type: 'response.output_text.delta', item_id: 'm', delta: 'BEF' },
+      { type: 'response.output_item.added', output_index: 1, item },
+      { type: 'response.output_text.delta', output_index: 0, delta: 'ORE17' },
+      { type: 'response.completed', response: { status: 'completed', output: [message, read, list, next] } },
+    ]);
+    expect(log.status).toBe('success');
+    expect(messageBlocks(sseData(raw))).toEqual([before, tool, { type: 'tool_use', id: 'all', name: 'list', input: {} }, after]);
+  });
+
+  it('跨内容块的内联思考在终帧补全时，Messages 不把它的后缀和正文移到工具后', async () => {
+    const part = { type: 'response.output_text.delta', item_id: 'm', output_index: 0 };
+    const message = { type: 'message', id: 'm', content: [
+      { type: 'output_text', text: '<thi' }, { type: 'output_text', text: 'nk>plan</think>' + before.text },
+    ] };
+    const { raw, log } = await replay('messages', 'responses', [
+      { ...part, content_index: 0, delta: '<thi' },
+      { ...part, content_index: 1, delta: 'nk>pl' },
+      { type: 'response.output_item.added', output_index: 1, item },
+      { type: 'response.completed', response: { status: 'completed', output: [message, read, next] } },
+    ]);
+    expect(log.status).toBe('success');
+    const events = sseData(raw);
+    expect(events.filter((e) => e.type === 'content_block_start').map((e) => e.content_block.id ?? e.content_block.type))
+      .toEqual(['thinking', 'text', call.id, 'text']);
+    expect(events.filter((e) => e.type === 'content_block_delta').map(({ delta }) => delta.thinking ?? delta.text ?? delta.partial_json))
+      .toEqual(['pl', 'an', before.text, read.arguments, after.text]);
+    expect(events.at(-1)?.type).toBe('message_stop');
+  });
+});
+
+it('Responses 转 Messages 在拆分终帧前补齐排队的两个自定义工具的输入', async () => {
+  const calls = ['one', 'two'].map((input) => ({ type: 'custom_tool_call', call_id: input, name: 'exec', input }));
+  const message = { type: 'message', content: [{ type: 'output_text', text: after.text }] };
+  const { raw, log } = await replay('messages', 'responses', [
+    ...calls.map((item, output_index) => ({ type: 'response.output_item.added', output_index, item: { ...item, input: '' } })),
+    { type: 'response.completed', response: { status: 'completed', output: [...calls, message] } },
+  ]);
+  expect(log.status).toBe('success');
+  expect(messageBlocks(sseData(raw))).toEqual([
+    ...calls.map(({ call_id: id, name, input }) => ({ type: 'tool_use', id, name, input: { value: input } })), after,
+  ]);
+});
+
+it('Responses 转 Messages 在调用名补齐后继续发送参数，不让后面的正文越过工具', async () => {
+  const item = { type: 'function_call', id: 'fc', call_id: call.id, arguments: '' };
+  const piece = { type: 'response.function_call_arguments.delta', output_index: 0, item_id: item.id };
+  const { raw, log } = await replay('messages', 'responses', [
+    { type: 'response.output_item.added', output_index: 0, item },
+    { type: 'response.output_text.delta', output_index: 1, delta: after.text },
+    { ...piece, name: call.name, delta: '{"word":' },
+    { ...piece, delta: '"中文"}' },
+    { type: 'response.completed', response: { status: 'completed', output: [] } },
+  ]);
+  expect(log.status).toBe('success');
+  expect(messageBlocks(sseData(raw))).toEqual([tool, after]);
+});
+
+it.each(['{"b":2}', '{"b":'])('排队工具先收到参数 %s 再补名时，Messages 在后文前交付完整调用', async (prefix) => {
+  const a = { type: 'function_call', id: 'A', name: 'first', arguments: '{"a":' };
+  const b = { type: 'function_call', id: 'B', arguments: prefix };
+  const { raw, log } = await replay('messages', 'responses', [
+    { type: 'response.output_item.added', output_index: 0, item: a },
+    { type: 'response.output_item.added', output_index: 1, item: b },
+    { type: 'response.output_text.delta', output_index: 2, delta: after.text },
+    { type: 'response.function_call_arguments.delta', output_index: 0, item_id: 'A', delta: '1}' },
+    { type: 'response.output_item.done', output_index: 1, item: { ...b, name: 'second', arguments: '{"b":2}' } },
+    { type: 'response.completed', response: { status: 'completed', output: [] } },
+  ]);
+  expect(log.status).toBe('success');
+  expect(messageBlocks(sseData(raw))).toEqual([
+    { type: 'tool_use', id: 'A', name: 'first', input: { a: 1 } },
+    { type: 'tool_use', id: 'B', name: 'second', input: { b: 2 } },
+    after,
+  ]);
+});
+
+it('Messages 等到第一个工具名后，不能在第二个工具仍残缺时交付后文或思考', async () => {
+  const a = { type: 'function_call', id: 'A', arguments: '{"a":1}' };
+  const b = { type: 'function_call', id: 'B', name: 'second', arguments: '{"b":' };
+  const { raw, log } = await replay('messages', 'responses', [
+    { type: 'response.output_item.added', output_index: 0, item: a },
+    { type: 'response.output_item.added', output_index: 1, item: b },
+    { type: 'response.reasoning_summary_text.delta', output_index: 2, delta: 'later-plan' },
+    { type: 'response.output_text.delta', output_index: 3, delta: after.text },
+    { type: 'response.output_item.done', output_index: 0, item: { ...a, name: 'first' } },
+    { type: 'response.failed', response: { status: 'failed', error: { message: 'interrupted' } } },
+  ]);
+  const events = sseData(raw);
+  expect(log.status).toBe('failed');
+  expect(events.filter((e) => e.type === 'content_block_start').map((e) => e.content_block.name))
+    .toEqual(['first', 'second']);
+  expect(events.filter((e) => e.type === 'content_block_stop').map((e) => e.index)).toEqual([0]);
+  expect(events.some((e) => e.type === 'message_stop')).toBe(false);
+  expect(raw).not.toContain('later-plan');
+  expect(raw).not.toContain(after.text);
+});
+
+it('Responses 的扁平正文与消息块不一致时，Gemini 保留扁平正文和工具参数', async () => {
+  const { raw, log } = await replay('gemini', 'responses', {
+    object: 'response', status: 'completed', output_text: '完整正文',
+    output: [
+      { type: 'message', content: [{ type: 'output_text', text: '摘要' }] },
+      { type: 'function_call', call_id: call.id, name: call.name, arguments: JSON.stringify(call.args) },
+    ],
+  });
+  expect(log.status).toBe('success');
+  expect(JSON.parse(raw).candidates[0].content.parts).toEqual([{ text: '完整正文' }, { functionCall: call }]);
+});
+
 const ordered = [
   { source: 'messages', downstream: 'responses' }, { source: 'messages', downstream: 'gemini' },
   { source: 'gemini', downstream: 'responses' }, { source: 'gemini', downstream: 'messages' },

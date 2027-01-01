@@ -9,6 +9,7 @@ import {
   normalizeGeminiCandidate,
   normalizeUpstreamFinalResponse,
   normalizeUpstreamStreamEvent,
+  orderedStreamEvents,
   normalizeStopReason,
   parseDownstreamChatRequest,
   pullSseEventsWithDone,
@@ -183,6 +184,101 @@ describe('chatFormatsCore inline think parsing', () => {
       { type: 'response.completed', response: { status: 'completed', output: [], output_text } },
     ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
     expect(events.map((event) => event.contentDelta).filter(Boolean)).toEqual(['Hello', 'World', suffix].filter(Boolean));
+  });
+
+  it.each([false, true])('Responses 重放扁平正文或补回消息列表时只交付新增文字，先发增量 %s', (partial) => {
+    const context = createStreamTransformContext('test');
+    if (partial) normalizeUpstreamStreamEvent({
+      type: 'response.output_text.delta', item_id: 'msg', output_index: 0, delta: 'He',
+    }, context, 'test');
+    const send = (response: object) => normalizeUpstreamStreamEvent({
+      type: 'response.completed', response: { id: 'resp', status: 'completed', ...response },
+    }, context, 'test').contentDelta;
+    const text = ['Hello', 'Hello', 'Hello!', 'Hello!'].map((output_text) => send({ output_text, output: [] }));
+    expect(send({ usage: { output_tokens: 3 } })).toBeUndefined();
+    expect(send({ output_text: 'Hello!' })).toBeUndefined();
+    expect(send({ output: [] })).toBeUndefined();
+    expect(text.filter(Boolean)).toEqual([partial ? 'llo' : 'Hello', '!']);
+    const message = { type: 'message', id: 'msg', content: [{ type: 'output_text', text: 'Hello! Welcome' }] };
+    expect(send({ output: [message] })).toBe(' Welcome');
+  });
+
+  it('Responses 仅扣除同一响应扁平快照已交付的内容，分隔符不占用下一条消息的正文', () => {
+    const context = createStreamTransformContext('test');
+    const send = (type: string, response: object) => normalizeUpstreamStreamEvent({ type, response }, context, 'test').contentDelta;
+    const output = ['A', 'B', 'C'].map((text) => ({ type: 'message', content: [{ type: 'output_text', text }] }));
+    expect(send('response.completed', { id: 'r', output_text: 'A\n\nB' })).toBe('A\n\nB');
+    expect(send('response.incomplete', { id: 'other', output_text: 'A\n\nB' })).toBe('A\n\nB');
+    expect(send('response.completed', { id: 'other', output })).toBe('C');
+  });
+
+  it('Responses 在扁平完成帧后追加实时增量，下一份快照不重复计入这些增量', () => {
+    const context = createStreamTransformContext('test');
+    const live = (delta: string) => ({ type: 'response.output_text.delta', item_id: 'm', output_index: 0, delta });
+    const flat = (output_text: string) => ({ type: 'response.completed', response: { id: 'r', output_text } });
+    const frames = [live('A'), flat('A'), live('B'), flat('AB!'), live('C'), flat('AB!C')];
+    expect(frames.map((frame) => normalizeUpstreamStreamEvent(frame, context, 'test').contentDelta).join(''))
+      .toBe('AB!C');
+  });
+
+  it('Responses 扁平快照后又收到下一条消息的增量，补齐列表时两侧分别扣除已发前缀', () => {
+    const context = createStreamTransformContext('test');
+    const send = (frame: object) => normalizeUpstreamStreamEvent(frame, context, 'test');
+    const message = (id: string, text: string) => ({ type: 'message', id, content: [{ type: 'output_text', text }] });
+    send({ type: 'response.completed', response: { id: 'r', output_text: 'A' } });
+    send({ type: 'response.output_text.delta', output_index: 2, item_id: 'last', delta: 'B' });
+    const call = { type: 'function_call', call_id: 'read', name: 'read', arguments: '{}' };
+    const output = [message('first', 'A+'), call, message('last', 'B!')];
+    const end = send({ type: 'response.completed', response: { id: 'r', output } });
+    expect(orderedStreamEvents(end).map((event) => event.contentDelta ?? event.toolCallDeltas?.[0].id))
+      .toEqual(['+', 'read', '!']);
+  });
+
+  it.each(['Hel', 'Hello'])('Responses 扁平帧确认 %s 后仍保留另一条消息的相同前缀', (delta) => {
+    const context = createStreamTransformContext('test');
+    const send = (frame: object) => normalizeUpstreamStreamEvent(frame, context, 'test').contentDelta;
+    const message = { type: 'message', id: 'other', content: [] };
+    send({ type: 'response.output_text.delta', item_id: 'first', output_index: 0, delta });
+    send({ type: 'response.output_item.added', output_index: 2, item: message });
+    send({ type: 'response.completed', response: { id: 'r', output_text: 'Hello' } });
+    const output = [{ ...message, content: [{ type: 'output_text', text: 'Hello again' }] }];
+    expect(send({ type: 'response.completed', response: { id: 'r', output } })).toBe('Hello again');
+  });
+
+  it.each(['\n', '\n\n'])('Responses 整包在消息间添加分隔符 %j 时仍按块交付正文、拒答和工具', (separator) => {
+    const message = (text: string) => ({
+      type: 'message', content: [{ type: 'refusal', refusal: 'R' + text }, { type: 'output_text', text }],
+    });
+    const call = { type: 'function_call', call_id: 'call', name: 'read', arguments: '{}' };
+    const result = normalizeUpstreamFinalResponse({
+      object: 'response', output: [message('A'), call, message('B')], output_text: 'A' + separator + 'B',
+    }, 'test');
+    expect(result.contentBlocks).toEqual([
+      { type: 'refusal', text: 'RA' }, { type: 'text', text: 'A' }, { type: 'tool', index: 0 },
+      { type: 'refusal', text: 'RB' }, { type: 'text', text: 'B' },
+    ]);
+  });
+
+  it.each([' A', '<th'])('Responses 解析器暂存的 %j 在两次拒答之间交付', (text) => {
+    const context = createStreamTransformContext('test');
+    const send = (frame: object) => normalizeUpstreamStreamEvent(frame, context, 'test');
+    send({ type: 'response.output_text.delta', item_id: 'm', output_index: 0, content_index: 1, delta: text[0] });
+    const content = [{ type: 'refusal', refusal: 'R' }, { type: 'output_text', text }, { type: 'refusal', refusal: 'S' }];
+    const output = [{ type: 'message', id: 'm', content }];
+    const end = send({ type: 'response.completed', response: { output } });
+    expect(orderedStreamEvents(end).map((event) => event.contentDelta ?? event.refusalDelta)).toEqual(['R', text, 'S']);
+  });
+
+  it('Responses 两侧正文相同时，末条已交付不能抵掉工具前的正文', () => {
+    const context = createStreamTransformContext('test');
+    const send = (payload: object) => normalizeUpstreamStreamEvent(payload, context, 'test');
+    const message = (id: string) => ({ type: 'message', id, content: [{ type: 'output_text', text: '相同' }] });
+    const call = { type: 'function_call', call_id: 'call', name: 'read', arguments: '{}' };
+    expect(send({ type: 'response.output_text.delta', output_index: 2, item_id: 'last', delta: '相同' }).contentDelta)
+      .toBe('相同');
+    const end = send({ type: 'response.completed', response: { output: [message('first'), call, message('last')] } });
+    expect(orderedStreamEvents(end).map((event) => event.contentDelta ?? event.toolCallDeltas?.[0].id))
+      .toEqual(['相同', 'call']);
   });
 
   it('Responses 混合有下标和无下标增量时，扁平终帧只补未发送的文本', () => {

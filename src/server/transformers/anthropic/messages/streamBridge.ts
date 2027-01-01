@@ -50,11 +50,12 @@ type MessagesStreamEvent = AnthropicExtendedStreamEvent & ReasoningEvent & {
 };
 type MessagesStreamContext = StreamTransformContext & {
   nativeBlocks?: Map<number, NativeBlock>;
+  inlineThinkingItem?: NormalizedStreamEvent['textItem'];
   observeNativeInput?: () => ObservedToolInput;
   nativeStopReason?: string;
 };
 type ContentEvent = Pick<AnthropicExtendedStreamEvent, 'anthropic' | 'contentDelta' | 'redactedReasoningContent'>
-  & ReasoningEvent & { native?: NativeBlock };
+  & ReasoningEvent & { native?: NativeBlock; textItem?: NormalizedStreamEvent['textItem'] };
 type QueuedOutput = number | ContentEvent | PendingToolPosition;
 
 type ExtendedClaudeDownstreamContext = ClaudeDownstreamContext & {
@@ -64,6 +65,7 @@ type ExtendedClaudeDownstreamContext = ClaudeDownstreamContext & {
   redactedBlockIndex?: number | null;
   redactedSourceIndex?: number | null;
   textSourceIndex?: number | null;
+  textItem?: NormalizedStreamEvent['textItem'];
   pendingSignature?: string | null;
   activeToolSlot?: number | null;
   explicitToolIndex?: number | null;
@@ -153,6 +155,7 @@ function closeTextBlock(context: ExtendedClaudeDownstreamContext): string[] {
   if (context.textBlockIndex === null) return [];
   const index = context.textBlockIndex;
   context.textBlockIndex = null;
+  context.textItem = undefined;
   context.textSourceIndex = null;
   context.contentBlockStarted = false;
   return [
@@ -497,6 +500,7 @@ function emitContent(context: ExtendedClaudeDownstreamContext, event: ContentEve
   }
   if (start?.kind === 'text' || event.contentDelta) {
     events.push(...closeRedactedBlock(context), ...closeThinkingBlock(context), ...ensureTextBlockStart(context, index));
+    context.textItem = event.textItem;
     if (event.contentDelta) {
       events.push(serializeSse('content_block_delta', {
         type: 'content_block_delta', index: context.textBlockIndex,
@@ -551,8 +555,8 @@ function flushOutput(
     || (anthropic && start?.kind !== 'tool_use' && !toolStop)) {
     queue.add({ anthropic, reasoningDelta, reasoningSignature, redactedReasoningContent, reasoningItem, closeReasoning });
   }
-  if (contentDelta) queue.add({ contentDelta });
-  if (event.refusalDelta) queue.add({ contentDelta: event.refusalDelta });
+  if (contentDelta) queue.add({ contentDelta, textItem: event.textItem });
+  if (event.refusalDelta) queue.add({ contentDelta: event.refusalDelta, textItem: event.textItem });
   if (event.nativeFrame) trackNativeFrame(stream, event.nativeFrame, queue);
   if (event.finishReason === 'error') return events;
 
@@ -576,20 +580,38 @@ function flushOutput(
   if (next && typeof next !== 'number' && 'index' in next && next.index === undefined) return events;
   if (!release()) return events;
 
+  const waitingForIdentity = (slot: number) => {
+    // Messages 的 start 发出后不能改名。Responses 可能要等后续帧才补上 ID 或名称。
+    const call = stream.toolCalls[slot];
+    return !finishing && slot < stream.nextResponsesToolCallIndex && (!call.id || !call.name);
+  };
   const open = (slot: number) => {
+    if (waitingForIdentity(slot)) return false;
     queue.delete(slot);
     const sourceIndex = start?.kind === 'tool_use' ? normalizeBlockIndex(start.index) : null;
     events.push(...startToolBlock(stream, context, slot, sourceIndex));
+    return true;
   };
   const drainTools = () => {
     while (typeof next === 'number') {
-      open(next);
-      if (!release()) return false;
+      if (!open(next) || !release()) return false;
       next = head.next().value;
     }
     return true;
   };
-  // 思考优先于尚未打开的调用。正文只让排在它前面且已收全的连续调用先行。
+  // 下标和 ID 分帧到达时，已打开的块与还在排队的块都可能保留配对前的下标对象。
+  const boundItem = (item: ContentEvent['textItem']) => item?.id || item?.index == null
+    ? item : stream.responsesItems?.get(item.index) ?? item;
+  const continuing = (part: ContentEvent) => {
+    const current = context.textItem ?? context.thinkingItem;
+    return current && boundItem(current) === boundItem(part.reasoningItem ?? part.textItem);
+  };
+  // 拆开的终帧可能先补工具，再发新消息。先让刚配对的分片续写仍开着的块。
+  const message = event.textItem ?? event.reasoningItem ?? active;
+  if (typeof next === 'number' && next < stream.nextResponsesToolCallIndex && !pending && !message) {
+    if (waitingForIdentity(next)) return events;
+    if (!context.textItem && !context.thinkingItem && !drainTools()) return events;
+  }
   let emittedContent = false;
   for (const item of queue) {
     if (typeof item === 'number') continue;
@@ -598,9 +620,8 @@ function flushOutput(
       if (slot === undefined || !stream.toolCalls[slot]) return events;
       // 已声明的调用已有位置，不能让它的别名提前打开工具，截断连续正文。
       if (slot >= item.firstNewIndex && !context.toolBlocks[slot]) {
-        if (!drainTools()) return events;
+        if (!drainTools() || !open(slot)) return events;
         queue.delete(item);
-        open(slot);
         if (!release()) return events;
       } else queue.delete(item);
       if (next === item) next = head.next().value;
@@ -608,10 +629,16 @@ function flushOutput(
     }
     const block = item.native?.frames[0]?.payload.content_block;
     const text = item.contentDelta || (item.native?.index == null && isRecord(block) && block.type === 'text');
-    while (text && typeof next === 'number' && ready(next)) {
-      open(next);
-      events.push(...closeActiveToolBlock(context, stream));
-      next = head.next().value;
+    if (typeof next === 'number' && next < stream.nextResponsesToolCallIndex) {
+      // Responses 先交付前面排队的工具，除非当前块还在接收同一输出项的后续分片。
+      if (!continuing(item) && !drainTools()) return events;
+    } else {
+      // Chat 可在同一帧声明工具和正文。思考优先，正文只让已收全的连续调用先行。
+      while (text && typeof next === 'number' && ready(next)) {
+        if (!open(next)) return events;
+        events.push(...closeActiveToolBlock(context, stream));
+        next = head.next().value;
+      }
     }
     events.push(...emitContent(context, item));
     if (item.native && !item.native.stopped) {
@@ -1052,10 +1079,16 @@ export const anthropicMessagesStream = {
     }
     // 有些上游直到终帧才给出各项签名。先按项补差，避免扁平摘要把不同签名拼成一条。
     const reasoningItems: ReasoningEvent[] = [];
+    let message: MessagesStreamEvent['textItem'];
+    let messageCount = 0;
     if (isRecord(payload) && payload.type === 'response.completed' && isRecord(payload.response)
       && Array.isArray(payload.response.output)) {
       for (const [index, item] of payload.response.output.entries()) {
-        if (isRecord(item) && item.type === 'reasoning') {
+        if (!isRecord(item)) continue;
+        if (item.type === 'message') {
+          message = responsesItemState(context, item.id, item, index);
+          messageCount++;
+        } else if (item.type === 'reasoning') {
           const reasoningItem = responsesItemState(context, item.id, item, index);
           const delta = responsesReasoningItemDelta(item, reasoningItem);
           if (delta.reasoningSignature || delta.reasoningDelta) {
@@ -1066,6 +1099,16 @@ export const anthropicMessagesStream = {
     }
     const event: MessagesStreamEvent = normalizeUpstreamStreamEvent(payload, context, modelName);
     if (isRecord(payload)) {
+      // 没有新增文字的快照也可能首次把消息 ID 与下标配对。
+      const single = isRecord(payload.item) && payload.item.type === 'message' ? payload.item : undefined;
+      if (single || (typeof payload.type === 'string' && /^response\.(output_text|refusal|content_part)\./.test(payload.type))) {
+        event.textItem = responsesItemState(context, single?.id ?? payload.item_id, payload);
+        if (event.reasoningDelta) context.inlineThinkingItem = event.textItem;
+      } else if (messageCount === 1) event.textItem = message;
+      // 终帧可能在工具后还包含另一条消息，内联思考仍属于最先打开它的消息。
+      if (event.reasoningDelta && !reasoningItems.length) {
+        event.reasoningItem = context.inlineThinkingItem ?? event.textItem;
+      }
       const item = isRecord(payload.item) && payload.item.type === 'reasoning' ? payload.item : undefined;
       if (item || payload.type === 'response.reasoning_summary_text.delta' || payload.type === 'response.reasoning_summary_text.done') {
         event.reasoningItem = responsesItemState(context, item?.id ?? payload.item_id, payload);

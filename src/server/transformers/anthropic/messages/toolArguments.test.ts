@@ -245,14 +245,20 @@ describe.each(['Messages', 'Chat'])('Responses 工具参数到 %s', (downstream)
       const frames = parts.map((delta) => ({
         type: `response.${type}_${field}.delta`, output_index: 0, item_id: call.id, delta, [field]: full,
       }));
-      if (downstream === 'Messages' && type === 'custom_tool_call') {
-        expect(argumentDeltas(downstream, [
-          ...frames,
-          { type: 'response.custom_tool_call_input.done', output_index: 0, item_id: call.id, input: full },
-        ])).toEqual(['', '', '', '', full]);
-      } else {
-        expect(argumentDeltas(downstream, frames)).toEqual(parts);
+      const custom = downstream === 'Messages' && type === 'custom_tool_call';
+      const input = custom ? [
+        ...frames,
+        { type: 'response.custom_tool_call_input.done', output_index: 0, item_id: call.id, input: full },
+      ] : frames;
+      if (downstream === 'Messages') {
+        // 无名时先等待。完成帧不补参数，仍需交付所有显式分片。
+        const done = { type: 'response.completed', response: { status: 'completed', output: [] } };
+        expect(argumentDeltas(downstream, [...input, done])).toEqual([...input.map(() => ''), full]);
       }
+      const ready = downstream === 'Messages'
+        ? [{ ...input[0], name: call.name }, ...input.slice(1)]
+        : input;
+      expect(argumentDeltas(downstream, ready)).toEqual(custom ? ['', '', '', '', full] : parts);
     },
   );
 
