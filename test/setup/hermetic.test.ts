@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, inject, it } from 'vitest';
 import { config } from '../../src/server/config.js';
 
 it('isolates credentials and storage before server configuration loads', () => {
@@ -15,6 +15,8 @@ it('isolates credentials and storage before server configuration loads', () => {
   expect(config.dbUrl).toBe('');
   expect(config.updateCenterRuntimeDir).toBe('');
   expect(config.dataDir).toBe(process.env.DATA_DIR);
-  expect(dirname(config.dataDir)).toBe(tmpdir());
+  const root = inject('hermeticRoot');
+  expect(dirname(root)).toBe(tmpdir());
+  expect(dirname(config.dataDir)).toBe(root);
   expect(statSync(config.dataDir).isDirectory()).toBe(true);
 });

@@ -15,6 +15,7 @@ export default defineConfig({
     },
   },
   test: {
+    globalSetup: './test/setup/hermeticRoot.ts',
     setupFiles: ['./test/setup/hermetic.ts'],
     exclude: [
       ...configDefaults.exclude,
