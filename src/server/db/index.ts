@@ -17,7 +17,6 @@ import { buildMysqlConnectionOptions, buildPostgresConnectionOptions } from './d
 import { ensureLegacySchemaCompatibility, executeLegacyCompatSync } from './legacySchemaCompat.js';
 import { SITE_COLUMN_COMPATIBILITY_SPECS } from './siteSchemaCompatibility.js';
 import { ROUTE_GROUPING_COLUMN_COMPATIBILITY_SPECS, ROUTE_GROUPING_TABLE_COMPATIBILITY_SPECS } from './routeGroupingSchemaCompatibility.js';
-import { PROXY_FILE_TABLE_COMPATIBILITY_SPECS, PROXY_FILE_INDEX_COMPATIBILITY_SPECS } from './proxyFileSchemaCompatibility.js';
 import { ACCOUNT_TOKEN_COLUMN_COMPATIBILITY_SPECS } from './accountTokenSchemaCompatibility.js';
 import { config } from '../config.js';
 import { ensureRuntimeDatabaseReady } from '../runtimeDatabaseBootstrap.js';
@@ -217,11 +216,6 @@ function ensureProxyVideoTaskSchema() {
     CREATE INDEX IF NOT EXISTS proxy_video_tasks_upstream_video_id_idx
     ON proxy_video_tasks(upstream_video_id);
   `);
-}
-
-function ensureProxyFileSchema() {
-  for (const spec of PROXY_FILE_TABLE_COMPATIBILITY_SPECS) execSqliteLegacyCompat(spec.createSql.sqlite);
-  for (const spec of PROXY_FILE_INDEX_COMPATIBILITY_SPECS) execSqliteLegacyCompat(spec.createSql.sqlite);
 }
 
 function ensureSiteSchema() {
@@ -585,7 +579,6 @@ function initSqliteDb() {
   ensureDownstreamApiKeySchema();
   ensureSqliteProxyLogColumns();
   ensureProxyVideoTaskSchema();
-  ensureProxyFileSchema();
 
   // 所有事务外查询与顶层事务共用队列，防止其他请求读到未提交数据或被一起回滚。
   const transactionContext = new AsyncLocalStorage<{ active: boolean }>();
