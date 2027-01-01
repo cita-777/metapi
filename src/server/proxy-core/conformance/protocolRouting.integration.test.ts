@@ -1,6 +1,7 @@
 import {
   downstreamFormats, responseText, streamedText, useProxyConformance, type ChannelSpec, type DownstreamFormat,
 } from '../../test-fixtures/proxyConformance.js';
+import { sendResponseTurn, waitForSocketMessages, waitForResponseSocketOpen } from '../../test-fixtures/responsesWebsocket.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import { once } from 'node:events';
@@ -11,6 +12,7 @@ import { afterAll, assert, beforeAll, beforeEach, describe, expect, it, onTestFi
 import WebSocket from 'ws';
 import { startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
 import { createRouteApp } from '../../test-fixtures/tempDb.js';
+import { registerAdminRpc } from '../../trpc/index.js';
 import * as protocolSupport from '../../services/channelProtocolSupport.js';
 
 const harness = useProxyConformance();
@@ -19,7 +21,6 @@ let adminUrl: string;
 const bodies: string[] = [];
 const upstreamTesterHeaders: string[] = [];
 beforeAll(async () => {
-  const { registerAdminRpc } = await import('../../trpc/index.js');
   const admin = await createRouteApp(registerAdminRpc);
   adminUrl = await admin.listen({ host: '127.0.0.1', port: 0 });
   upstream = await startMockUpstream({
@@ -29,7 +30,7 @@ beforeAll(async () => {
     },
   });
 });
-afterAll(() => upstream.close());
+afterAll(() => upstream?.close());
 beforeEach(() => {
   upstream.requests.length = 0;
   bodies.length = 0;
@@ -214,11 +215,10 @@ it('WebSocket 指定通道预热只预览，不推进轮询或写入粘性绑定
     headers: { authorization: 'Bearer ' + key.key, 'session-id': 'preview', ...forcedHeaders(channelIds[0]) },
   });
   try {
-    const events: string[] = [];
-    socket.on('message', (data: Buffer) => events.push(JSON.parse(data.toString()).type));
-    await once(socket, 'open');
+    await waitForResponseSocketOpen(socket);
+    const events = waitForSocketMessages(socket, 2);
     socket.send(JSON.stringify({ type: 'response.create', model, generate: false, input: [] }));
-    await vi.waitFor(() => expect(events).toEqual(['response.created', 'response.completed']));
+    expect((await events).map(event => event.type)).toEqual(['response.created', 'response.completed']);
     expect(await db.select().from(schema.routeChannels).all()).toMatchObject([
       { lastSelectedAt: null, lastUsedAt: null }, { lastSelectedAt: null, lastUsedAt: null },
     ]);
@@ -235,15 +235,10 @@ it.each([false, true])('WebSocket 转 HTTP 和下一轮按当轮策略校验通�
     headers: { authorization: 'Bearer ' + key.key, ...(forced ? forcedHeaders(channelIds[0]) : {}) },
   });
   try {
-    await once(socket, 'open');
-    const events: Array<{ type: string; status?: number }> = [];
-    socket.on('message', (data: Buffer) => events.push(JSON.parse(data.toString())));
-    const turn = () => socket.send(JSON.stringify({ type: 'response.create', model, input: [{ role: 'user', content: 'ping' }] }));
-    turn();
-    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('response.completed'));
+    await waitForResponseSocketOpen(socket);
+    expect((await sendResponseTurn(socket, model)).type).toBe('response.completed');
     await saveMode('strict');
-    turn();
-    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'error', status: 503 }));
+    expect(await sendResponseTurn(socket, model)).toMatchObject({ type: 'error', status: 503 });
     expect(upstream.requests).toMatchObject([{ path: paths.messages, model: 'first' }]);
   } finally { socket.close(); }
 });
@@ -430,11 +425,8 @@ it.each(['HTTP', 'WebSocket'])('%s 仅本机直连测试可指定通道，带转
       },
     });
     try {
-      const events: string[] = [];
-      socket.on('message', (data: Buffer) => events.push(JSON.parse(data.toString()).type));
-      await once(socket, 'open');
-      socket.send(JSON.stringify({ type: 'response.create', model, input: [{ role: 'user', content: 'ping' }] }));
-      await vi.waitFor(() => expect(events.at(-1)).toBe('response.completed'));
+      await waitForResponseSocketOpen(socket);
+      expect((await sendResponseTurn(socket, model)).type).toBe('response.completed');
     } finally { socket.close(); }
   }
   expect(upstream.requests).toMatchObject([
@@ -523,7 +515,7 @@ it.each([
     headers: { authorization: 'Bearer ' + key.key, ...(forced ? forcedHeaders(channelIds[0]) : {}) },
   });
   try {
-    await once(socket, 'open');
+    await waitForResponseSocketOpen(socket);
     const received = once(socket, 'message');
     socket.send(JSON.stringify({ type: 'response.create', model, generate, input: [{ role: 'user', content: 'ping' }] }));
     const [message] = await received;
@@ -1020,19 +1012,9 @@ it.each(['chat', 'messages'] as const)('WebSocket 只有 %s 端点时先要求�
   const socket = new WebSocket(harness.address.replace(/^http/, 'ws') + '/v1/responses', {
     headers: { authorization: 'Bearer ' + key.key, 'session-id': 'continue' },
   });
-  const events: Array<{ type: string; response?: { id: string } }> = [];
-  socket.on('message', (data: Buffer) => events.push(JSON.parse(data.toString())));
-  const send = async (text: string, id?: string) => {
-    events.length = 0;
-    socket.send(JSON.stringify({
-      type: 'response.create', model, previous_response_id: id, input: [{ role: 'user', content: text }],
-    }));
-    await vi.waitFor(() => expect(['response.completed', 'error', 'response.failed']).toContain(events.at(-1)?.type));
-    return events.at(-1);
-  };
   try {
-    await once(socket, 'open');
-    expect(await send('discard', 'resp_external')).toMatchObject({
+    await waitForResponseSocketOpen(socket);
+    expect(await sendResponseTurn(socket, model, 'discard', 'resp_external')).toMatchObject({
       type: 'error', status: 400, error: { code: 'previous_response_not_found' },
     });
     expect(upstream.requests).toEqual([]);
@@ -1042,10 +1024,12 @@ it.each(['chat', 'messages'] as const)('WebSocket 只有 %s 端点时先要求�
     expect(entries).toMatchObject([{ channelId: channelIds[0], status: 'failed', httpStatus: 400 }]);
     expect(parseProxyLogMetadata(entries[0].errorMessage!).protocol).toMatchObject({ dispatchCount: 0 });
     expect(await db.select().from(schema.routeChannels).get()).toMatchObject({ failCount: 0, cooldownUntil: null });
-    const replay = await send('full conversation');
-    expect(replay?.type).toBe('response.completed');
-    expect(replay?.response?.id).toBeTruthy();
-    expect((await send('next', replay?.response?.id))?.type).toBe('response.completed');
+    const replay = await sendResponseTurn(socket, model, 'full conversation');
+    expect(replay.type).toBe('response.completed');
+    const id = replay.response?.id;
+    assert(typeof id === 'string');
+    expect(id).toBeTruthy();
+    expect((await sendResponseTurn(socket, model, 'next', id)).type).toBe('response.completed');
     expect(upstream.requests.map((r) => r.path)).toEqual([paths[endpoint], paths[endpoint]]);
     expect(bodies[1]).toContain('full conversation');
     expect(bodies[1]).not.toMatch(/previous_response_id|discard/);
@@ -1061,13 +1045,8 @@ it.each(['chat', 'messages'] as const)('WebSocket 显式续接跳过排在 Respo
     headers: { authorization: 'Bearer ' + key.key },
   });
   try {
-    await once(socket, 'open');
-    const events: string[] = [];
-    socket.on('message', (data: Buffer) => events.push(JSON.parse(data.toString()).type));
-    socket.send(JSON.stringify({
-      type: 'response.create', model, previous_response_id: 'resp_external', input: [{ role: 'user', content: 'delta' }],
-    }));
-    await vi.waitFor(() => expect(events.at(-1)).toBe('response.completed'));
+    await waitForResponseSocketOpen(socket);
+    expect((await sendResponseTurn(socket, model, 'delta', 'resp_external')).type).toBe('response.completed');
     expect(upstream.requests).toMatchObject([{ path: '/v1/responses' }]);
     expect(JSON.parse(bodies[0]).previous_response_id).toBe('resp_external');
   } finally { socket.close(); }
@@ -1081,12 +1060,8 @@ it('WebSocket 转内部 HTTP 使用同一轮策略快照', async () => {
     headers: { authorization: 'Bearer ' + key.key },
   });
   try {
-    const events: string[] = [];
-    socket.on('message', (data: Buffer) => events.push(JSON.parse(data.toString()).type));
-    await once(socket, 'open');
-    socket.send(JSON.stringify({ type: 'response.create', model, input: [{ role: 'user', content: 'ping' }] }));
-    await vi.waitFor(() => expect(['response.completed', 'error', 'response.failed']).toContain(events.at(-1)));
-    expect(events.at(-1)).toBe('response.completed');
+    await waitForResponseSocketOpen(socket);
+    expect((await sendResponseTurn(socket, model)).type).toBe('response.completed');
     expect(readMode).toHaveBeenCalledTimes(1);
     expect(upstream.requests).toMatchObject([{ path: '/v1/messages' }]);
   } finally { socket.close(); }
