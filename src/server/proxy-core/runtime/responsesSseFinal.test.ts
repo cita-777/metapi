@@ -5,6 +5,48 @@ import { Response } from 'undici';
 import { collectResponsesFinalPayloadFromSse } from './responsesSseFinal.js';
 
 describe('collectResponsesFinalPayloadFromSse', () => {
+  it.each(['completed', 'incomplete'])('聚合整包时补齐 %s 终帧里缺失的工具输入和推理摘要', async (status) => {
+    const tool = { type: 'custom_tool_call', id: 'ct_one', call_id: 'call_one', name: 'patch', input: '' };
+    const reasoning = { type: 'reasoning', id: 'rs_one', summary: [{ type: 'summary_text', text: '' }] };
+    const usage = { input_tokens: 2, output_tokens: 3, total_tokens: 5 };
+    const frames = [
+      { type: 'response.output_item.added', output_index: 0, item: tool },
+      { type: 'response.custom_tool_call_input.delta', output_index: 0, item_id: tool.id, delta: '{} tail' },
+      { type: 'response.reasoning_summary_text.delta', output_index: 1, item_id: reasoning.id, delta: '摘要' },
+      { type: 'response.' + status, response: { id: 'resp_1', status, usage, output: [tool, reasoning] } },
+    ];
+    const upstream = new Response(frames.map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join(''));
+    const { payload } = await collectResponsesFinalPayloadFromSse(upstream, 'test');
+    expect(payload).toMatchObject({ id: 'resp_1', status, usage, output: [
+      { ...tool, input: '{} tail' }, { ...reasoning, summary: [{ type: 'summary_text', text: '摘要' }] },
+    ] });
+  });
+
+  it('只有 event 字段标明类型时也保留增量和未完成原因', async () => {
+    const upstream = new Response(
+      'event: response.output_text.delta\ndata: {"delta":"部分内容","output_index":0}\n\n'
+      + 'event: response.incomplete\ndata: {"response":{"id":"resp_short","incomplete_details":{"reason":"max_output_tokens"}}}\n\n',
+    );
+    const { payload } = await collectResponsesFinalPayloadFromSse(upstream, 'test');
+    expect(payload).toMatchObject({
+      id: 'resp_short', status: 'incomplete', output_text: '部分内容', incomplete_details: { reason: 'max_output_tokens' },
+    });
+  });
+
+  it.each(['completed', 'incomplete'])('结算沿用各帧已报告的用量，%s 的原始用量保持原样', async (status) => {
+    const begin = { input_tokens: 10, input_tokens_details: { cached_tokens: 3 } };
+    const end = { output_tokens: 2 };
+    const upstream = new Response([
+      { type: 'response.created', response: { usage: begin } },
+      { type: 'response.' + status, response: { status, output: [], usage: end } },
+    ].map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join(''));
+    const result = await collectResponsesFinalPayloadFromSse(upstream, 'test');
+    expect(result.payload.usage).toEqual(end);
+    expect(result.parsedUsage).toMatchObject({
+      promptTokens: 10, completionTokens: 2, totalTokens: 12, cacheReadTokens: 3,
+    });
+  });
+
   it.each([
     [0, undefined], [0, { input_tokens: 100, output_tokens: 5 }], [90, { input_tokens: 100, output_tokens: 5 }],
   ] as const)('聚合 SSE 时保留此前报告的缓存 %i，终帧用量为 %j', async (cached_tokens, usage) => {
