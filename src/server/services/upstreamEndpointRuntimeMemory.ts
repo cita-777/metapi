@@ -87,6 +87,7 @@ export const MAX_ENDPOINT_RUNTIME_MODEL_KEY_LENGTH = 64;
 export const MODEL_KEY_HASH_SUFFIX_LENGTH = 8;
 
 const endpointRuntimeStates = new Map<string, EndpointRuntimeState>();
+let nextEndpointSweepMs = Infinity;
 // 展示证据跨客户端协议复用，独立限量，不能创建或挤出调度偏好。
 const accountEndpointEvidence = new Map<string, AccountEvidence>();
 
@@ -153,62 +154,59 @@ function buildEndpointRuntimeStateKey(input: PreferenceScope, capabilityProfile:
   ].join(':');
 }
 
-function sweepEndpointRuntimeStates(nowMs = Date.now()): void {
-  for (const [key, state] of endpointRuntimeStates.entries()) {
-    const hasActiveBlock = Object.values(state.blockedUntilMsByEndpoint).some((untilMs) => untilMs > nowMs);
-    const preferredFresh = (
-      !!state.preferredEndpoint
-      && (state.preferredUpdatedAtMs + ENDPOINT_RUNTIME_PREFERRED_TTL_MS) > nowMs
-    );
-    const recentlyTouched = (state.lastTouchedAtMs + ENDPOINT_RUNTIME_PREFERRED_TTL_MS) > nowMs;
-    if (!hasActiveBlock && !preferredFresh && !recentlyTouched) {
-      endpointRuntimeStates.delete(key);
-    }
+function lastEndpointBlockUntilMs(state: EndpointRuntimeState): number {
+  let untilMs = -Infinity;
+  for (const blockedUntil of Object.values(state.blockedUntilMsByEndpoint)) {
+    if (blockedUntil > untilMs) untilMs = blockedUntil;
+  }
+  return untilMs;
+}
+
+function touchEndpointRuntimeState(state: EndpointRuntimeState, nowMs: number): void {
+  state.lastTouchedAtMs = nowMs;
+  // 批量清理要等访问期限结束。刷新或淘汰旧项后，这个下界可能偏早。
+  nextEndpointSweepMs = Math.min(nextEndpointSweepMs, nowMs + ENDPOINT_RUNTIME_PREFERRED_TTL_MS);
+}
+
+function sweepEndpointRuntimeStates(nowMs: number): void {
+  if (nowMs < nextEndpointSweepMs) return;
+  nextEndpointSweepMs = Infinity;
+  for (const [key, state] of endpointRuntimeStates) {
+    let expiresAt = lastEndpointBlockUntilMs(state);
+    const preferredUntil = state.preferredUpdatedAtMs + ENDPOINT_RUNTIME_PREFERRED_TTL_MS;
+    const touchedUntil = state.lastTouchedAtMs + ENDPOINT_RUNTIME_PREFERRED_TTL_MS;
+    if (state.preferredEndpoint && preferredUntil > expiresAt) expiresAt = preferredUntil;
+    if (touchedUntil > expiresAt) expiresAt = touchedUntil;
+    if (expiresAt > nowMs) nextEndpointSweepMs = Math.min(nextEndpointSweepMs, expiresAt);
+    else endpointRuntimeStates.delete(key);
   }
 }
 
 function enforceEndpointRuntimeStateLimit(): void {
   if (endpointRuntimeStates.size <= MAX_ENDPOINT_RUNTIME_STATES) return;
-
-  const entries = [...endpointRuntimeStates.entries()]
-    .sort((left, right) => left[1].lastTouchedAtMs - right[1].lastTouchedAtMs);
-  const overflowCount = endpointRuntimeStates.size - MAX_ENDPOINT_RUNTIME_STATES;
-  for (const [key] of entries.slice(0, overflowCount)) {
-    endpointRuntimeStates.delete(key);
+  // 每次只增加一项，访问时间相同时保持原有的插入顺序。
+  let oldest: [string, EndpointRuntimeState] | undefined;
+  for (const entry of endpointRuntimeStates) {
+    if (!oldest || entry[1].lastTouchedAtMs < oldest[1].lastTouchedAtMs) oldest = entry;
   }
+  if (oldest) endpointRuntimeStates.delete(oldest[0]);
 }
 
-function getOrCreateEndpointRuntimeState(key: string, nowMs = Date.now()): EndpointRuntimeState {
+function getOrCreateEndpointRuntimeState(key: string, nowMs: number): EndpointRuntimeState {
   sweepEndpointRuntimeStates(nowMs);
-  const existing = endpointRuntimeStates.get(key);
-  if (existing) {
-    existing.lastTouchedAtMs = nowMs;
-    return existing;
+  let state = endpointRuntimeStates.get(key);
+  if (!state) {
+    state = {
+      preferredEndpoint: null,
+      preferredUpdatedAtMs: nowMs,
+      lastTouchedAtMs: nowMs,
+      blockedUntilMsByEndpoint: {},
+    };
+    endpointRuntimeStates.set(key, state);
+    enforceEndpointRuntimeStateLimit();
   }
-
-  const initial: EndpointRuntimeState = {
-    preferredEndpoint: null,
-    preferredUpdatedAtMs: nowMs,
-    lastTouchedAtMs: nowMs,
-    blockedUntilMsByEndpoint: {},
-  };
-  endpointRuntimeStates.set(key, initial);
-  enforceEndpointRuntimeStateLimit();
-  return initial;
-}
-
-function maybeDeleteEndpointRuntimeState(key: string, nowMs = Date.now()): void {
-  const state = endpointRuntimeStates.get(key);
-  if (!state) return;
-
-  const hasActiveBlock = Object.values(state.blockedUntilMsByEndpoint).some((untilMs) => untilMs > nowMs);
-  const preferredFresh = (
-    !!state.preferredEndpoint
-    && (state.preferredUpdatedAtMs + ENDPOINT_RUNTIME_PREFERRED_TTL_MS) > nowMs
-  );
-  if (!hasActiveBlock && !preferredFresh) {
-    endpointRuntimeStates.delete(key);
-  }
+  touchEndpointRuntimeState(state, nowMs);
+  return state;
 }
 
 function inferSuggestedEndpointFromError(
@@ -347,7 +345,6 @@ export function applyUpstreamEndpointRuntimePreference(
   const key = buildEndpointRuntimeStateKey(input, input.capabilityProfile);
   const state = endpointRuntimeStates.get(key);
   if (!state || candidates.length <= 1) return candidates;
-  state.lastTouchedAtMs = nowMs;
 
   const blocked = new Set<UpstreamEndpoint>();
   for (const endpoint of candidates) {
@@ -373,12 +370,17 @@ export function applyUpstreamEndpointRuntimePreference(
     ];
   }
 
-  maybeDeleteEndpointRuntimeState(key, nowMs);
+  if (preferredFresh || lastEndpointBlockUntilMs(state) > nowMs) {
+    touchEndpointRuntimeState(state, nowMs);
+  } else {
+    endpointRuntimeStates.delete(key);
+  }
   return next;
 }
 
 export function resetUpstreamEndpointRuntimeState(): void {
   endpointRuntimeStates.clear();
+  nextEndpointSweepMs = Infinity;
   accountEndpointEvidence.clear();
 }
 

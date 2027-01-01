@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { channelProtocolSupport, readChannelProtocolEvidence } from './channelProtocolSupport.js';
 import {
+  applyUpstreamEndpointRuntimePreference,
+  buildEndpointCapabilityProfile,
   getUpstreamEndpointRuntimeStateSnapshot,
   recordUpstreamEndpointFailure,
   recordUpstreamEndpointSuccess,
@@ -30,6 +32,43 @@ describe('channel protocol support', () => {
     expect(support('new-api', ['messages'])).toBe('unsupported');
     expect(channelProtocolSupport({ platform: 'antigravity' }, 'gemini')).toBe('supported');
     expect(channelProtocolSupport({ platform: 'gemini' }, 'chat')).toBe('supported');
+  });
+
+  function firstEndpoint(siteId: number, nowMs?: number) {
+    return applyUpstreamEndpointRuntimePreference(['chat', 'messages'], {
+      ...messages, siteId, capabilityProfile: buildEndpointCapabilityProfile(messages),
+    }, nowMs)[0];
+  }
+
+  it('容量满时淘汰最久未使用的偏好，访问时间相同则先淘汰最早插入的项', () => {
+    vi.useFakeTimers();
+    const remember = (siteId: number) => recordUpstreamEndpointSuccess({ ...messages, siteId });
+    for (let siteId = 1; siteId <= 512; siteId++) remember(siteId);
+    expect(firstEndpoint(1)).toBe('messages');
+    remember(513);
+    expect(firstEndpoint(1)).toBe('chat');
+
+    vi.advanceTimersByTime(1);
+    expect(firstEndpoint(2)).toBe('messages');
+    remember(514);
+    expect(firstEndpoint(2)).toBe('messages');
+    expect(firstEndpoint(3)).toBe('chat');
+  });
+
+  it('回拨时钟后按最近一次选路时间清理，已清理的偏好不会恢复', () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const hour = 3600_000;
+    const other = { ...messages, siteId: 22 };
+    recordUpstreamEndpointSuccess(messages);
+    expect(firstEndpoint(messages.siteId, start + 2 * hour)).toBe('messages');
+    vi.setSystemTime(start + 24 * hour);
+    recordUpstreamEndpointSuccess(other);
+
+    expect(firstEndpoint(messages.siteId, start + hour)).toBe('messages');
+    vi.setSystemTime(start + 25 * hour);
+    recordUpstreamEndpointSuccess(other);
+    expect(firstEndpoint(messages.siteId, start + hour)).toBe('chat');
   });
 
   it('shares actual Messages results across clients without sharing routing preferences', () => {
