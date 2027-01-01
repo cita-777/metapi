@@ -1,5 +1,6 @@
 import { and, eq, inArray, or } from 'drizzle-orm';
 import { batchIdSchema, distinctBatchItems } from '../../shared/batchWrite.js';
+import type { ChannelCreate, ChannelUpdate } from '../../shared/routingManagement.js';
 import { schema } from '../db/index.js';
 import { forUpdate } from '../db/dialectQueries.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
@@ -11,19 +12,6 @@ import {
 } from './routeWriteTransaction.js';
 import { matchesTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
 import { normalizeModelAlias, resolveMappedModel } from './routeModelMatching.js';
-
-export type ChannelPatch = {
-  tokenId?: number | null;
-  sourceModel?: string | null;
-  priority?: number;
-  sortOrder?: number;
-  weight?: number;
-  enabled?: boolean;
-  expectedIdentityRevision?: number;
-};
-export type ChannelUpdate = ChannelPatch & { id: number; expectedRouteId?: number };
-/** 新通道没有数据库 ID，请求中用正整数标识草稿行。同一账号可以添加多个来源模型。 */
-export type ChannelCreate = ChannelPatch & { id: number; accountId: number };
 
 async function lockChannels(tx: RouteTx, ids: number[], byRoute = false) {
   const { routeChannels } = schema;
@@ -68,7 +56,7 @@ async function lockChannelOwners(tx: RouteTx, accountIds: number[], requestedTok
     }
   }
 
-  return (route: RouteRow, accountId: number, patch: ChannelPatch, existing?: ChannelRow) => {
+  return (route: RouteRow, accountId: number, patch: ChannelCreate | ChannelUpdate, existing?: ChannelRow) => {
     const owner = owners.get(accountId);
     if (!owner) return { reason: 'accountNotFound' } as const;
     if (patch.expectedIdentityRevision !== undefined && patch.expectedIdentityRevision !== owner.identityRevision) {
