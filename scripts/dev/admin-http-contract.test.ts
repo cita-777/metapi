@@ -100,7 +100,7 @@ describe('管理脚本 HTTP 契约', () => {
       result.id = "7";
     `;
     const file = 'admin-http-test.ts';
-    const options = { strict: true, noEmit: true, types: [], target: ts.ScriptTarget.ES2022 };
+    const options = { strict: true, noEmit: true, types: [], target: ts.ScriptTarget.ES2022, lib: ['lib.es2022.d.ts'] };
     const host = ts.createCompilerHost(options);
     const original = host.getSourceFile;
     host.getSourceFile = (name, ...args) => name === file ? ts.createSourceFile(file, source, options.target, true) : original(name, ...args);
