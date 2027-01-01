@@ -41,6 +41,37 @@ describe('proxyChannelCoordinator', () => {
     expect(proxyChannelCoordinator.getStickyChannelId(key)).toBeNull();
   });
 
+  it('重绑只延长当前会话，旧通道的清理不影响新绑定', () => {
+    const start = Date.now();
+    proxyChannelCoordinator.bindStickyChannel('a', 1);
+    proxyChannelCoordinator.bindStickyChannel('b', 2);
+    vi.setSystemTime(start + 1_000);
+    proxyChannelCoordinator.bindStickyChannel('a', 3);
+    proxyChannelCoordinator.clearStickyChannel('a', 1);
+
+    expect(proxyChannelCoordinator.getStickyChannelId('a', start + 31_000)).toBe(3);
+    // 检查 a 时已过期的 b，不能因随后回拨时钟而恢复。
+    expect(proxyChannelCoordinator.getStickyChannelId('b', start)).toBeNull();
+    expect(proxyChannelCoordinator.getStickyChannelId('a', start + 32_000)).toBeNull();
+  });
+
+  it('缩短 TTL 和回拨时钟后，各绑定仍按写入时的期限过期', () => {
+    const start = Date.now();
+    config.proxyStickySessionTtlMs = 60_000;
+    proxyChannelCoordinator.bindStickyChannel('long', 1);
+    config.proxyStickySessionTtlMs = 30_000;
+    proxyChannelCoordinator.bindStickyChannel('short', 2);
+    vi.setSystemTime(start - 1_000);
+    proxyChannelCoordinator.bindStickyChannel('earlier', 3);
+
+    expect(proxyChannelCoordinator.getStickyChannelId('long', start + 29_000)).toBe(1);
+    expect(proxyChannelCoordinator.getStickyChannelId('earlier', start)).toBeNull();
+    expect(proxyChannelCoordinator.getStickyChannelId('short', start + 29_999)).toBe(2);
+    expect(proxyChannelCoordinator.getStickyChannelId('short', start + 30_000)).toBeNull();
+    expect(proxyChannelCoordinator.getStickyChannelId('long', start + 59_999)).toBe(1);
+    expect(proxyChannelCoordinator.getStickyChannelId('long', start + 60_000)).toBeNull();
+  });
+
   it('stores sticky bindings for API key channels without requiring account session credentials', () => {
     const key = proxyChannelCoordinator.buildStickySessionKey({
       clientKind: 'codex',

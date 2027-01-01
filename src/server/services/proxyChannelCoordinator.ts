@@ -69,6 +69,9 @@ type AcquireProxySiteLeaseResult =
   | { status: 'timeout'; waitMs: number; scope: 'site' };
 
 const stickySessionBindings = new Map<string, StickyEntry>();
+// 删除或重绑后这个下界可能偏早，最多让下一次检查提前。
+let nextStickyExpiryMs = Infinity;
+let lastOrderedExpiryMs: number | undefined = -Infinity;
 const channelRuntimeStates = new Map<number, ChannelRuntimeState>();
 const siteRuntimeStates = new Map<number, SiteRuntimeState>();
 let nextLeaseId = 1;
@@ -81,10 +84,27 @@ type SessionScopedChannelInput =
     oauthProvider?: string | null;
   };
 
+function trackStickyExpiry(expiresAtMs: number): void {
+  nextStickyExpiryMs = Math.min(nextStickyExpiryMs, expiresAtMs);
+  if (lastOrderedExpiryMs !== undefined) {
+    lastOrderedExpiryMs = expiresAtMs >= lastOrderedExpiryMs ? expiresAtMs : undefined;
+  }
+}
+
 function cleanupExpiredStickyBindings(nowMs = Date.now()): void {
-  for (const [key, entry] of stickySessionBindings.entries()) {
-    if (entry.expiresAtMs <= nowMs) {
+  if (nowMs < nextStickyExpiryMs) return;
+  // 通常按写入顺序过期。时钟回拨或缩短 TTL 导致乱序时，扫完剩余绑定并重新判断顺序。
+  const ordered = lastOrderedExpiryMs !== undefined;
+  nextStickyExpiryMs = Infinity;
+  if (!ordered) lastOrderedExpiryMs = -Infinity;
+  for (const [key, { expiresAtMs }] of stickySessionBindings) {
+    if (expiresAtMs <= nowMs) {
       stickySessionBindings.delete(key);
+    } else if (ordered) {
+      nextStickyExpiryMs = expiresAtMs;
+      break;
+    } else {
+      trackStickyExpiry(expiresAtMs);
     }
   }
 }
@@ -215,10 +235,10 @@ class ProxyChannelCoordinator {
     const normalizedKey = stickySessionKey?.trim();
     if (!normalizedKey || !Number.isFinite(channelId) || channelId <= 0) return;
     cleanupExpiredStickyBindings();
-    stickySessionBindings.set(normalizedKey, {
-      channelId: Math.trunc(channelId),
-      expiresAtMs: Date.now() + getStickySessionTtlMs(),
-    });
+    const expiresAtMs = Date.now() + getStickySessionTtlMs();
+    stickySessionBindings.delete(normalizedKey);
+    stickySessionBindings.set(normalizedKey, { channelId: Math.trunc(channelId), expiresAtMs });
+    trackStickyExpiry(expiresAtMs);
   }
 
   clearStickyChannel(stickySessionKey?: string | null, channelId?: number | null): void {
@@ -558,6 +578,8 @@ class ProxyChannelCoordinator {
 
 export function resetProxyChannelCoordinatorState(): void {
   stickySessionBindings.clear();
+  nextStickyExpiryMs = Infinity;
+  lastOrderedExpiryMs = -Infinity;
   channelRuntimeStates.clear();
   siteRuntimeStates.clear();
   nextLeaseId = 1;
