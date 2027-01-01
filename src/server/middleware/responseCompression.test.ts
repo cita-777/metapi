@@ -8,7 +8,7 @@ import { join, sep } from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import { brotliCompress, brotliDecompress, gunzip } from 'node:zlib';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { isApiPath, isProxyApiPath, normalizeRequestPath } from './apiPath.js';
 import { responseCompressionHook } from './responseCompression.js';
 
@@ -27,6 +27,20 @@ async function decode(payload: Buffer, encoding: unknown): Promise<Buffer> {
   if (encoding === 'br') return promisify(brotliDecompress)(payload);
   if (encoding === 'gzip') return promisify(gunzip)(payload);
   return payload;
+}
+
+function observeCompression(app: FastifyInstance) {
+  let completion: { synchronous: boolean; body: unknown } | undefined;
+  app.addHook('onSend', function (request, reply, payload, done) {
+    let returned = false;
+    responseCompressionHook.call(this, request, reply, payload, (error?: Error | null, result?: unknown) => {
+      completion = { synchronous: !returned, body: result };
+      if (error) done(error);
+      else done(null, result);
+    });
+    returned = true;
+  });
+  return () => completion;
 }
 
 describe('root response compression', () => {
@@ -282,19 +296,22 @@ describe('root response compression', () => {
     expect(range.rawPayload).toEqual(Buffer.from(assets['app.js']).subarray(0, 2048));
   });
 
+  it.each(['br', 'gzip'])('completes buffered %s compression asynchronously', async (encoding) => {
+    const api = Fastify();
+    onTestFinished(() => api.close());
+    const completion = observeCompression(api);
+    api.get('/api/json', async () => jsonBody);
+
+    const response = await api.inject({ url: '/api/json', headers: { 'accept-encoding': encoding } });
+    expect(completion()?.synchronous).toBe(false);
+    expect(response.headers['content-encoding']).toBe(encoding);
+    expect(await decode(response.rawPayload, encoding)).toEqual(jsonBytes);
+  });
+
   it('delivers the first proxy chunk before the source ends and passes the stream through synchronously', async () => {
     const proxyApp = Fastify();
     const source = new PassThrough();
-    let passedSynchronously = false;
-    proxyApp.addHook('onSend', function (request, reply, payload, done) {
-      let returned = false;
-      responseCompressionHook.call(this, request, reply, payload, (error?: Error | null, result?: unknown) => {
-        passedSynchronously = !returned && result === source;
-        if (error) done(error);
-        else done(null, result);
-      });
-      returned = true;
-    });
+    const completion = observeCompression(proxyApp);
     proxyApp.get('/v1/stream', async (_request, reply) => {
       reply.type('application/json').send(source);
       source.write('first chunk');
@@ -306,7 +323,8 @@ describe('root response compression', () => {
       const first = await output.next();
       expect(first.value.toString()).toBe('first chunk');
       expect(source.writableEnded).toBe(false);
-      expect(passedSynchronously).toBe(true);
+      expect(completion()?.synchronous).toBe(true);
+      expect(completion()?.body).toBe(source);
       expect(response.headers['content-encoding']).toBeUndefined();
       source.end('last chunk');
       expect((await output.next()).value.toString()).toBe('last chunk');

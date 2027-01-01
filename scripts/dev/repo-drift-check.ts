@@ -9,18 +9,22 @@ function checkImports(file: string, source: string, report: (pos: number, messag
   const transformer = file.startsWith('src/server/transformers/');
   const core = file.startsWith('src/server/proxy-core/');
   const route = file.startsWith('src/server/routes/proxy/');
+  const compression = file === 'src/server/middleware/responseCompression.ts';
   const update = [
     'src/server/trpc/operations.ts',
     'src/server/trpc/operationServices.ts',
     'src/server/services/updateCenterCommandService.ts',
   ].includes(file);
-  if (!transformer && !core && !route && !update && !source.includes('mock-release')) return;
+  if (!transformer && !core && !route && !compression && !update && !source.includes('mock-release')) return;
   for (const { fileName: name, pos } of ts.preProcessFile(source, true, true).importedFiles) {
     if (transformer && /^(?:fastify(?:\/|$))|(?:^|[/@])(?:routes\/|services\/(?:oauth(?:\/|$)|tokenRouter(?:\.[cm]?[jt]s)?$)|executors\/runtimeExecutor(?:\.[cm]?[jt]s)?$)/.test(name)) {
       report(pos, '协议转换不能依赖路由、请求分发、鉴权或选路');
     }
     if (core && /(?:^|[/@])routes\/proxy\//.test(name)) {
       report(pos, '代理核心不能反向依赖 HTTP 路由');
+    }
+    if (compression && /(?:^|[/@])(?:routes|proxy-core)\//.test(name)) {
+      report(pos, '响应压缩不能依赖路由或代理核心');
     }
     if (route && /\/(chat|responses|router)\.ts$/.test(file) && /(?:^|[/@])transformers\//.test(name)) {
       report(pos, '代理路由应经由 surface 处理协议转换');
@@ -38,12 +42,16 @@ function checkCalls(file: string, source: string, report: (pos: number, message:
   const surface = file.startsWith('src/server/proxy-core/surfaces/');
   const lock = file === 'scripts/runtime/runtime-state-async.mjs';
   const accounting = /^src\/server\/routes\/proxy\/(completions|embeddings|images|search|videos)\.ts$/.test(file);
-  if (!lock && !file.startsWith('src/server/')) return;
-  if (!surface && !lock && !accounting && !/\b(returning|lastInsertRowid)\b/.test(source)) return;
+  const database = file.startsWith('src/server/') && /\b(returning|lastInsertRowid)\b/.test(source);
+  const trailingSlashes = String.raw`/\/+$/`;
+  if (!surface && !lock && !accounting && !database && !source.includes(trailingSlashes)) return;
   const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
   function visit(node: ts.Node) {
+    if (ts.isRegularExpressionLiteral(node) && node.text.startsWith(trailingSlashes)) {
+      report(node.getStart(), '清理 URL 尾斜杠请用线性扫描的 stripTrailingSlashes');
+    }
     if (ts.isIdentifier(node)) {
-      if (node.text === 'lastInsertRowid' && !file.startsWith('src/server/db/')) {
+      if (database && node.text === 'lastInsertRowid' && !file.startsWith('src/server/db/')) {
         report(node.getStart(), '请在数据库层处理 SQLite 的插入 ID');
       }
       if (accounting && /^(insertProxyLog|composeProxyLogMessage|resolveProxyLogBilling|estimateProxyCost|recordDownstreamCostUsage|tokenRouter)$/.test(node.text)) {
@@ -61,7 +69,7 @@ function checkCalls(file: string, source: string, report: (pos: number, message:
       }
       if (ts.isPropertyAccessExpression(call)) {
         const method = call.name.text;
-        if (method === 'returning') report(call.getStart(), 'returning() 不能跨数据库使用');
+        if (database && method === 'returning') report(call.getStart(), 'returning() 不能跨数据库使用');
         if (surface && method === 'text') report(call.getStart(), '使用 readRuntimeResponseText 处理上游解压和中断');
       }
     }
