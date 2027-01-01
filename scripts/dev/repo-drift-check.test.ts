@@ -20,13 +20,23 @@ it('定位跨层依赖，包括多行导入、再导出和动态导入', () => {
     'src/server/transformers/a.ts': "export { a } from '../../routes/a.js';",
     'src/server/transformers/b.ts': "const x = import('../services/oauth/service.js')",
     'src/server/proxy-core/c.ts': "import {\n  a\n} from '../routes/proxy/a.js';",
+    'src/server/middleware/responseCompression.ts': "import '../proxy-core/api.js';",
     'src/server/routes/proxy/chat.ts': "import '../../transformers/a.js';",
     'src/server/trpc/operations.ts': "import 'node:fs/promises';",
     'src/desktop/main.ts': "import '../../test/fixtures/mock-release/client.js';",
   })).toEqual([
-    'src/desktop/main.ts:1', 'src/server/proxy-core/c.ts:3', 'src/server/routes/proxy/chat.ts:1',
+    'src/desktop/main.ts:1', 'src/server/middleware/responseCompression.ts:1',
+    'src/server/proxy-core/c.ts:3', 'src/server/routes/proxy/chat.ts:1',
     'src/server/transformers/a.ts:1', 'src/server/transformers/b.ts:1', 'src/server/trpc/operations.ts:1',
   ]);
+});
+
+it('只报告实际使用的尾斜杠正则，允许注释和示例文本', () => {
+  expect(scan({
+    'src/shared/url.js': String.raw`// /\/+$/
+const example = "/\/+$/"`,
+    'src/web/value.ts': String.raw`url.replace(/\/+$/g, '')`,
+  })).toEqual(['src/web/value.ts:1']);
 });
 
 it('检查方言、代理记账、响应读取和异步锁', () => {
