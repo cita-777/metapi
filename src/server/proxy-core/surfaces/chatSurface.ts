@@ -1,3 +1,4 @@
+import { startConversationRouting } from './conversationRouting.js';
 import { createConversationAttemptLog } from './conversationAttemptLog.js';
 import { usesPlainApiKey } from '../originalContent.js';
 import { decideOriginalResponse, originalJsonFailure, responseDebugDecision, sendOriginalJson } from '../originalResponse.js';
@@ -12,7 +13,6 @@ import {
   acquireConversationChannelLease,
   handleConversationFailure,
   handleDetectedConversationFailure,
-  handleUnavailableConversationChannel,
   type ConversationFailure,
 } from './conversationFailure.js';
 import type { FastifyRequest, FastifyReply } from 'fastify';
@@ -53,7 +53,6 @@ import { summarizeConversationFileInputsInOpenAiBody } from '../capabilities/con
 import { fetchWithObservedFirstByte, getObservedResponseMeta } from '../firstByteTimeout.js';
 import { getRuntimeResponseReader, readRuntimeResponseText } from '../executors/types.js';
 import { detectDownstreamClientContext } from '../downstreamClientContext.js';
-import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
 import { shouldAbortSameSiteEndpointFallback } from '../../services/proxyRetryPolicy.js';
 import { applyOpenAiServiceTierPolicy, type ServiceTierPolicyResult } from '../serviceTierPolicy.js';
 import { maybeHandleWebSearchOnlySimulation } from '../webSearchSimulation.js';
@@ -61,32 +60,22 @@ import {
   bindSurfaceStickyChannel,
   getExpectedChatChoices,
   handleSurfaceStreamReadError,
-  buildSurfaceStickySessionKey,
   clearSurfaceStickyChannel,
-  createSurfaceFailureToolkit,
   createSurfaceDispatchRequest,
-  getSurfaceStickyPreferredChannelId,
   recordSurfaceSuccess,
-  selectSurfaceChannelForAttempt,
   SurfaceEndpointError,
   trySurfaceOauthRefreshRecovery,
 } from './sharedSurface.js';
-import {
-  buildSurfaceProviderHeaders,
-  createSurfaceDebugFinalizers,
-} from './surfaceRequestContext.js';
+import { buildSurfaceProviderHeaders } from './surfaceRequestContext.js';
 import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
 import {
   buildSurfaceProxyDebugResponseHeaders,
   safeInsertSurfaceProxyDebugAttempt,
   safeUpdateSurfaceProxyDebugCandidates,
-  safeUpdateSurfaceProxyDebugSelection,
-  startSurfaceProxyDebugTrace,
 } from '../../services/proxyDebugTraceRuntime.js';
 import {
   withConversationProtocol,
   canRetryChannelSelection,
-  getTesterForcedChannelId,
 } from '../channelSelection.js';
 
 class ServiceTierBlockedError extends SiteApiEndpointRequestError {
@@ -147,10 +136,6 @@ export async function handleChatSurfaceRequest(
     if (handledSearch) return;
   }
   if (!await ensureModelAllowedForDownstreamKey(request, reply, requestedModel)) return;
-  const forcedChannelId = getTesterForcedChannelId({
-    headers: request.headers as Record<string, unknown>,
-    clientIp: request.ip,
-  });
   const owner = getProxyResourceOwner(request);
   let resolvedOpenAiBody = upstreamBody;
   if (owner) {
@@ -181,78 +166,20 @@ export async function handleChatSurfaceRequest(
     requestedModel,
     proxyToken: getProxyAuthContext(request)?.token || null,
   });
-  const downstreamApiKeyId = getProxyAuthContext(request)?.keyId ?? null;
-  const maxRetries = getProxyMaxChannelRetries();
-  const failureToolkit = createSurfaceFailureToolkit({
-    downstreamResponse: reply.raw,
-    warningScope: 'chat',
-    downstreamPath,
-    maxRetries,
-    clientContext,
-    downstreamApiKeyId,
+  const {
+    forcedChannelId, maxRetries, failureToolkit, stickySessionKey, debugTrace,
+    finalizeDebugFailure, finalizeDebugSuccess, selectChannel,
+  } = await startConversationRouting({
+    request, downstreamPath, requestedModel, clientContext, downstreamPolicy, requestStartedAtMs,
+    downstreamResponse: reply.raw, warningScope: 'chat', isStream, debugBody: request.body,
   });
-  const stickySessionKey = buildSurfaceStickySessionKey({
-    clientContext,
-    requestedModel,
-    downstreamPath,
-    downstreamApiKeyId,
-  });
-  const debugTrace = await startSurfaceProxyDebugTrace({
-    downstreamPath,
-    clientKind: clientContext.clientKind,
-    sessionId: clientContext.sessionId || null,
-    traceHint: clientContext.traceHint || null,
-    requestedModel,
-    downstreamApiKeyId,
-    requestHeaders: request.headers as Record<string, unknown>,
-    requestBody: request.body,
-  });
-  const { finalizeDebugFailure, finalizeDebugSuccess } = createSurfaceDebugFinalizers(debugTrace);
-
-  const excludeChannelIds: number[] = [];
   let retryCount = 0;
-  // 换通道重试耗尽且无剩余可用通道时，保留最近一次真实上游失败，避免退化成通用的无通道 503。
   let lastRetryFailure: ConversationFailure | null = null;
 
   while (retryCount <= maxRetries) {
-    const stickyPreferredChannelId = retryCount === 0 && forcedChannelId === null
-      ? getSurfaceStickyPreferredChannelId(stickySessionKey)
-      : null;
-    const selected = await selectSurfaceChannelForAttempt({
-      requestedModel,
-      downstreamPolicy,
-      excludeChannelIds,
-      retryCount,
-      stickySessionKey,
-      forcedChannelId,
-    });
-
-    if (!selected) {
-      const failure = await handleUnavailableConversationChannel({
-        warningScope: 'chat', modelRequested: requestedModel, downstreamPath, retryCount, requestStartedAtMs,
-        isStream, clientContext, downstreamApiKeyId,
-        forcedChannelId, protocolRouting: downstreamPolicy.protocolRouting, previous: lastRetryFailure,
-      });
-      await finalizeDebugFailure(failure.status, failure.payload, failure.upstreamPath ?? null);
-      return reply.code(failure.status).send(failure.payload);
-    }
-
-    excludeChannelIds.push(selected.channel.id);
-    await safeUpdateSurfaceProxyDebugSelection(debugTrace, {
-      stickySessionKey,
-      stickyHitChannelId: (
-        stickyPreferredChannelId && stickyPreferredChannelId === selected.channel.id
-          ? stickyPreferredChannelId
-          : null
-      ),
-      selectedChannelId: selected.channel.id,
-      selectedRouteId: selected.channel.routeId,
-      selectedAccountId: selected.account.id,
-      selectedSiteId: selected.site.id,
-      selectedSitePlatform: selected.site.platform,
-    });
-
-    const modelName = selected.actualModel || requestedModel;
+    const choice = await selectChannel({ retryCount, previous: lastRetryFailure });
+    if (choice.failure) return reply.code(choice.failure.status).send(choice.failure.payload);
+    const { selected, modelName, stickyPreferredChannelId } = choice;
     const oauth = getOauthInfoFromAccount(selected.account);
     const preserveChat = downstreamFormat === 'openai' && selected.site.preserveOriginalContent
       && usesPlainApiKey(selected);
@@ -760,78 +687,20 @@ export async function handleClaudeCountTokensSurfaceRequest(
     body: rawBody,
   });
   const downstreamPolicy = withConversationProtocol(getDownstreamRoutingPolicy(request), 'messages');
-  const forcedChannelId = getTesterForcedChannelId({
-    headers: request.headers as Record<string, unknown>,
-    clientIp: request.ip,
+  const {
+    forcedChannelId, maxRetries, failureToolkit, stickySessionKey, debugTrace,
+    finalizeDebugFailure, finalizeDebugSuccess, selectChannel,
+  } = await startConversationRouting({
+    request, downstreamPath, requestedModel, clientContext, downstreamPolicy, requestStartedAtMs,
+    warningScope: 'chat', isStream: false, debugBody: rawBody,
   });
-  const downstreamApiKeyId = getProxyAuthContext(request)?.keyId ?? null;
-  const maxRetries = getProxyMaxChannelRetries();
-  const failureToolkit = createSurfaceFailureToolkit({
-    warningScope: 'chat',
-    downstreamPath,
-    maxRetries,
-    clientContext,
-    downstreamApiKeyId,
-  });
-  const stickySessionKey = buildSurfaceStickySessionKey({
-    clientContext,
-    requestedModel,
-    downstreamPath,
-    downstreamApiKeyId,
-  });
-  const debugTrace = await startSurfaceProxyDebugTrace({
-    downstreamPath,
-    clientKind: clientContext.clientKind,
-    sessionId: clientContext.sessionId || null,
-    traceHint: clientContext.traceHint || null,
-    requestedModel,
-    downstreamApiKeyId,
-    requestHeaders: request.headers as Record<string, unknown>,
-    requestBody: rawBody,
-  });
-  const { finalizeDebugFailure, finalizeDebugSuccess } = createSurfaceDebugFinalizers(debugTrace);
-  const excludeChannelIds: number[] = [];
   let retryCount = 0;
   let unloggedAttempts = 0;
 
   while (retryCount <= maxRetries) {
-    const stickyPreferredChannelId = retryCount === 0 && forcedChannelId === null
-      ? getSurfaceStickyPreferredChannelId(stickySessionKey)
-      : null;
-    const selected = await selectSurfaceChannelForAttempt({
-      requestedModel,
-      downstreamPolicy,
-      excludeChannelIds,
-      retryCount,
-      stickySessionKey,
-      forcedChannelId,
-    });
-
-    if (!selected) {
-      const failure = await handleUnavailableConversationChannel({
-        warningScope: 'chat', modelRequested: requestedModel, downstreamPath, retryCount, requestStartedAtMs,
-        isStream: false, unloggedAttempts, clientContext, downstreamApiKeyId,
-        forcedChannelId, protocolRouting: downstreamPolicy.protocolRouting,
-      });
-      await finalizeDebugFailure(failure.status, failure.payload, failure.upstreamPath ?? null);
-      return reply.code(failure.status).send(failure.payload);
-    }
-
-    excludeChannelIds.push(selected.channel.id);
-    await safeUpdateSurfaceProxyDebugSelection(debugTrace, {
-      stickySessionKey,
-      stickyHitChannelId: (
-        stickyPreferredChannelId && stickyPreferredChannelId === selected.channel.id
-          ? stickyPreferredChannelId
-          : null
-      ),
-      selectedChannelId: selected.channel.id,
-      selectedRouteId: selected.channel.routeId,
-      selectedAccountId: selected.account.id,
-      selectedSiteId: selected.site.id,
-      selectedSitePlatform: selected.site.platform,
-    });
-    const modelName = selected.actualModel || requestedModel;
+    const choice = await selectChannel({ retryCount, unloggedAttempts });
+    if (choice.failure) return reply.code(choice.failure.status).send(choice.failure.payload);
+    const { selected, modelName, stickyPreferredChannelId } = choice;
     const endpointRuntimeContext = {
       siteId: selected.site.id,
       modelName,

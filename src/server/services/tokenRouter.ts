@@ -116,7 +116,7 @@ function evaluateProtocolSupport(
   return { support, states };
 }
 
-interface SelectedChannel {
+export interface SelectedChannel {
   protocolSupport?: ProtocolSupport;
   sourceSnapshot: ProxySourceSnapshot;
   channel: typeof schema.routeChannels.$inferSelect;

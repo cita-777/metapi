@@ -25,8 +25,7 @@ import {
 export { writeNoChannelProxyLog, type NoChannelProxyLog };
 import { resolveChannelProxyUrl, withSiteRecordProxyRequestInit } from '../../services/siteProxy.js';
 import type { SiteProxyConfigLike } from '../../services/siteProxy.js';
-import { tokenRouter } from '../../services/tokenRouter.js';
-import type { DownstreamRoutingPolicy } from '../../services/downstreamPolicyTypes.js';
+import { tokenRouter, type SelectedChannel } from '../../services/tokenRouter.js';
 import { reportProxyAllFailed, reportTokenExpired } from '../../services/alertService.js';
 import { isTokenExpiredError } from '../../services/alertRules.js';
 import { shouldRetryProxyRequest } from '../../services/proxyRetryPolicy.js';
@@ -40,9 +39,7 @@ import { refreshOauthAccessTokenSingleflight } from '../../services/oauth/refres
 import { proxyChannelCoordinator } from '../../services/proxyChannelCoordinator.js';
 import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
 import { readRuntimeResponseText } from '../executors/types.js';
-import { selectProxyChannelForAttempt } from '../channelSelection.js';
 
-type SelectedChannel = Awaited<ReturnType<typeof tokenRouter.selectChannel>>;
 type SurfaceWarningScope = 'chat' | 'responses' | 'rerank';
 
 type SurfaceSelectedChannel = {
@@ -110,17 +107,6 @@ export function getExpectedChatChoices({ body }: Pick<BuiltEndpointRequest, 'bod
   return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : 1;
 }
 
-export async function selectSurfaceChannelForAttempt(input: {
-  requestedModel: string;
-  downstreamPolicy: DownstreamRoutingPolicy;
-  excludeChannelIds: number[];
-  retryCount: number;
-  stickySessionKey?: string | null;
-  forcedChannelId?: number | null;
-}): Promise<SelectedChannel> {
-  return await selectProxyChannelForAttempt(input);
-}
-
 export function buildSurfaceStickySessionKey(input: {
   clientContext?: DownstreamClientContext | null;
   requestedModel: string;
@@ -134,11 +120,6 @@ export function buildSurfaceStickySessionKey(input: {
     downstreamPath: input.downstreamPath,
     downstreamApiKeyId: input.downstreamApiKeyId,
   });
-}
-
-export function getSurfaceStickyPreferredChannelId(stickySessionKey?: string | null): number | null {
-  if (!stickySessionKey) return null;
-  return proxyChannelCoordinator.getStickyChannelId(stickySessionKey);
 }
 
 export function bindSurfaceStickyChannel(input: {
@@ -351,7 +332,7 @@ export function handleSurfaceStreamReadError(error: unknown, headersSent: boolea
 }
 
 export type DirectAttempt = {
-  selected: NonNullable<SelectedChannel>;
+  selected: SelectedChannel;
   requestedModel: string;
   modelName: string;
   request: FastifyRequest;

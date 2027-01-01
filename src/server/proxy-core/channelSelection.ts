@@ -4,9 +4,7 @@ import { proxyChannelCoordinator } from '../services/proxyChannelCoordinator.js'
 import { canRetryProxyChannel } from '../services/proxyChannelRetry.js';
 import type { DownstreamRoutingPolicy, ProtocolRequestConstraints, ProtocolRouting } from '../services/downstreamPolicyTypes.js';
 import { readProtocolRoutingMode } from '../services/channelProtocolSupport.js';
-import { tokenRouter } from '../services/tokenRouter.js';
-
-type SelectedChannel = Awaited<ReturnType<typeof tokenRouter.selectChannel>>;
+import { tokenRouter, type SelectedChannel } from '../services/tokenRouter.js';
 
 export function withConversationProtocol(
   policy: DownstreamRoutingPolicy,
@@ -114,13 +112,13 @@ export async function selectProxyChannelForAttempt(input: {
   stickySessionKey?: string | null;
   forcedChannelId?: number | null;
   refreshOnMiss?: boolean;
-}): Promise<SelectedChannel> {
+}): Promise<{ selected: SelectedChannel | null; stickyPreferredChannelId: number | null }> {
   throwIfRequestTerminated();
   const mode = input.downstreamPolicy.protocolRouting?.mode ?? 'default';
   const canRefresh = mode === 'default' && input.refreshOnMiss !== false;
   const normalizedForcedChannelId = normalizeForcedChannelId(input.forcedChannelId);
   if (normalizedForcedChannelId !== null) {
-    if (input.retryCount > 0) return null;
+    if (input.retryCount > 0) return { selected: null, stickyPreferredChannelId: null };
     const forced = await tokenRouter.selectPreferredChannel(
       input.requestedModel,
       normalizedForcedChannelId,
@@ -129,10 +127,10 @@ export async function selectProxyChannelForAttempt(input: {
       { forced: true },
     );
     throwIfRequestTerminated();
-    return forced;
+    return { selected: forced, stickyPreferredChannelId: null };
   }
 
-  let selected: SelectedChannel = null;
+  let selected: SelectedChannel | null = null;
   let refreshedRoutes = false;
 
   const refreshRoutesForFirstAttempt = async (): Promise<boolean> => {
@@ -147,12 +145,13 @@ export async function selectProxyChannelForAttempt(input: {
     }
   };
 
+  let stickyPreferredChannelId: number | null = null;
   if (input.retryCount === 0 && input.stickySessionKey) {
-    const preferredChannelId = proxyChannelCoordinator.getStickyChannelId(input.stickySessionKey);
-    if (preferredChannelId && !input.excludeChannelIds.includes(preferredChannelId)) {
+    stickyPreferredChannelId = proxyChannelCoordinator.getStickyChannelId(input.stickySessionKey);
+    if (stickyPreferredChannelId && !input.excludeChannelIds.includes(stickyPreferredChannelId)) {
       selected = await tokenRouter.selectPreferredChannel(
         input.requestedModel,
-        preferredChannelId,
+        stickyPreferredChannelId,
         input.downstreamPolicy,
         input.excludeChannelIds,
       );
@@ -160,12 +159,12 @@ export async function selectProxyChannelForAttempt(input: {
         const refreshSucceeded = await refreshRoutesForFirstAttempt();
         selected = await tokenRouter.selectPreferredChannel(
           input.requestedModel,
-          preferredChannelId,
+          stickyPreferredChannelId,
           input.downstreamPolicy,
           input.excludeChannelIds,
         );
         if (!selected && refreshSucceeded) {
-          proxyChannelCoordinator.clearStickyChannel(input.stickySessionKey, preferredChannelId);
+          proxyChannelCoordinator.clearStickyChannel(input.stickySessionKey, stickyPreferredChannelId);
         }
       }
     }
@@ -187,5 +186,5 @@ export async function selectProxyChannelForAttempt(input: {
   }
 
   throwIfRequestTerminated();
-  return selected;
+  return { selected, stickyPreferredChannelId };
 }

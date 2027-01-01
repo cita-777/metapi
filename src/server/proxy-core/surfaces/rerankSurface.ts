@@ -10,7 +10,6 @@ import {
   createSurfaceFailureToolkit,
   getSurfaceRequestFailure,
   recordSurfaceSuccess,
-  selectSurfaceChannelForAttempt,
   writeNoChannelProxyLog,
 } from './sharedSurface.js';
 import { detectDownstreamClientContext } from '../downstreamClientContext.js';
@@ -18,6 +17,7 @@ import {
   buildForcedChannelUnavailableMessage,
   canRetryChannelSelection,
   getTesterForcedChannelId,
+  selectProxyChannelForAttempt,
 } from '../channelSelection.js';
 import { executeEndpointFlow } from '../orchestration/endpointFlow.js';
 import { runProxyBestEffort } from '../proxyAccounting.js';
@@ -62,7 +62,7 @@ export async function handleRerankSurfaceRequest(
   let retryCount = 0;
 
   while (retryCount <= maxRetries) {
-    const selected = await selectSurfaceChannelForAttempt({
+    const { selected } = await selectProxyChannelForAttempt({
       requestedModel,
       downstreamPolicy,
       excludeChannelIds,

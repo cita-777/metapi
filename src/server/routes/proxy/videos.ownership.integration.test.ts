@@ -15,11 +15,14 @@ const UPSTREAM_BASE_URL = 'https://upstream.example.com';
 vi.mock('../../proxy-core/channelSelection.js', async (load) => ({
   ...await load<typeof import('../../proxy-core/channelSelection.js')>(),
   selectProxyChannelForAttempt: async () => ({
-    site: { id: 44, url: UPSTREAM_BASE_URL, platform: 'openai' },
-    account: { id: 33 },
-    channel: { id: 11 },
-    tokenValue: 'test-upstream-channel',
-    actualModel: 'sora-2',
+    selected: {
+      site: { id: 44, url: UPSTREAM_BASE_URL, platform: 'openai' },
+      account: { id: 33 },
+      channel: { id: 11 },
+      tokenValue: 'test-upstream-channel',
+      actualModel: 'sora-2',
+    },
+    stickyPreferredChannelId: null,
   }),
 }));
 

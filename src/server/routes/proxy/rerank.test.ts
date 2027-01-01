@@ -15,7 +15,7 @@ vi.mock('../../proxy-core/channelSelection.js', () => ({
   buildForcedChannelUnavailableMessage: () => 'no channel',
   canRetryChannelSelection: () => false,
   getTesterForcedChannelId: () => null,
-  selectProxyChannelForAttempt: (...args: unknown[]) => selectChannelMock(...args),
+  selectProxyChannelForAttempt: async (...args: unknown[]) => ({ selected: await selectChannelMock(...args), stickyPreferredChannelId: null }),
 }));
 
 vi.mock('../../services/tokenRouter.js', () => ({

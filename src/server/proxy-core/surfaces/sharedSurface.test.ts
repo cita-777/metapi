@@ -4,12 +4,12 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProxyRuntimeRequest } from '../executors/types.js';
 import { parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from '../../services/downstreamPolicyTypes.js';
+import { selectProxyChannelForAttempt } from '../channelSelection.js';
 import { writeSurfaceProxyLog } from '../proxyAccounting.js';
 import {
   createSurfaceDispatchRequest,
   createSurfaceFailureToolkit,
   recordSurfaceSuccess,
-  selectSurfaceChannelForAttempt,
   trySurfaceOauthRefreshRecovery,
   writeNoChannelProxyLog,
 } from './sharedSurface.js';
@@ -167,21 +167,21 @@ beforeEach(() => {
   consoleErrorMock.mockClear();
 });
 
-describe('selectSurfaceChannelForAttempt', () => {
+describe('selectProxyChannelForAttempt', () => {
   it('refreshes models and retries selectChannel on the first attempt when no channel is available', async () => {
     const selected = { channel: { id: 11 } };
     selectChannelMock
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(selected);
 
-    const result = await selectSurfaceChannelForAttempt({
+    const result = await selectProxyChannelForAttempt({
       requestedModel: 'gpt-5.2',
       downstreamPolicy: EMPTY_DOWNSTREAM_ROUTING_POLICY,
       excludeChannelIds: [],
       retryCount: 0,
     });
 
-    expect(result).toBe(selected);
+    expect(result.selected).toBe(selected);
     expect(selectChannelMock).toHaveBeenCalledTimes(2);
     expect(selectNextChannelMock).not.toHaveBeenCalled();
     expect(refreshModelsAndRebuildRoutesMock).toHaveBeenCalledTimes(1);
@@ -191,14 +191,14 @@ describe('selectSurfaceChannelForAttempt', () => {
     const selected = { channel: { id: 22 } };
     selectNextChannelMock.mockResolvedValueOnce(selected);
 
-    const result = await selectSurfaceChannelForAttempt({
+    const result = await selectProxyChannelForAttempt({
       requestedModel: 'gpt-5.2',
       downstreamPolicy: EMPTY_DOWNSTREAM_ROUTING_POLICY,
       excludeChannelIds: [11],
       retryCount: 1,
     });
 
-    expect(result).toBe(selected);
+    expect(result.selected).toBe(selected);
     expect(selectChannelMock).not.toHaveBeenCalled();
     expect(selectNextChannelMock).toHaveBeenCalledWith(
       'gpt-5.2',
@@ -213,7 +213,7 @@ describe('selectSurfaceChannelForAttempt', () => {
     getStickyChannelIdMock.mockReturnValueOnce(55);
     selectPreferredChannelMock.mockResolvedValueOnce(selected);
 
-    const result = await selectSurfaceChannelForAttempt({
+    const result = await selectProxyChannelForAttempt({
       requestedModel: 'gpt-5.2',
       downstreamPolicy: EMPTY_DOWNSTREAM_ROUTING_POLICY,
       excludeChannelIds: [],
@@ -221,7 +221,8 @@ describe('selectSurfaceChannelForAttempt', () => {
       stickySessionKey: 'sticky-session',
     });
 
-    expect(result).toBe(selected);
+    expect(result).toEqual({ selected, stickyPreferredChannelId: 55 });
+    expect(getStickyChannelIdMock).toHaveBeenCalledTimes(1);
     expect(selectPreferredChannelMock).toHaveBeenCalledWith(
       'gpt-5.2',
       55,
@@ -236,7 +237,7 @@ describe('selectSurfaceChannelForAttempt', () => {
     const selected = { channel: { id: 88 } };
     selectPreferredChannelMock.mockResolvedValueOnce(selected);
 
-    const result = await selectSurfaceChannelForAttempt({
+    const result = await selectProxyChannelForAttempt({
       requestedModel: 'gpt-5.2',
       downstreamPolicy: EMPTY_DOWNSTREAM_ROUTING_POLICY,
       excludeChannelIds: [],
@@ -245,7 +246,7 @@ describe('selectSurfaceChannelForAttempt', () => {
       forcedChannelId: 88,
     });
 
-    expect(result).toBe(selected);
+    expect(result).toEqual({ selected, stickyPreferredChannelId: null });
     expect(selectPreferredChannelMock).toHaveBeenCalledWith(
       'gpt-5.2',
       88,
@@ -264,7 +265,7 @@ describe('selectSurfaceChannelForAttempt', () => {
     const downstreamPolicy = mode === 'default' ? EMPTY_DOWNSTREAM_ROUTING_POLICY
       : { ...EMPTY_DOWNSTREAM_ROUTING_POLICY, protocolRouting: { mode, protocol: 'chat' as const } };
 
-    const result = await selectSurfaceChannelForAttempt({
+    const result = await selectProxyChannelForAttempt({
       requestedModel: 'gpt-5.2',
       downstreamPolicy,
       excludeChannelIds: [],
@@ -273,7 +274,7 @@ describe('selectSurfaceChannelForAttempt', () => {
       forcedChannelId: 91,
     });
 
-    expect(result).toBeNull();
+    expect(result.selected).toBeNull();
     expect(selectPreferredChannelMock).toHaveBeenCalledWith(
       'gpt-5.2',
       91,
@@ -296,7 +297,7 @@ describe('selectSurfaceChannelForAttempt', () => {
       .mockResolvedValueOnce(null);
     selectChannelMock.mockResolvedValueOnce(selected);
 
-    const result = await selectSurfaceChannelForAttempt({
+    const result = await selectProxyChannelForAttempt({
       requestedModel: 'gpt-5.2',
       downstreamPolicy: EMPTY_DOWNSTREAM_ROUTING_POLICY,
       excludeChannelIds: [],
@@ -304,7 +305,7 @@ describe('selectSurfaceChannelForAttempt', () => {
       stickySessionKey: 'sticky-session',
     });
 
-    expect(result).toBe(selected);
+    expect(result).toEqual({ selected, stickyPreferredChannelId: 55 });
     expect(refreshModelsAndRebuildRoutesMock).toHaveBeenCalledTimes(1);
     expect(selectPreferredChannelMock).toHaveBeenCalledTimes(2);
     expect(clearStickyChannelMock).toHaveBeenCalledWith('sticky-session', 55);
@@ -318,7 +319,7 @@ describe('selectSurfaceChannelForAttempt', () => {
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(selected);
 
-    const result = await selectSurfaceChannelForAttempt({
+    const result = await selectProxyChannelForAttempt({
       requestedModel: 'gpt-5.2',
       downstreamPolicy: EMPTY_DOWNSTREAM_ROUTING_POLICY,
       excludeChannelIds: [],
@@ -326,7 +327,7 @@ describe('selectSurfaceChannelForAttempt', () => {
       stickySessionKey: 'sticky-session',
     });
 
-    expect(result).toBe(selected);
+    expect(result).toEqual({ selected, stickyPreferredChannelId: 55 });
     expect(refreshModelsAndRebuildRoutesMock).toHaveBeenCalledTimes(1);
     expect(selectPreferredChannelMock).toHaveBeenCalledTimes(2);
     expect(clearStickyChannelMock).not.toHaveBeenCalled();
@@ -340,21 +341,23 @@ describe('selectSurfaceChannelForAttempt', () => {
       .mockResolvedValueOnce(selected);
     refreshModelsAndRebuildRoutesMock.mockRejectedValueOnce(new Error('refresh failed'));
 
-    const result = await selectSurfaceChannelForAttempt({
+    const result = await selectProxyChannelForAttempt({
       requestedModel: 'gpt-5.2',
       downstreamPolicy: EMPTY_DOWNSTREAM_ROUTING_POLICY,
       excludeChannelIds: [],
       retryCount: 0,
     });
 
-    expect(result).toBe(selected);
+    expect(result.selected).toBe(selected);
     expect(selectChannelMock).toHaveBeenCalledTimes(2);
     expect(consoleWarnMock).toHaveBeenCalledWith(
       '[proxy/surface] failed to refresh routes after empty selection',
       expect.any(Error),
     );
   });
+});
 
+describe('shared surface logging and recovery', () => {
   it('writes proxy logs through the shared log formatter and store', async () => {
     composeProxyLogMessageMock.mockReturnValue('normalized error');
     formatUtcSqlDateTimeMock.mockReturnValue('2026-03-21 22:00:00');

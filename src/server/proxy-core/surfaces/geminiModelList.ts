@@ -7,12 +7,11 @@ import { supportsPublicGeminiModelList } from '../../services/channelProtocolSup
 import { createModelPermissionChecker, isModelAllowedByPolicyOrAllowedRoutes } from '../../services/downstreamApiKeyService.js';
 import type { DownstreamRoutingPolicy } from '../../services/downstreamPolicyTypes.js';
 import { resolveChannelProxyUrl, withSiteRecordProxyRequestInit } from '../../services/siteProxy.js';
-import { tokenRouter } from '../../services/tokenRouter.js';
+import { tokenRouter, type SelectedChannel } from '../../services/tokenRouter.js';
 import { isRecord } from '../../shared/values.js';
 import { isSearchPseudoModel } from './modelsSurface.js';
 
-type Selected = NonNullable<Awaited<ReturnType<typeof tokenRouter.selectChannel>>>;
-type ListSource = { model: string; selected: Selected; init?: RequestInit; identity: string };
+type ListSource = { model: string; selected: SelectedChannel; init?: RequestInit; identity: string };
 type LocalPage = { names: readonly string[]; offset: number };
 type NextPage = { baseUrl: string; upstreamToken: string } | LocalPage;
 type Page = {
@@ -25,7 +24,7 @@ type Page = {
   expiresAt: number;
 } & NextPage;
 
-function prepareListSource(model: string, selected: Selected): ListSource {
+function prepareListSource(model: string, selected: SelectedChannel): ListSource {
   const init = supportsPublicGeminiModelList(selected.site.platform)
     ? withSiteRecordProxyRequestInit(selected.site, {
       method: 'GET', headers: { 'x-goog-api-key': selected.tokenValue },

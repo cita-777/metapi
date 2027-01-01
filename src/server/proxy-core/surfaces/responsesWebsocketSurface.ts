@@ -22,7 +22,7 @@ import {
   type DownstreamTokenAuthSuccess,
 } from '../../services/downstreamApiKeyService.js';
 import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
-import { tokenRouter } from '../../services/tokenRouter.js';
+import { tokenRouter, type SelectedChannel } from '../../services/tokenRouter.js';
 import { buildOauthProviderHeaders } from '../../services/oauth/providerHeaders.js';
 import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
 import { openAiResponsesTransformer } from '../../transformers/openai/responses/index.js';
@@ -49,7 +49,6 @@ import { applyOpenAiServiceTierPolicy } from '../serviceTierPolicy.js';
 const RESPONSES_WEBSOCKET_MODE_HEADER = 'x-metapi-responses-websocket-mode';
 const RESPONSES_WEBSOCKET_TRANSPORT_HEADER = 'x-metapi-responses-websocket-transport';
 
-type SelectedChannel = NonNullable<Awaited<ReturnType<typeof tokenRouter.selectChannel>>>;
 type ResponsesWebsocketAuthContext = DownstreamTokenAuthSuccess;
 
 function getServiceTierPolicyRules(): unknown {

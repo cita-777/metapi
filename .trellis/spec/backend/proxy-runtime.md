@@ -2,7 +2,7 @@
 
 一次客户端请求可能包含多次上游尝试。编排层的职责是让客户端只看到一个诚实的结果，同时每次通道尝试各自结算。是否影响通道健康另外判断，客户端取消和总时限不算通道的错。
 
-入口：[sharedSurface.ts](../../../src/server/proxy-core/surfaces/sharedSurface.ts) 管选通道和记录成败，[endpointFlow.ts](../../../src/server/proxy-core/orchestration/endpointFlow.ts) 管同一通道内的端点回退，[proxyRetryPolicy.ts](../../../src/server/services/proxyRetryPolicy.ts) 管能不能再试。
+入口：[channelSelection.ts](../../../src/server/proxy-core/channelSelection.ts) 管选通道，[sharedSurface.ts](../../../src/server/proxy-core/surfaces/sharedSurface.ts) 管记录成败，[endpointFlow.ts](../../../src/server/proxy-core/orchestration/endpointFlow.ts) 管同一通道内的端点回退，[proxyRetryPolicy.ts](../../../src/server/services/proxyRetryPolicy.ts) 管能不能再试。
 
 ## 重试和回退
 

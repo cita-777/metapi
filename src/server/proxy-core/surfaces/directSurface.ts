@@ -193,7 +193,7 @@ export async function handleDirectRequest(request: FastifyRequest, reply: Fastif
   const excludeChannelIds: number[] = [];
 
   for (let retryCount = 0; ; retryCount++) {
-    const selected = await selectProxyChannelForAttempt({
+    const { selected } = await selectProxyChannelForAttempt({
       requestedModel, downstreamPolicy, excludeChannelIds, retryCount, forcedChannelId,
     });
     if (!selected) {
