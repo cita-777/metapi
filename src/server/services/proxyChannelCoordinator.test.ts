@@ -1,6 +1,7 @@
 import { withConfig } from '../test-fixtures/withConfig.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../config.js';
+import { createLogicalRequestLifecycle, runWithLogicalRequest } from '../proxy-core/logicalRequestLifecycle.js';
 import {
   proxyChannelCoordinator,
   resetProxyChannelCoordinatorState,
@@ -141,6 +142,37 @@ describe('proxyChannelCoordinator', () => {
     expect(second.status).toBe('acquired');
     if (second.status === 'acquired') {
       second.lease.release();
+    }
+  });
+
+  it.each(['channel', 'site'])('%s 租约在中止回调中同步释放时，按顺序交给仍在等待的请求', async (scope) => {
+    const acquire = () => scope === 'channel'
+      ? proxyChannelCoordinator.acquireChannelLease({ channelId: 11, accountOauthProvider: 'codex' })
+      : proxyChannelCoordinator.acquireSiteLease({ siteId: 91, maxConcurrency: 1 });
+    const held = await acquire();
+    if (held.status !== 'acquired') throw new Error('未取得初始租约');
+    const lifecycle = createLogicalRequestLifecycle();
+    try {
+      // 先注册释放回调，确保唤醒队列时，已中止的等待者还没来得及自行出队。
+      lifecycle.signal.addEventListener('abort', held.lease.release, { once: true });
+      const pending = Promise.allSettled([
+        runWithLogicalRequest(lifecycle, acquire), acquire(),
+        runWithLogicalRequest(lifecycle, acquire), acquire(),
+      ]);
+      lifecycle.terminate('client_abort');
+      await vi.advanceTimersByTimeAsync(config.proxySessionChannelQueueWaitMs);
+      const results = await pending;
+      for (const result of results) {
+        if (result.status === 'fulfilled' && result.value.status === 'acquired') result.value.lease.release();
+      }
+      const aborted = { status: 'rejected', reason: { cause: 'client_abort' } };
+      expect(results).toMatchObject([
+        aborted, { status: 'fulfilled', value: { status: 'acquired' } },
+        aborted, { status: 'fulfilled', value: { status: 'timeout' } },
+      ]);
+    } finally {
+      lifecycle.release();
+      held.lease.release();
     }
   });
 
