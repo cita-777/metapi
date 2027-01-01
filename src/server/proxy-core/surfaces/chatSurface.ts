@@ -1,5 +1,6 @@
 import { startConversationRouting } from './conversationRouting.js';
-import { createConversationAttemptLog } from './conversationAttemptLog.js';
+import { executeConversationEndpoints } from './conversationEndpoints.js';
+import { readConversationResponse } from './conversationResponse.js';
 import { usesPlainApiKey } from '../originalContent.js';
 import { decideOriginalResponse, originalJsonFailure, responseDebugDecision, sendOriginalJson } from '../originalResponse.js';
 import { createSurfaceStreamReader, createSurfaceStreamWriter } from './surfaceStreamWriter.js';
@@ -20,7 +21,6 @@ import { config } from '../../config.js';
 import { tokenRouter } from '../../services/tokenRouter.js';
 import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
 import type { DownstreamFormat } from '../../transformers/shared/normalized.js';
-import { promoteRequiredEndpointCandidateAfterProtocolError } from '../../transformers/shared/endpointCompatibility.js';
 import { shouldForceResponsesUpstreamStream } from '../capabilities/responsesCompact.js';
 import { buildClaudeCountTokensUpstreamRequest, buildUpstreamEndpointRequest, hasAssistantToolCallHistory } from '../../services/upstreamRequestBuilder.js';
 import { resolveUpstreamEndpointCandidates } from '../../services/upstreamEndpointDerivation.js';
@@ -30,7 +30,7 @@ import {
   getDownstreamRoutingPolicy,
   recordDownstreamCostUsage,
 } from '../../services/downstreamPolicyService.js';
-import { createEndpointRecovery, executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
+import { createEndpointRecovery, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { finalResponseFailure } from '../../transformers/shared/protocolLifecycle.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
 import { openAiChatTransformer } from '../../transformers/openai/chat/index.js';
@@ -42,23 +42,16 @@ import {
   resolveOpenAiBodyInputFiles,
 } from '../../services/proxyInputFileResolver.js';
 import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
-import {
-  collectResponsesFinalPayloadFromSse,
-  collectResponsesFinalPayloadFromSseText,
-  createSingleChunkStreamReader,
-  looksLikeResponsesSseText,
-} from '../runtime/responsesSseFinal.js';
+import { createSingleChunkStreamReader, looksLikeResponsesSseText } from '../runtime/responsesSseFinal.js';
 import { geminiGenerateContentTransformer } from '../../transformers/gemini/generate-content/index.js';
 import { summarizeConversationFileInputsInOpenAiBody } from '../capabilities/conversationFileCapabilities.js';
 import { fetchWithObservedFirstByte, getObservedResponseMeta } from '../firstByteTimeout.js';
 import { getRuntimeResponseReader, readRuntimeResponseText } from '../executors/types.js';
 import { detectDownstreamClientContext } from '../downstreamClientContext.js';
-import { shouldAbortSameSiteEndpointFallback } from '../../services/proxyRetryPolicy.js';
 import { applyOpenAiServiceTierPolicy, type ServiceTierPolicyResult } from '../serviceTierPolicy.js';
 import { maybeHandleWebSearchOnlySimulation } from '../webSearchSimulation.js';
 import {
   bindSurfaceStickyChannel,
-  getExpectedChatChoices,
   handleSurfaceStreamReadError,
   clearSurfaceStickyChannel,
   createSurfaceDispatchRequest,
@@ -240,7 +233,6 @@ export async function handleChatSurfaceRequest(
     });
     const responseDecision = (upstream: Parameters<typeof decideOriginalResponse>[0]['upstream'], upstreamPath: string) =>
       decideOriginalResponse({ selected, downstreamPath, upstreamPath, upstream, shape: isStream ? 'sse' : 'json' });
-    let expectedChoices = 1;
     const executeEndpointResultForSiteApiBaseUrl = async (siteApiBaseUrl: string) => {
       const forceResponsesUpstreamStream = shouldForceResponsesUpstreamStream({
         sitePlatform: selected.site.platform,
@@ -312,14 +304,11 @@ export async function handleChatSurfaceRequest(
         }
         return endpointStrategy.tryRecover(ctx, retry);
       });
-      const attempts = createConversationAttemptLog({
-        debugTrace, endpointCount: endpointCandidates.length, responseDecision,
+      return executeConversationEndpoints({
+        debugTrace, responseDecision,
         memory: endpointRuntimeContext,
-      });
-      return executeEndpointFlow({
+        downgrade: { selected, requestedModel, retryCount, startTime, log: failureToolkit.log },
         siteUrl: siteApiBaseUrl,
-        disableCrossProtocolFallback: config.disableCrossProtocolFallback,
-        firstByteTimeoutMs: Math.max(0, Math.trunc(config.proxyFirstByteTimeoutSec * 1000)),
         endpointCandidates,
         buildRequest: (endpoint) => buildEndpointRequest(endpoint),
         prepareRequest: (built) => prepareOriginalRequest(built, {
@@ -330,35 +319,10 @@ export async function handleChatSurfaceRequest(
         }),
         dispatchRequest,
         tryRecover,
-        shouldAbortRemainingEndpoints: (ctx) => shouldAbortSameSiteEndpointFallback(
-          ctx.response.status,
-          ctx.rawErrText || ctx.errText,
-        ),
-        onAttemptFailure: attempts.failed,
-        onAttemptSuccess: (ctx) => {
-          expectedChoices = getExpectedChatChoices(ctx.request);
-          return attempts.succeeded(ctx);
-        },
         shouldDowngrade: endpointStrategy.shouldDowngrade,
-        onDowngrade: async (ctx) => {
-          promoteRequiredEndpointCandidateAfterProtocolError(endpointCandidates, {
-            currentEndpoint: ctx.request.endpoint,
-            upstreamErrorText: ctx.rawErrText,
-          });
-          await attempts.downgraded(ctx);
-          return failureToolkit.log({
-            selected,
-            modelRequested: requestedModel,
-            status: 'failed',
-            httpStatus: ctx.response.status,
-            latencyMs: Date.now() - startTime,
-            errorMessage: ctx.errText,
-            retryCount,
-          });
-        },
       });
     };
-    let startTime = Date.now();
+    const startTime = Date.now();
     const leaseResult = await acquireConversationChannelLease({
       selected, stickySessionKey, requestedModel, retryCount, failureToolkit, previous: lastRetryFailure,
     });
@@ -381,8 +345,7 @@ export async function handleChatSurfaceRequest(
         return result;
       });
 
-      const upstream = endpointResult.upstream;
-      const successfulUpstreamPath = endpointResult.upstreamPath;
+      const { upstream, upstreamPath: successfulUpstreamPath, expectedChoices } = endpointResult;
       const firstByteLatencyMs = getObservedResponseMeta(upstream)?.firstByteLatencyMs ?? null;
       const decision = responseDecision(upstream, successfulUpstreamPath);
       if (isStream && decision.mode === 'original') {
@@ -524,34 +487,12 @@ export async function handleChatSurfaceRequest(
         return;
       }
 
-      const upstreamContentType = (upstream.headers.get('content-type') || '').toLowerCase();
-      let rawText = '';
-      let upstreamData: unknown;
-      let collected: ReturnType<typeof collectResponsesFinalPayloadFromSseText> | undefined;
-      if (upstreamContentType.includes('text/event-stream') && successfulUpstreamPath.endsWith('/responses')) {
-        collected = await collectResponsesFinalPayloadFromSse(upstream, modelName);
-        rawText = collected.rawText;
-        upstreamData = collected.payload;
-      } else {
-        rawText = await readRuntimeResponseText(upstream, { preserveUtf8: decision.mode === 'original', strict: decision.mode === 'original' });
-        if (looksLikeResponsesSseText(rawText)) {
-          failureToolkit.dispatchTrace.markSse();
-          collected = collectResponsesFinalPayloadFromSseText(rawText, modelName);
-          upstreamData = collected.payload;
-        } else {
-          upstreamData = rawText;
-          try {
-            upstreamData = JSON.parse(decision.mode === 'original' ? rawText.replace(/^\uFEFF/, '') : rawText);
-          } catch {
-            upstreamData = rawText;
-          }
-        }
-      }
-
+      const { rawText, upstreamData, collected, original } = await readConversationResponse({
+        upstream, upstreamPath: successfulUpstreamPath, modelName, decision, dispatchTrace: failureToolkit.dispatchTrace,
+      });
       const latency = Date.now() - startTime;
       const parsedUsage = collected?.parsedUsage ?? parseProxyUsage(upstreamData);
       const upstreamUsagePresent = collected?.upstreamUsagePresent ?? hasProxyUsagePayload(upstreamData);
-      const original = !collected && decision.mode === 'original' ? decision : undefined;
       const failure = collected?.failure ?? detectProxyFailure({ rawText, usage: parsedUsage })
         ?? (original ? originalJsonFailure(upstreamData) : finalResponseFailure(upstreamData));
       if (failure) {
