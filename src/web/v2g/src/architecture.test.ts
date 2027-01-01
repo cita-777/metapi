@@ -33,7 +33,7 @@ beforeAll(async () => {
     packages: 'external', format: 'esm', jsx: 'automatic',
     define: keepNodeEnv,
     alias: { '@': resolve(root, workbench) },
-    logOverride: { 'unsupported-dynamic-import': 'error' },
+    logOverride: { 'unsupported-dynamic-import': 'error', 'unsupported-require-call': 'error' },
   });
   modules = metafile.inputs;
   for (const files of [reachable, aggregation]) {
