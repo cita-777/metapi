@@ -8,7 +8,14 @@
       "method": "GET",
       "path": "/",
       "auth": "none",
-      "expect": { "status": 200 }
+      "expect": { "status": 200, "vary": "Accept-Encoding" }
+    },
+    {
+      "id": "spa-deep-link",
+      "title": "SPA fallback negotiates response encoding",
+      "tags": ["smoke"],
+      "path": "/routes",
+      "expect": { "status": 200, "vary": "Accept-Encoding" }
     },
     {
       "id": "auth-sites-no-token",
@@ -35,7 +42,7 @@
       "method": "GET",
       "path": "/api/trpc/database.state",
       "auth": "admin",
-      "expect": { "status": 200 }
+      "expect": { "status": 200, "vary": "Accept-Encoding" }
     },
     {
       "id": "backup-config-read",

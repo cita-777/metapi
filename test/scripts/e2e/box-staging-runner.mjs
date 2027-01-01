@@ -75,11 +75,15 @@ function checkResponse(response, expectSpec, billingClientId) {
   if (expectSpec.status != null && response.status !== expectSpec.status) {
     return `status ${response.status}`;
   }
+  if (expectSpec.vary) {
+    const fields = response.headers?.get('vary')?.toLowerCase().split(/\s*,\s*/);
+    if (!fields?.includes(expectSpec.vary.toLowerCase())) return 'response Vary did not include the expected field';
+  }
   if (expectSpec.bodyIncludes && !response.text.includes(expectSpec.bodyIncludes)) {
     return 'response body did not include the expected text';
   }
   if (expectSpec.chatStream) {
-    return checkChatStream(response.text, response.contentType, expectSpec.chatStream.content);
+    return checkChatStream(response.text, response.headers?.get('content-type'), expectSpec.chatStream.content);
   }
   if (expectSpec.chatUsage || expectSpec.billingLog || expectSpec.latestProxyLog) {
     let body;
@@ -162,7 +166,7 @@ export async function executeCases(cases, { base, env = process.env, fetchImpl =
         do {
           const response = await fetchImpl(url.href, { redirect: 'error', method: step.method || 'GET', headers, body });
           const text = typeof response.text === 'function' ? await response.text() : String(response.body ?? '');
-          failure = checkResponse({ status: response.status, contentType: response.headers?.get('content-type'), text }, step.expect, billingClientId);
+          failure = checkResponse({ status: response.status, headers: response.headers, text }, step.expect, billingClientId);
           let rowsMissing = false;
           if ((step.expect?.billingLog || step.expect?.latestProxyLog) && response.status === 200 && step.path === '/api/trpc/usage.page') {
             try { const payload = JSON.parse(text)?.result?.data; rowsMissing = Array.isArray(payload?.items) && !payload.items.some((row) => row.clientAppId === billingClientId); } catch { /* 格式错误直接失败。 */ }
