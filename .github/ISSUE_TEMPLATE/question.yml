@@ -6,26 +6,15 @@ body:
   - type: markdown
     attributes:
       value: |
-        Use this template for support or clarification questions that are not bug reports or feature requests. The more context you share, the easier it is for us to give a direct answer.
+        This issue is public. Remove credentials, private addresses and user data. [Report security issues privately](https://github.com/cita-777/metapi/security/advisories/new).
 
-        如果这是使用方式、配置方法或行为解释相关的问题，请使用这个模板。您提供的上下文越完整，我们越容易直接给出准确答案。
-
-  - type: checkboxes
-    id: checks
-    attributes:
-      label: Before submitting / 提交前确认
-      options:
-        - label: I searched existing issues and the README for an answer / 我已搜索现有 issue 和 README，但还没有找到答案
-          required: true
+        这里的内容会公开。请移除凭据、部署地址和用户数据。安全问题请[私下报告](https://github.com/cita-777/metapi/security/advisories/new)。
 
   - type: textarea
     id: question
     attributes:
-      label: Question / 问题描述
-      description: What do you need help understanding? / 您具体想确认什么问题？
-      placeholder: |
-        Ask one clear question and include the relevant context.
-        请尽量用一句话先说清楚您想问什么。
+      label: Question / 使用问题
+      description: What are you trying to do, and where do you need help? / 你想做什么，在哪一步需要帮助？
     validations:
       required: true
 
@@ -43,30 +32,9 @@ body:
         - Desktop App / 桌面端
         - Proxy API (/v1/*) / 代理接口
         - Other / 其他
-    validations:
-      required: false
 
   - type: textarea
     id: tried
     attributes:
-      label: What Have You Tried? / 您已经尝试过什么？
-      description: Include commands, config, screenshots, or investigation you already attempted. / 请补充您已经尝试过的命令、配置、截图或排查过程。
-
-  - type: textarea
-    id: environment
-    attributes:
-      label: Relevant Environment Or Config / 相关环境或配置
-      description: Paste config snippets, request examples, deployment details, or environment information if needed. / 如有需要，请补充配置片段、请求示例、部署方式或环境信息。
-      placeholder: |
-        Deployment:
-        Base URL:
-        Client:
-        Database:
-        Related config:
-
-        部署方式：
-        Base URL：
-        客户端：
-        数据库：
-        相关配置：
-      render: shell
+      label: What have you tried? / 已经试过什么？
+      description: Add the relevant version, client or steps if helpful. / 可以补充相关版本、客户端和尝试过的步骤。
