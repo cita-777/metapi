@@ -102,6 +102,10 @@ function resolveUpstreamPath(apiVersion: string, modelActionPath: string): strin
   return `/${normalizedVersion}/${normalizedAction}`;
 }
 
+function isGeminiGateway(platform: string) {
+  return platform === 'new-api' || platform === 'sub2api';
+}
+
 function canTryOriginalGemini(selected: SelectedChannel, modelName: string, requestedModel: string) {
   const { site, account } = selected;
   if (!site.preserveOriginalContent || !usesPlainApiKey(selected)) return false;
@@ -112,7 +116,7 @@ function canTryOriginalGemini(selected: SelectedChannel, modelName: string, requ
   }, 'gemini');
   if (support !== 'unknown') return support === 'supported';
   // 这两种网关提供公开的 Gemini 路径，但不是所有版本或模型都在目录里声明端点。
-  return platform === 'new-api' || platform === 'sub2api';
+  return isGeminiGateway(platform);
 }
 
 export async function geminiProxyRoute(app: FastifyInstance) {
@@ -558,9 +562,13 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             const search = preserve
               ? new URLSearchParams([...query].filter(([name]) => ['alt', 'fields', 'prettyPrint', '$.xgafv'].includes(name)))
               : query;
+            // 地址池可保留网关的 OpenAI 入口 /v1，不能用它覆盖 Gemini 的版本。
+            const baseUrl = (tryOriginal || preserve) && isGeminiGateway(normalizePlatformAlias(selected.site.platform))
+              ? siteApiBaseUrl.replace(/\/v1$/i, '')
+              : siteApiBaseUrl;
             const targetUrl = isInternalGemini
               ? `${siteApiBaseUrl}${upstreamPath}`
-              : geminiGenerateContentTransformer.resolveActionUrl(siteApiBaseUrl, apiVersion, actualModelAction, search);
+              : geminiGenerateContentTransformer.resolveActionUrl(baseUrl, apiVersion, actualModelAction, search);
             const runtimeExecutor = isInternalGemini ? 'antigravity' : 'default';
 
             return {

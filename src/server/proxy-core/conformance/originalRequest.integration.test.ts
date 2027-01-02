@@ -119,15 +119,18 @@ async function post(key: string, path: string, text: string, encoding = '', extr
 }
 
 it.each([
-  ['new-api', 'gemini'], ['new-api', 'geminiStream'],
-  ['sub2api', 'gemini'], ['sub2api', 'geminiStream'], ['sub2api', 'countGemini'],
-] as const)('%s 开启原文转发后直接收到 %s', async (platform, name) => {
-  const { key } = await fixture('gemini', true, model, platform);
+  ['new-api', 'gemini', ''], ['new-api', 'geminiStream', '/gateway/v1'],
+  ['sub2api', 'gemini', ''], ['sub2api', 'geminiStream', '/gateway/v1'], ['sub2api', 'countGemini', '/gateway/v1'],
+] as const)('%s 开启原文转发后直接收到 %s，站点路径 %s', async (platform, name, suffix) => {
+  const { key } = await harness.fixture(platform, [
+    { url: url + suffix, sourceModel: model, preserveOriginalContent: true },
+  ], model);
   const request = clientRequest(name, model, key.key);
   const response = await sendClient(harness.address, request);
   await response.text();
   expect(response.status).toBe(200);
-  expect(sent).toMatchObject([{ url: request.path, headers: { 'x-goog-api-key': 'fake' } }]);
+  const prefix = suffix ? '/gateway' : '';
+  expect(sent).toMatchObject([{ url: prefix + request.path, headers: { 'x-goog-api-key': 'fake' } }]);
   expect(sent[0].bytes.toString()).toBe(JSON.stringify(request.body));
 });
 
