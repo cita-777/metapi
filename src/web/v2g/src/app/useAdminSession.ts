@@ -146,8 +146,12 @@ export function useAdminSession() {
           !isCurrentAuthSession(before)
         )
           return false;
-        persistAuthSession(undefined, token);
+        if (!persistAuthSession(undefined, token)) {
+          setError('无法保存登录信息，请检查浏览器存储权限和剩余空间');
+          return false;
+        }
         const next = getAuthSession();
+        if (next.token !== token) return false;
         approvedGeneration.current = next.generation;
         setValidated({ generation: next.generation, info });
         setChecking(false);

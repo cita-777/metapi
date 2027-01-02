@@ -99,4 +99,21 @@ describe('authSession', () => {
     expect(clearAuthSessionIfCurrent(previous, storage)).toBe(false);
     expect(getAuthToken(storage)).toBe('same-token');
   });
+
+  it('写入期间另一个标签页完成登录时，保留对方的身份与有效期', () => {
+    const storage = createMemoryStorage();
+    persistAuthSession(storage, 'first', 1000, 0);
+    const first = getAuthSession(storage, 1);
+    const write = storage.setItem;
+    storage.setItem = (key, value) => {
+      write(key, value);
+      if (key === 'auth_token') {
+        write('auth_token', 'other-tab');
+        write('auth_token_expires_at', '3000');
+      }
+    };
+    expect(persistAuthSession(storage, 'second', 2000, 0)).toBe(false);
+    expect(first.signal.aborted).toBe(true);
+    expect(getAuthSession(storage, 2)).toMatchObject({ token: 'other-tab', expiresAt: 3000 });
+  });
 });

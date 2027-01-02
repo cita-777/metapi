@@ -1,8 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import {
-  CORBEL_PALETTE_STORAGE_KEY,
-  THEME_MODE_STORAGE_KEY,
-} from '../../../appLocalState';
 import { readThemePreferences } from './ThemePreferences';
 
 describe('Corbel preferences', () => {
@@ -10,8 +6,8 @@ describe('Corbel preferences', () => {
     'restores the %s palette and system theme',
     (palette) => {
       const values = new Map([
-        [CORBEL_PALETTE_STORAGE_KEY, palette],
-        [THEME_MODE_STORAGE_KEY, 'system'],
+        ['metapi:corbel:palette', palette],
+        ['theme_mode', 'system'],
       ]);
       expect(
         readThemePreferences({ getItem: (key) => values.get(key) ?? null }),

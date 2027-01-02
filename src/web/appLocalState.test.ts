@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clearAppInstallationState, CORBEL_PALETTE_STORAGE_KEY, readDashboardChartsOpen, saveDashboardChartsOpen, THEME_MODE_STORAGE_KEY } from './appLocalState';
+import { clearAppInstallationState, readDashboardChartsOpen, saveDashboardChartsOpen } from './appLocalState';
 
 describe('installation preferences', () => {
   it('clears Corbel preferences and auth while retaining unrelated local storage', () => {
-    const values = new Map([['auth_token', 'private'], ['auth_token_expires_at', '123'], [CORBEL_PALETTE_STORAGE_KEY, 'ocean'], [THEME_MODE_STORAGE_KEY, 'system'], ['other-app', 'keep']]);
+    const values = new Map([['auth_token', 'private'], ['auth_token_expires_at', '123'], ['metapi:corbel:palette', 'ocean'], ['theme_mode', 'system'], ['app_language', 'en'], ['other-app', 'keep']]);
     clearAppInstallationState({ getItem: (key) => values.get(key) ?? null, setItem: (key, value) => { values.set(key, value); }, removeItem: (key) => { values.delete(key); } });
-    expect([...values]).toEqual([['other-app', 'keep']]);
+    expect([...values]).toEqual([['app_language', 'en'], ['other-app', 'keep']]);
   });
 
   describe('仪表盘的图表是否展开', () => {

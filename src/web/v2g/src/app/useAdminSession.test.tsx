@@ -45,6 +45,34 @@ describe('admin session lifecycle', () => {
     expect(result.current.status).toBe('authenticated');
   });
 
+  it.each(['auth_token', 'auth_token_expires_at'])('无法写入 %s 时不留下残缺的会话，释放空间后可以重试', async (key) => {
+    const storage = localStorage;
+    let full = true;
+    const fetchMock = vi.fn(async () => Response.json({ result: { data: { masked: 'test****' } } }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('localStorage', {
+      getItem: storage.getItem.bind(storage),
+      removeItem: storage.removeItem.bind(storage),
+      setItem: (name: string, value: string) => {
+        if (full && name === key) throw new DOMException('full', 'QuotaExceededError');
+        storage.setItem(name, value);
+      },
+    });
+    const { result } = await mount();
+    await act(async () => {
+      expect(await result.current.login('token-a')).toBe(false);
+    });
+    expect(result.current.status).toBe('login');
+    expect(result.current.error).toContain('浏览器存储');
+    expect(storage.getItem('auth_token')).toBeNull();
+    expect(storage.getItem('auth_token_expires_at')).toBeNull();
+    full = false;
+    await act(async () => {
+      expect(await result.current.login('token-a')).toBe(true);
+    });
+    expect(result.current.status).toBe('authenticated');
+  });
+
   it.each([
     [401, 'invalid token', '登录令牌无效'],
     [403, 'IP not allowed', '当前 IP 不在管理白名单中'],

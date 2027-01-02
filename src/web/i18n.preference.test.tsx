@@ -49,4 +49,12 @@ describe('管理端默认语言与偏好', () => {
     expect(localStorage.getItem('app_language')).toBe('en');
     expect(screen.getByRole('button', { name: 'Sign In' })).toBeDefined();
   });
+
+  it('拒绝读取和保存偏好时，按浏览器语言打开并允许本页切换', () => {
+    const denied = () => { throw new DOMException('denied', 'SecurityError'); };
+    vi.stubGlobal('localStorage', { getItem: denied, setItem: denied });
+    mount('zh-CN');
+    fireEvent.click(screen.getByRole('button', { name: '登录' }));
+    expect(screen.getByRole('button', { name: 'Sign In' })).toBeDefined();
+  });
 });
