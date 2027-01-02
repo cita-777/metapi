@@ -1,3 +1,4 @@
+import { clientRequest, sendClient } from '../../../../test/fixtures/clients/index.mjs';
 import { useProxyConformance } from '../../test-fixtures/proxyConformance.js';
 import { eq } from 'drizzle-orm';
 import Fastify from 'fastify';
@@ -24,17 +25,16 @@ it.each([
   });
   const url = await upstream.listen({ host: '127.0.0.1', port: 0 });
   const channel = { url, sourceModel: 'fixture' };
-  const { model, key, logs } = await harness.fixture('openai', [channel, { ...channel, url: url + '/backup' }]);
+  const { model, key, logs } = await harness.fixture('openai', [channel, { ...channel, url: url + '/backup' }],
+    path === 'search' ? '__search' : undefined);
   const { db, schema } = await import('../../db/index.js');
   const [site] = await db.select().from(schema.sites).where(eq(schema.sites.url, url)).all();
   await db.insert(schema.siteApiEndpoints).values([0, 1].map(sortOrder => ({
     siteId: site.id, url: url + '/api-' + sortOrder, sortOrder,
   }))).run();
 
-  const response = await fetch(harness.address + '/v1/' + path, {
-    method: 'POST', headers: { authorization: 'Bearer ' + key.key, 'content-type': 'application/json' },
-    body: JSON.stringify({ model, prompt: 'fixture', input: 'fixture', query: 'fixture' }),
-  });
+  const sample = clientRequest(path === 'images/generations' ? 'images' : path, model, key.key);
+  const response = await sendClient(harness.address, sample);
   expect(response.status, await response.text()).toBe(502);
   expect(requests).toEqual(['POST /api-0/v1/' + path]);
   await vi.waitFor(async () => expect(await logs()).toMatchObject([{

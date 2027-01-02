@@ -1,3 +1,4 @@
+import { clientRequest, sendClient } from '../../fixtures/clients/index.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -42,9 +43,11 @@ function chat(base: string, body: Record<string, unknown>, headers: Record<strin
   });
 }
 
-const prompt = (text: string, model = 'cassette-chat', stream = true) => ({
-  model, stream, max_tokens: 16, messages: [{ role: 'user', content: text }],
-});
+function prompt(text: string, model = 'cassette-chat', stream = true) {
+  const { body } = clientRequest(stream ? 'chatStream' : 'chat', model);
+  body.messages[0].content = text;
+  return body;
+}
 
 describe('environment and options', () => {
   it('reads only the named key and keeps an allowlisted environment with a temporary HOME', () => {
@@ -90,9 +93,15 @@ describe('recording proxy', () => {
     const started = await recorder({ upstream: `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}` });
 
     await chat(started.url, prompt('hi', 'cassette-chat', false), { authorization: `Bearer ${CLIENT}`, cookie: `s=${CLIENT}`, 'x-trace': 'abc' });
-    await chat(started.url, prompt('hi', 'cassette-chat', false), { 'x-api-key': CLIENT, 'anthropic-version': '2023-06-01' });
-    await fetch(`${started.url}/v1beta/models/gemini-x:generateContent?key=${CLIENT}`, {
-      method: 'POST', headers: { 'x-goog-api-key': CLIENT }, body: '{}',
+    const messages = clientRequest('messages', 'cassette-messages');
+    await fetch(started.url + messages.path, {
+      method: messages.method, headers: { ...messages.headers, 'x-api-key': CLIENT, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify(messages.body),
+    });
+    const gemini = clientRequest('gemini', 'gemini-x', CLIENT);
+    // 额外带旧版查询凭据，验证两个位置的替换。
+    await fetch(started.url + gemini.path + '?key=' + CLIENT, {
+      method: gemini.method, headers: gemini.headers, body: JSON.stringify(gemini.body),
     });
     expect(seen).toHaveLength(3);
     expect(seen[0].headers).toMatchObject({ authorization: `Bearer ${KEY}`, 'accept-encoding': 'identity' });
@@ -111,11 +120,8 @@ describe('recording proxy', () => {
     expect(live.headers.get('content-type')).toContain('text/event-stream');
     expect(text).toContain('"content":"cassette-chat"');
     expect(text.trimEnd().endsWith('data: [DONE]')).toBe(true);
-    const json = await fetch(`${started.url}/v1/messages`, {
-      method: 'POST',
-      headers: { 'x-api-key': CLIENT, 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: 'cassette-messages', max_tokens: 16, messages: [{ role: 'user', content: 'Name a colour.' }] }),
-    });
+    const messages = clientRequest('messages', 'cassette-messages', CLIENT);
+    const json = await sendClient(started.url, messages);
     const message = await json.json();
     expect(message).toMatchObject({ content: [{ text: 'ok cassette-messages' }] });
     expect(started.exchanges).toHaveLength(2);
@@ -123,7 +129,7 @@ describe('recording proxy', () => {
     const out = join(directory, 'openai-chat--round-trip.jsonl');
     expect(writeCassette(out, started.exchanges, { secrets: started.secrets() })).toEqual({ ok: true, path: out, exchanges: 2 });
     const written = readFileSync(out, 'utf8');
-    for (const value of [KEY, CLIENT, 'Reply with one short greeting.', 'Name a colour.']) expect(written).not.toContain(value);
+    for (const value of [KEY, CLIENT, 'Reply with one short greeting.', 'Reply only OK']) expect(written).not.toContain(value);
     const cassette = loadCassette(out);
     expect(checkCassette(cassette, { secrets: [KEY, CLIENT], text: written })).toEqual([]);
     const frames = cassette[0].response.stream;
@@ -135,9 +141,9 @@ describe('recording proxy', () => {
     cleanup.push(() => replay.close());
     const replayed = await chat(replay.url, prompt('A different synthetic prompt.'));
     expect(await replayed.text()).toBe(text.replaceAll('chatcmpl-mock', 'chatcmpl-cassette1'));
-    const again = await fetch(`${replay.url}/v1/messages`, {
-      method: 'POST', headers: { 'x-api-key': 'any-token' },
-      body: JSON.stringify({ model: 'cassette-messages', max_tokens: 8, messages: [{ role: 'user', content: 'x' }] }),
+    const again = await fetch(replay.url + messages.path, {
+      method: messages.method, headers: messages.headers,
+      body: JSON.stringify({ ...messages.body, max_tokens: 8 }),
     });
     expect(await again.json()).toEqual({ ...message, id: 'msg_cassette2' });
     assertReplayComplete(replay.replayReport());

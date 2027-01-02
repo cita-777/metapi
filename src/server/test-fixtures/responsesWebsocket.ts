@@ -1,3 +1,4 @@
+import { responseTurn } from '../../../test/fixtures/clients/index.mjs';
 import { on, once } from 'node:events';
 import { onTestFinished, TestRunner, vi } from 'vitest';
 import WebSocket from 'ws';
@@ -51,9 +52,7 @@ export async function waitForResponseSocketOpen(socket: WebSocket) {
 }
 
 export async function sendResponseTurn(socket: WebSocket, model: string, text = 'ping', previousResponseId?: string) {
-  const body = JSON.stringify({
-    type: 'response.create', model, previous_response_id: previousResponseId, input: [{ role: 'user', content: text }],
-  });
+  const body = JSON.stringify(responseTurn(model, text, previousResponseId));
   // 先订阅再发，发送失败和连接中断都由本次等待接收。
   const [terminal] = await Promise.all([
     waitForSocketMessageMatching(socket, isTurnTerminal),

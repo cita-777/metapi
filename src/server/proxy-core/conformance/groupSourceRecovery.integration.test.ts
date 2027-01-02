@@ -1,3 +1,4 @@
+import { clientRequest } from '../../../../test/fixtures/clients/index.mjs';
 import '../../test-fixtures/isolatedDb.js';
 import { createRouteApp, getRequiredRow } from '../../test-fixtures/tempDb.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
@@ -56,7 +57,7 @@ async function rebuild() {
   expect((await waitForBackgroundTaskCompletion(taskId))?.status).toBe('succeeded');
 }
 const rebuildOnly = () => routesRpc('rebuild', {});
-const embed = (model: string, status: number) => request('/v1/embeddings', { model, input: 'ping' }, status);
+const embed = (model: string, status: number) => request('/v1/embeddings', clientRequest('embeddings', model).body, status);
 function deleteResource(resource: string, id: number) {
   if (resource === 'routes') return routesRpc('remove', { id });
   if (resource === 'accounts' || resource === 'accounts/batch') return request('/api/trpc/accounts.batch', { ids: [id], action: 'delete' });

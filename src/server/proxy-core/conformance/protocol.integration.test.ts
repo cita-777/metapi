@@ -1,5 +1,6 @@
+import { clientRequest } from '../../../../test/fixtures/clients/index.mjs';
 import {
-  downstreamFormats, downstreamPath, responseText, sseData, streamedText, useProxyConformance,
+  downstreamFormats, downstreamPath, geminiHistory, responseText, sseData, streamedText, useProxyConformance,
   type DownstreamFormat,
 } from '../../test-fixtures/proxyConformance.js';
 import { sendResponseTurn, waitForResponseSocketOpen } from '../../test-fixtures/responsesWebsocket.js';
@@ -561,7 +562,7 @@ describe('Chat 流式用量', () => {
     withConfig({ proxyEmptyContentFailEnabled: true });
     const sourceModel = 'matrix-answer';
     const upstream = await startMockUpstream({ replay: [{
-      request: { method: 'POST', path: '/v1/chat/completions', body: { model: sourceModel, stream: true, messages: [{ role: 'user' }] } },
+      request: clientRequest('chatStream', sourceModel),
       response: { status: 200, stream: [{ t: 0, data: { choices: [{ delta: {} }] } }, { t: 0, data: '[DONE]' }] },
     }] });
     try {
@@ -579,7 +580,7 @@ describe('Chat 流式用量', () => {
   it('未完成的 Responses 整包不补发 Chat 用量，仍按已收到的用量结算', async () => {
     const sourceModel = 'matrix-answer';
     const upstream = await startMockUpstream({ replay: [{
-      request: { method: 'POST', path: '/v1/responses', body: { model: sourceModel, stream: true, input: 'ping' } },
+      request: clientRequest('responsesStream', sourceModel),
       response: { status: 200, body: {
         object: 'response', status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' },
         output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'partial' }] }],
@@ -625,7 +626,7 @@ describe('Chat 流式用量', () => {
     });
     const sourceModel = 'matrix-answer';
     const upstream = await startMockUpstream({ replay: [{
-      request: { method: 'POST', path, body: { model: sourceModel, stream: true, messages: [{ role: 'user' }] } },
+      request: clientRequest(path === '/v1/messages' ? 'messagesStream' : 'chatUsage', sourceModel),
       response: { status: 200, stream: frames.map((data) => ({ t: 0, data })) },
     }] });
     try {
@@ -727,22 +728,10 @@ describe('上游流的结束证据与下游事件', () => {
     },
   };
 
-  // 同一个 Gemini 站点，普通请求走 Chat，携带调用历史才走原生端点。
-  function history(downstream: DownstreamFormat) {
-    const call = { name: 'read', arguments: '{}' };
-    const user = { role: 'user', content: 'ping' };
-    return downstream === 'responses' ? {
-      input: [user, { type: 'function_call', call_id: 'c', ...call }, { type: 'function_call_output', call_id: 'c', output: 'ok' }, user],
-    } : {
-      messages: [user, { role: 'assistant', content: null, tool_calls: [{ id: 'c', type: 'function', function: call }] },
-        { role: 'tool', tool_call_id: 'c', content: 'ok' }, user],
-    };
-  }
-
   async function replay(downstream: DownstreamFormat, source: DownstreamFormat, upstream: unknown[] | Record<string, unknown>,
     options: { stream?: boolean; disconnect?: boolean; body?: Record<string, unknown> } = {}) {
     const { platform } = sources[source];
-    const { stream = true, disconnect, body = source === 'gemini' ? history(downstream) : undefined } = options;
+    const { stream = true, disconnect, body = source === 'gemini' ? geminiHistory(downstream) : undefined } = options;
     const result = await harness.replay({ downstream, platform, stream, upstream, disconnect, body });
     expect(result.paths).toEqual([expectedRequest({ downstream, platform, upstream: source }, 'matrix-answer', stream).path]);
     return result;

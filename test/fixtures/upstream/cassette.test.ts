@@ -1,3 +1,4 @@
+import { clientRequest } from '../clients/index.mjs';
 import { describe, expect, it } from 'vitest';
 import {
   assertReplayComplete, checkCassette, createReplay, createSseCollector, credentialValues, findLeaks,
@@ -28,7 +29,7 @@ function exchange({ request = {}, response = {} }: { request?: Json; response?: 
     request: {
       method: 'POST', path: '/v1/chat/completions', query: {},
       headers: { 'content-type': 'application/json', authorization: `Bearer ${KEY}` },
-      body: { model: 'cassette-chat', stream: true, messages: [{ role: 'user', content: 'Say hello' }] },
+      body: clientRequest('chatStream', 'cassette-chat').body,
       ...request,
     },
     response: {

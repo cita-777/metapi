@@ -1,3 +1,4 @@
+import { clientRequest } from '../../../../test/fixtures/clients/index.mjs';
 import { downstreamFormats, downstreamPath, useProxyConformance, type DownstreamFormat } from '../../test-fixtures/proxyConformance.js';
 import { getRequiredRow, parseStoredJson } from '../../test-fixtures/tempDb.js';
 import { eq } from 'drizzle-orm';
@@ -185,17 +186,17 @@ for (const stream of [false, true]) {
 }
 
 it.each([
-  ['gemini', '/v1beta/models/fixture-model:streamGenerateContent', ' [\r\n' + json.gemini + '\n] '],
-  ['gemini', '/v1beta/models/fixture-model:countTokens', ' {"totalTokens": 3} '],
-  ['messages', '/v1/messages/count_tokens', ' {"input_tokens": 3} '],
-  ['responses', '/v1/responses/compact', ' ' + json.responses + ' '],
-] as const)('%s 的 %s 保留完整响应', async (format, path, body) => {
+  ['gemini', 'geminiStream', ' [\r\n' + json.gemini + '\n] '],
+  ['gemini', 'countGemini', ' {"totalTokens": 3} '],
+  ['messages', 'countMessages', ' {"input_tokens": 3} '],
+  ['responses', 'compact', ' ' + json.responses + ' '],
+] as const)('%s 的 %s 保留完整响应', async (format, name, body) => {
   const f = await fixture(format);
   respond = (res) => { writeHeaders(res, false); res.end(body); };
-  const response = await fetch(harness.address + path, {
-    method: 'POST', headers: { authorization: 'Bearer ' + f.key.key, 'content-type': 'application/json' },
-    body: JSON.stringify(format === 'gemini' ? { contents: [{ parts: [{ text: 'ping' }] }] }
-      : format === 'responses' ? { model, input: 'ping' } : { model, messages: [{ role: 'user', content: 'ping' }] }),
+  const sample = clientRequest(name, model, f.key.key);
+  // 去掉 SDK 的 SSE 选项，覆盖 REST 返回完整 JSON 数组的情况。
+  const response = await fetch(harness.address + sample.path.split('?')[0], {
+    method: sample.method, headers: sample.headers, body: JSON.stringify(sample.body),
   });
   const raw = await response.text();
   expect(hash(raw), raw).toBe(hash(body));

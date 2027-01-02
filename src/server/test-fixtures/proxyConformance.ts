@@ -1,4 +1,5 @@
 import './isolatedDb.js';
+import { clientRequest, toolHistory } from '../../../test/fixtures/clients/index.mjs';
 import { parseStoredJson } from './tempDb.js';
 import { eq } from 'drizzle-orm';
 import Fastify from 'fastify';
@@ -72,17 +73,9 @@ export function streamedText(format: DownstreamFormat, raw: string): string {
   }
 }
 
-// 携带已配对的调用历史，确保走 Gemini 原生端点。
+// 有工具历史时，三种兼容协议才会向 Gemini 发送原生生成请求。
 export function geminiHistory(format: DownstreamFormat) {
-  const user = { role: 'user', content: 'ping' };
-  const tool = { type: 'tool_use', name: 'read', input: {} };
-  const previous = { name: 'read', arguments: '{}' };
-  if (format === 'responses') return { input: [user, { type: 'function_call', call_id: 'old', ...previous },
-    { type: 'function_call_output', call_id: 'old', output: 'ok' }, user] };
-  if (format === 'messages') return { messages: [user, { role: 'assistant', content: [{ ...tool, id: 'old' }] },
-    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'old', content: 'ok' }] }, user] };
-  return { messages: [user, { role: 'assistant', content: null, tool_calls: [{ type: 'function', id: 'old', function: previous }] },
-    { role: 'tool', tool_call_id: 'old', content: 'ok' }, user] };
+  return format === 'gemini' ? {} : toolHistory(format);
 }
 
 export function useProxyConformance() {
@@ -153,23 +146,13 @@ export function useProxyConformance() {
       encode?: (text: string) => { encoding: string; data: Buffer<ArrayBuffer> };
     } = {},
   ) {
-    const headers = new Headers({ 'content-type': 'application/json', ...options.headers });
-    if (token) {
-      if (format === 'messages') headers.set('x-api-key', token);
-      else if (format === 'gemini') headers.set('x-goog-api-key', token);
-      else headers.set('authorization', 'Bearer ' + token);
-    }
-    const body = format === 'gemini' ? { contents: [{ role: 'user', parts: [{ text: 'ping' }] }] }
-      : format === 'completions' ? { model, stream, prompt: 'ping' }
-      : format === 'embeddings' ? { model, input: 'ping' }
-      : format === 'rerank' ? { model, query: 'ping', documents: ['pong'] }
-      : format === 'responses' ? { model, stream, input: 'ping' }
-      : { model, stream, max_tokens: 32, messages: [{ role: 'user', content: 'ping' }] };
-    const json = JSON.stringify({ ...body, ...options.body });
+    const sample = clientRequest(stream ? format + 'Stream' : format, model, token);
+    const headers = new Headers({ ...sample.headers, ...options.headers });
+    const json = JSON.stringify({ ...sample.body, ...options.body });
     const encoded = options.encode?.(json);
     if (encoded) headers.set('content-encoding', encoded.encoding);
-    return fetch(address + downstreamPath(format, model, stream), {
-      method: 'POST', headers, signal: options.signal, body: encoded?.data ?? json,
+    return fetch(address + sample.path, {
+      method: sample.method, headers, signal: options.signal, body: encoded?.data ?? json,
     });
   }
 

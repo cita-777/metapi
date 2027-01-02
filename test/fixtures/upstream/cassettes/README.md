@@ -117,12 +117,15 @@
      --max-exchanges 1
    ```
 
-3. 用合成提示词向录制器发请求。客户端凭据随便填，录制器会换成上面的 key 转发：
+3. 向录制器回放 [OpenAI SDK 的请求](../../clients/README.md)。把端口换成上一步输出的录制器端口。客户端凭据临时生成，录制器会替换它。
 
    ```bash
-   curl -sN http://127.0.0.1:<录制器端口>/v1/chat/completions \
-     -H "authorization: Bearer $LOCAL_CLIENT_TOKEN" -H 'content-type: application/json' \
-     -d '{"model":"cassette-chat","stream":true,"max_tokens":16,"messages":[{"role":"user","content":"Reply with a short greeting."}]}'
+   node --input-type=module - <<'JS'
+   import { clientRequest } from './test/fixtures/clients/index.mjs';
+   const { path, body, ...init } = clientRequest('chatStream', 'cassette-chat', crypto.randomUUID());
+   const response = await fetch('http://127.0.0.1:<录制器端口>' + path, { ...init, body: JSON.stringify(body) });
+   console.log(response.status, (await response.text()).length);
+   JS
    ```
 
 4. 录制器结束时的输出：
@@ -156,7 +159,7 @@
    ```
 
    - `--upstream` 只写协议、主机和端口，不带路径、查询参数或凭据。请求路径按客户端发来的原样转发。
-4. 用第 3 节的 curl 方式发**合成**提示词。不要让 metapi 实例或真实用户流量经过录制器。
+4. 按本地录制的第 3 步回放合成输入。不要让 metapi 实例或真实用户流量经过录制器。
 5. 结束后执行 `unset RECORD_UPSTREAM_KEY`，然后人工检查生成的文件。
    - 留意响应正文中的模型输出、上游回显内容。
    - 确认没有内部主机名或其他不该公开的信息。

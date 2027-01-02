@@ -1,5 +1,5 @@
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
-import { downstreamFormats, downstreamPath, responseText, sseData, useProxyConformance } from '../../test-fixtures/proxyConformance.js';
+import { geminiHistory, downstreamFormats, downstreamPath, responseText, sseData, useProxyConformance } from '../../test-fixtures/proxyConformance.js';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { parseProxyLogMessageMeta } from '../../services/proxyLogMessage.js';
@@ -129,25 +129,6 @@ const contents = [
   { role: 'user', parts: [{ functionResponse: { name: 'lookup', response: data } }] },
 ];
 
-// 有工具历史时，三种兼容协议才会向 Gemini 发送原生生成请求。
-const toolHistory = {
-  chat: { messages: [
-    { role: 'user', content: 'ping' },
-    { role: 'assistant', tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }] },
-    { role: 'tool', tool_call_id: 'call_1', content: 'ok' },
-  ] },
-  messages: { messages: [
-    { role: 'user', content: 'ping' },
-    { role: 'assistant', content: [{ type: 'tool_use', id: 'call_1', name: 'lookup', input: {} }] },
-    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'ok' }] },
-  ] },
-  responses: { input: [
-    { role: 'user', content: 'ping' },
-    { type: 'function_call', call_id: 'call_1', name: 'lookup', arguments: '{}' },
-    { type: 'function_call_output', call_id: 'call_1', output: 'ok' },
-  ] },
-  gemini: { contents },
-};
 const thinkingUsage = {
   promptTokenCount: 19, cachedContentTokenCount: 5, candidatesTokenCount: 6, thoughtsTokenCount: 3, totalTokenCount: 28,
 };
@@ -172,7 +153,7 @@ it.each(meteredRoutes.flatMap((row) => [false, true].map((stream) => ({ ...row, 
       url: url.replace('http:', 'https:'), sourceModel: meteredModel, preserveOriginalContent,
     }], meteredModel);
     const response = await harness.send(format, created.model, created.key.key, stream, {
-      body: { ...toolHistory[format], ...(stream && format === 'chat' && { stream_options: { include_usage: true } }) },
+      body: { ...(format === 'gemini' ? { contents } : geminiHistory(format)), ...(stream && format === 'chat' && { stream_options: { include_usage: true } }) },
     });
     const raw = await response.text();
     expect(response.status, raw).toBe(200);
