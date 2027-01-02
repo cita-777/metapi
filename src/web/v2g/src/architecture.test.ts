@@ -1,4 +1,5 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -60,38 +61,56 @@ it('工作台与聚合不加载服务端或数据库，聚合独立于界面，�
   expect([...transports]).toEqual([api]);
 });
 
-function mayReferenceBrowser(file: string, code: string, names: string[]) {
-  function visit(node: ts.Node): boolean {
-    if (ts.isIdentifier(node) || ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) {
-      if (!names.includes(node.text)) return false;
-      const property = node.parent;
-      if (!ts.isPropertyAssignment(property)) return true;
-      // 客户端的 fetch 回调只定义方法，解构赋值中的 fetch 则可能绑定浏览器函数。
-      if (property.name === node) return !ts.isArrowFunction(property.initializer);
-      // 未注解的对象属性和普通字符串字典会拓宽。其他注解（包括外部类型和 JSDoc）可能保留字面量。
-      const declaration = property.parent.parent;
-      if (ts.isIdentifier(node) || !ts.isVariableDeclaration(declaration)) return true;
-      const type = declaration.type ?? ts.getJSDocType(declaration);
-      if (!type) return false;
-      return !(ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName)
-        && type.typeName.text === 'Record' && type.typeArguments?.[1]?.kind === ts.SyntaxKind.StringKeyword);
-    }
-    return ts.forEachChild(node, visit) || false;
-  }
-  return visit(ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true));
+function browserProgram(files: Iterable<string>, lib: string[]) {
+  return ts.createProgram(Array.from(files, file => resolve(root, file)), {
+    noResolve: true, types: [], allowJs: true, target: ts.ScriptTarget.ESNext, lib,
+    moduleDetection: ts.ModuleDetectionKind.Force, moduleResolution: ts.ModuleResolutionKind.Bundler,
+    jsx: ts.JsxEmit.Preserve, paths: { '@/*': [resolve(root, workbench, '*')] },
+  });
 }
 
-it('间接使用的浏览器名称也会进入符号检查', () => {
-  for (const source of [
-    'let send; ({ fetch: send } = window); send("/")',
-    'const keys = Object.freeze({ request: "fetch" }); globalThis[keys.request]("/")',
-    'globalThis[`fetch${""}`]("/")',
-    'import type { Keys } from "./keys"; const keys: Keys = { request: "fetch" }; globalThis[keys.request]("/")',
-  ]) {
-    expect(mayReferenceBrowser('page.ts', source, ['fetch']), source).toBe(true);
+function browserCandidates(sources: Map<string, string[]>) {
+  // 只对提到浏览器名称的源文件做初筛。无法确定的引用仍交给完整的 DOM 类型检查。
+  const program = browserProgram(sources.keys(), ['lib.es5.d.ts']);
+  const checker = program.getTypeChecker();
+  const candidates = new Set<string>();
+  for (const [file, names] of sources) {
+    function visit(node: ts.Node): boolean {
+      if (ts.isIdentifier(node) || ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) {
+        if (!names.includes(node.text)) return false;
+        const property = node.parent;
+        if (!ts.isPropertyAssignment(property)) return true;
+        if (property.name === node) return !ts.isArrowFunction(property.initializer);
+        // 只排除期望类型和实际类型都明确为 string 的标签，不猜测注解、导入或断言的写法。
+        return !ts.isStringLiteralLike(node) || checker.getContextualType(node)?.flags !== ts.TypeFlags.String
+          || checker.getTypeAtLocation(property.name).flags !== ts.TypeFlags.String;
+      }
+      return ts.forEachChild(node, visit) || false;
+    }
+    if (visit(program.getSourceFile(resolve(root, file))!)) candidates.add(file);
   }
-  const source = '/** @type {{ request: "fetch" }} */\nconst keys = { request: "fetch" }; globalThis[keys.request]("/")';
-  expect(mayReferenceBrowser('page.js', source, ['fetch'])).toBe(true);
+  return candidates;
+}
+
+it('间接调用进入符号检查，普通字符串字典不触发全量解析', ({ onTestFinished }) => {
+  const dir = mkdtempSync(resolve(tmpdir(), 'metapi-browser-'));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const sources = new Map<string, string[]>();
+  function add(name: string, code: string) {
+    const file = resolve(dir, name);
+    writeFileSync(file, code);
+    sources.set(file, ['fetch']);
+  }
+  add('assign.ts', 'let send; ({ fetch: send } = window); send("/")');
+  add('frozen.ts', 'const keys = Object.freeze({ request: "fetch" }); globalThis[keys.request]("/")');
+  add('template.ts', 'globalThis[`fetch${""}`]("/")');
+  add('imported.ts', 'import type { Keys } from "./keys"; const keys: Keys = { request: "fetch" }; globalThis[keys.request]("/")');
+  for (const tag of ['type', 'satisfies']) {
+    add(tag + '.js', `/** @${tag} {{ request: "fetch" }} */\nconst keys = { request: "fetch" }; globalThis[keys.request]("/")`);
+  }
+  const expected = new Set(sources.keys());
+  add('labels.ts', 'const labels: Record<string, string> = { label: "fetch" };');
+  expect(browserCandidates(sources)).toEqual(expected);
 });
 
 it('聚合不访问浏览器，页面通过会话传输请求，不在浏览器存业务数据，兼容局域网 HTTP', () => {
@@ -100,24 +119,21 @@ it('聚合不访问浏览器，页面通过会话传输请求，不在浏览器�
   const pageNames = ['clipboard', 'subtle', 'randomUUID'];
   const globals = ['window', 'document', 'self', 'navigator', 'localStorage', 'sessionStorage'];
   // 翻译和注释里的 fetch 等词很常见。先找可用作引用的语法节点，再解析符号和跨模块别名。
-  const candidates = new Set(scripts.filter(file => {
-    if (file === transport) return false;
+  const sources = new Map<string, string[]>();
+  for (const file of scripts) {
+    if (file === transport) continue;
     const code = readFileSync(resolve(root, file), 'utf8');
     const names = [
       ...requestNames,
       ...(file.startsWith(workbench) ? ['setItem', ...pageNames] : []),
       ...(aggregation.has(file) ? globals : []),
     ];
-    if (!names.some(name => code.includes(name))) return false;
-    return mayReferenceBrowser(file, code, names);
-  }));
+    if (names.some(name => code.includes(name))) sources.set(file, names);
+  }
+  const candidates = browserCandidates(sources);
   if (!candidates.size) return;
   // 保留可达模块间的别名。独立打包的 JS 文件也不应互相覆盖全局声明。
-  const program = ts.createProgram(scripts.map(file => resolve(root, file)), {
-    noResolve: true, types: [], allowJs: true, target: ts.ScriptTarget.ESNext, lib: ['lib.es5.d.ts', 'lib.dom.d.ts'],
-    moduleDetection: ts.ModuleDetectionKind.Force, moduleResolution: ts.ModuleResolutionKind.Bundler,
-    jsx: ts.JsxEmit.Preserve, paths: { '@/*': [resolve(root, workbench, '*')] },
-  });
+  const program = browserProgram(scripts, ['lib.es5.d.ts', 'lib.dom.d.ts']);
   const checker = program.getTypeChecker();
   const browser = (node: ts.Node | undefined) => node && program.isSourceFileDefaultLibrary(node.getSourceFile());
   for (const file of scripts) {
