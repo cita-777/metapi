@@ -7,35 +7,34 @@ export function getMacAppPath(context) {
   return `${context.appOutDir}/${context.packager.appInfo.productFilename}.app`;
 }
 
-async function inspectSignature(appPath) {
+export async function macSignatureKind(appPath) {
   try {
-    const { stdout, stderr } = await execFileAsync('codesign', ['-dv', '--verbose=4', appPath]);
-    const output = `${stdout}\n${stderr}`;
-    return {
-      signed: true,
-      isAdHoc: /Signature=adhoc/i.test(output) || !/Authority=/i.test(output),
-      details: output,
-    };
-  } catch {
-    return {
-      signed: false,
-      isAdHoc: false,
-      details: '',
-    };
+    const { stderr } = await execFileAsync('codesign', ['--display', '--verbose=4', appPath], {
+      env: { ...process.env, LC_ALL: 'C' },
+    });
+    if (/^Signature=adhoc$/m.test(stderr)) return 'adhoc';
+    if (/^Authority=/m.test(stderr)) return 'certificate';
+    throw new Error('Unrecognized macOS app signature.');
+  } catch (error) {
+    if (error.code === 1 && error.stderr?.includes('code object is not signed at all')) return 'unsigned';
+    throw error;
   }
 }
 
-async function adHocSign(appPath) {
-  await execFileAsync('codesign', ['--force', '--deep', '--sign', '-', appPath]);
+export function verifyMacSignature(appPath) {
+  return execFileAsync('codesign', ['--verify', '--deep', '--strict', appPath]);
 }
 
 export async function ensureAdHocSignature(appPath) {
-  const signature = await inspectSignature(appPath);
-  if (signature.signed) {
-    return signature;
+  // 链接器能给单个可执行文件加临时签名，只有校验整个 .app 才知道资源是否也已签入。
+  try {
+    await verifyMacSignature(appPath);
+    return;
+  } catch (error) {
+    if (error.code !== 1 || await macSignatureKind(appPath) === 'certificate') throw error;
   }
 
-  console.log('[metapi-desktop] No macOS signing identity detected, applying ad-hoc signature.');
-  await adHocSign(appPath);
-  return inspectSignature(appPath);
+  console.log('[metapi-desktop] Applying ad-hoc signature to the macOS app bundle.');
+  await execFileAsync('codesign', ['--force', '--deep', '--sign', '-', appPath]);
+  await verifyMacSignature(appPath);
 }
