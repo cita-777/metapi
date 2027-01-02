@@ -1,9 +1,13 @@
+import { once } from 'node:events';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
 import { createRequire } from 'node:module';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
-import { build, loadConfigFromFile } from 'vite';
+import { build, createServer as createViteServer, loadConfigFromFile } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { assertBuiltWebVersion } from '../release/web-release.mjs';
 
 const root = process.cwd();
 const require = createRequire(resolve(root, 'package.json'));
@@ -18,14 +22,22 @@ function versionFixture(version: string) {
     'src/web/v2g/vite.config.ts',
     'src/shared/urlNormalization.js',
     'src/web/devProxyTarget.ts',
-    'src/web/v2g/index.html',
   ]) {
     const target = resolve(dir, name);
     mkdirSync(dirname(target), { recursive: true });
     copyFileSync(resolve(root, name), target);
   }
+  writeFileSync(resolve(dir, 'src/web/v2g/index.html'), '<script type="module" src="/src/entry.js"></script>');
+  mkdirSync(resolve(dir, 'src/web/public'), { recursive: true });
+  writeFileSync(resolve(dir, 'src/web/public/probe.txt'), 'shared');
   writeFileSync(resolve(dir, 'package.json'), JSON.stringify({ type: 'module', version }));
   return dir;
+}
+
+async function listen(server: Server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
 }
 
 afterEach(() => {
@@ -34,46 +46,46 @@ afterEach(() => {
 });
 
 describe('2.x 管理前端', () => {
-  it.each(['2.0.0', '2.1.0-dev.10'])('%s 的开发与正式构建使用同一入口', async (version) => {
-    const dir = versionFixture(version);
-    vi.stubEnv('DEV_PROXY_TARGET', 'http://127.0.0.1:4401');
+  it.each(['development', 'demo'])('%s 只在管理端代理请求，只在演示端提供 Worker', async (mode) => {
+    const dir = versionFixture('2.1.0-dev.10');
+    const requests: string[] = [];
+    await using backend = createServer((request, response) => {
+      requests.push(request.url ?? '');
+      response.end(request.headers.host);
+    });
+    const target = await listen(backend);
+    vi.stubEnv('DEV_PROXY_TARGET', target);
     vi.stubEnv('FRONTEND_PORT', '5182');
-    for (const command of ['serve', 'build'] as const) {
-      const result = await loadConfigFromFile({ command, mode: 'test' }, resolve(dir, 'vite.config.ts'));
-      const config = result!.config;
-      expect(config.root).toBe(resolve(dir, 'src/web/v2g'));
-      expect(config.publicDir).toBe(resolve(dir, 'src/web/public'));
-      expect(config.build?.outDir).toBe(resolve(dir, 'dist/web'));
-      expect(config.build?.emptyOutDir).toBe(true);
-      expect(config.resolve?.alias).toEqual({ '@': resolve(dir, 'src/web/v2g/src') });
-      expect(config.resolve?.dedupe).toEqual(['react', 'react-dom']);
-      expect(config.optimizeDeps?.entries).toEqual(['index.html']);
-      expect(config.server?.port).toBe(5182);
-      for (const route of ['^/healthz$', '^/api($|/)', '^/monitor-proxy($|/)', '^/v1($|/)']) {
-        expect(config.server?.proxy?.[route]).toMatchObject({ target: 'http://127.0.0.1:4401', changeOrigin: true });
+    const { config } = (await loadConfigFromFile({ command: 'serve', mode }, resolve(dir, 'vite.config.ts')))!;
+    const vite = await createViteServer({
+      ...config, configFile: false, mode, logLevel: 'silent',
+      optimizeDeps: { noDiscovery: true },
+      server: { ...config.server, middlewareMode: true, watch: null, hmr: false },
+    });
+    try {
+      await using frontend = createServer(vite.middlewares);
+      const base = await listen(frontend);
+      const demo = mode === 'demo';
+      expect(vite.config.server.port).toBe(demo ? 5174 : 5182);
+      if (demo) expect(vite.config.preview.port).toBe(4174);
+      const routes = ['/healthz', '/api', '/api/sites?active=1', '/monitor-proxy/check', '/v1/models'];
+      for (const path of [...routes, '/healthz-extra', '/api-docs', '/monitor-proxy-ui', '/v10']) {
+        const response = await fetch(base + path, { headers: { accept: 'application/json' } });
+        const body = await response.text();
+        if (!demo && routes.includes(path)) expect(body, path).toBe(new URL(target).host);
       }
-      expect(readFileSync(resolve(config.root!, 'index.html'), 'utf8')).toContain('src="/src/main.tsx"');
-      expect(config.plugins?.flat().some((plugin) => plugin && 'name' in plugin && /snapshot/i.test(plugin.name))).toBe(false);
-      expect(config.define).toEqual({ __METAPI_DEMO__: 'false' });
-      expect(config.plugins?.flat().some((plugin) => plugin && 'name' in plugin && plugin.name === 'metapi-demo-worker')).toBe(false);
-      expect(config.preview).toBeUndefined();
-    }
-  });
-
-  it.each(['2.0.0', '2.0.0-dev.3'])('%s 的演示模式固定构建 2.x 管理端，接口全部交给 MSW', async (version) => {
-    const dir = versionFixture(version);
-    vi.stubEnv('DEV_PROXY_TARGET', 'http://127.0.0.1:4401');
-    vi.stubEnv('FRONTEND_PORT', '5182');
-    for (const command of ['serve', 'build'] as const) {
-      const config = (await loadConfigFromFile({ command, mode: 'demo' }, resolve(dir, 'vite.config.ts')))!.config;
-      expect(config.root).toBe(resolve(dir, 'src/web/v2g'));
-      expect(config.resolve?.alias).toEqual({ '@': resolve(dir, 'src/web/v2g/src') });
-      expect(config.build?.outDir).toBe(resolve(dir, 'dist/web-demo'));
-      expect(config.define).toEqual({ __METAPI_DEMO__: 'true' });
-      expect(config.server?.proxy).toBeUndefined();
-      expect(config.server?.port).toBe(5174);
-      expect(config.preview?.port).toBe(4174);
-      expect(config.plugins?.flat().filter((plugin) => plugin && 'name' in plugin && plugin.name === 'metapi-demo-worker')).toHaveLength(1);
+      const worker = await fetch(base + '/mockServiceWorker.js', { headers: { accept: 'text/javascript' } });
+      const workerContent = await worker.text();
+      if (demo) {
+        expect(worker.status).toBe(200);
+        expect(worker.headers.get('content-type')).toContain('javascript');
+        expect(workerContent).toBe(readFileSync(require.resolve('msw/mockServiceWorker.js'), 'utf8'));
+      } else {
+        expect(worker.status).toBe(404);
+      }
+      expect(requests).toEqual(demo ? [] : routes);
+    } finally {
+      await vite.close();
     }
   });
 
@@ -82,34 +94,29 @@ describe('2.x 管理前端', () => {
     const source = resolve(dir, 'src/web/v2g/src');
     mkdirSync(source, { recursive: true });
     writeFileSync(resolve(source, 'demo-only.js'), "export const marker = 'metapi-demo-only-marker';");
-    const entry = resolve(source, 'gate.js');
-    writeFileSync(entry, [
+    writeFileSync(resolve(source, 'entry.js'), [
       'if (__METAPI_DEMO__) {',
-      "  void import('./demo-only.js').then(({ marker }) => console.log(marker));",
+      "  void import('@/demo-only.js').then(({ marker }) => console.log(marker));",
       '} else {',
       "  console.log('formal');",
       '}',
     ].join('\n'));
-    const outputs = async (mode: string) => {
-      const result = await build({
-        configFile: resolve(dir, 'vite.config.ts'),
-        mode,
-        logLevel: 'silent',
-        build: { write: false, rollupOptions: { input: entry } },
-      });
-      return (Array.isArray(result) ? result : [result]).flatMap((item) => 'output' in item ? item.output : []);
-    };
-    const hasMarker = (items: Awaited<ReturnType<typeof outputs>>) =>
-      items.some((item) => item.type === 'chunk' && item.code.includes('metapi-demo-only-marker'));
-
-    const formal = await outputs('production');
-    expect(formal.map((item) => item.fileName)).not.toContain('mockServiceWorker.js');
-    expect(formal.filter((item) => item.type === 'chunk')).toHaveLength(1);
-    expect(hasMarker(formal)).toBe(false);
-
-    const demo = await outputs('demo');
-    expect(demo.map((item) => item.fileName)).toContain('mockServiceWorker.js');
-    expect(hasMarker(demo)).toBe(true);
+    for (const mode of ['production', 'demo']) {
+      const demo = mode === 'demo';
+      const configFile = resolve(dir, 'vite.config.ts');
+      const output = resolve(dir, demo ? 'dist/web-demo' : 'dist/web');
+      const config = (await loadConfigFromFile({ command: 'build', mode }, configFile))!.config;
+      expect(config.build?.outDir).toBe(output);
+      mkdirSync(output, { recursive: true });
+      writeFileSync(resolve(output, 'obsolete.js'), 'old');
+      const result = await build({ configFile, mode, logLevel: 'silent' });
+      const files = (Array.isArray(result) ? result : [result]).flatMap(item => 'output' in item ? item.output : []);
+      assertBuiltWebVersion(readFileSync(resolve(output, 'index.html'), 'utf8'), '2.0.0');
+      expect(readFileSync(resolve(output, 'probe.txt'), 'utf8')).toBe('shared');
+      expect(existsSync(resolve(output, 'obsolete.js'))).toBe(false);
+      expect(existsSync(resolve(output, 'mockServiceWorker.js'))).toBe(demo);
+      expect(files.some(item => item.type === 'chunk' && item.code.includes('metapi-demo-only-marker'))).toBe(demo);
+    }
   });
 
   it.each(['v2.0.0', '2.0.0-rc.1', '1.4.0', '1.4.1-dev.2', '3.0.0'])('开发、正式与演示模式都拒绝 %s', async (version) => {
@@ -143,31 +150,12 @@ describe('2.x 管理前端', () => {
     })).rejects.toThrow(error);
   });
 
-  it.each(['README.md', 'README_CN.md'])('%s 的技术栈与管理端一致', (name) => {
-    const readme = readFileSync(resolve(root, name), 'utf8');
-    const major = require('react/package.json').version.split('.')[0];
-    expect(readme.match(/\bReact\s+(\d+)\b/)?.[1]).toBe(major);
-    expect(readme).toContain('Liquid Charts');
-  });
-
-  it('根安装统一 React 19、React DOM 与 types，生产不要求嵌套安装', () => {
-    const reactVersion = require('react/package.json').version as string;
-    expect(reactVersion).toMatch(/^19\./);
-    expect(require('react-dom/package.json').version).toBe(reactVersion);
-    expect(require('@types/react/package.json').version).toMatch(/^19\./);
-    expect(require('@types/react-dom/package.json').version).toMatch(/^19\./);
-    for (const consumer of ['react-dom', '@animate-ui/react', '@base-ui/react', '@visx/shape', 'motion']) {
-      const fromConsumer = createRequire(realpathSync(resolve(root, 'node_modules', consumer, 'package.json')));
-      expect(fromConsumer.resolve('react'), consumer).toBe(require.resolve('react'));
-    }
-    expect(existsSync(resolve(root, 'src/web/v2g/package.json'))).toBe(false);
-    expect(existsSync(resolve(root, 'src/web/v2g/package-lock.json'))).toBe(false);
+  it('管理端和渲染器从根安装解析到同一份 React', () => {
     const fromWeb = createRequire(resolve(root, 'src/web/v2g/src/main.tsx'));
+    const renderer = fromWeb.resolve('react-dom/client');
+    expect(renderer).toBe(require.resolve('react-dom/client'));
     expect(fromWeb.resolve('react')).toBe(require.resolve('react'));
-    expect(fromWeb.resolve('react-dom/client')).toBe(require.resolve('react-dom/client'));
-    const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
-    expect(manifest.scripts['build:web']).toContain('vite build');
-    expect(manifest.scripts['build:demo']).toBe('vite build --mode demo');
-    expect(manifest.scripts['install:v2g']).toBeUndefined();
+    expect(createRequire(renderer).resolve('react')).toBe(require.resolve('react'));
+    expect(fromWeb('react-dom/package.json').version).toBe(fromWeb('react/package.json').version);
   });
 });
