@@ -437,7 +437,16 @@ Kimi 国内站的可用余额和 DeepSeek 的人民币余额会按设置的汇�
 
 如果上游能直接处理客户端的扩展字段、工具或思考签名，可在 V2g 的站点编辑器中展开「代理和请求头」，开启「同协议时保留原始内容」。开关默认关闭。1.x 编辑器不显示这个开关，保存站点时会保留原有设置。
 
-这个开关适用于普通 API Key 的同协议调用。支持 Chat、Responses、Messages 和公开 Gemini，也支持 Responses compact 以及 Messages 和 Gemini 的计数请求。登录类连接仍按常规方式处理。
+普通 API Key 支持 Chat、Responses、Messages 和公开 Gemini，也支持 Responses compact 以及 Messages 和 Gemini 的计数请求。
+
+使用订阅账号时，在「OAuth 管理」中打开「原文转发」，按站点开启。设置不会启用已停用的站点或账号。以下两种请求可保留原文和未改写的压缩正文，其余登录请求仍按常规方式处理。
+
+- Codex CLI 的 Responses 请求携带与所选账号一致的 `ChatGPT-Account-Id`。HTTP 和 WebSocket 均可保留请求，普通生成请求需明确指定 `store: false`。安装标识和路由提示只随匹配的登录账号转发。
+- Antigravity CLI 的原生请求使用所选登录账号的项目，模型和动作也一致。此时保留客户端的请求 ID、会话 ID 和生成配置。公开 Gemini API 仍按原来的方式接入。
+
+Metapi 始终使用选中通道的上游凭据，不转发客户端 Cookie。仅对信任的站点开启，原文中的工具、上下文和客户端标识也会发送给该站点。
+
+Payload 规则应用于 Gemini 生成请求本身。比如要修改温度，公开 Gemini 和 Antigravity 都填写 `generationConfig.temperature`，无需添加登录封装的 `request.` 前缀。
 
 客户端通过 WebSocket 调用 `/v1/responses` 时，在「设置 → 路由与请求 → 高级设置」开启「Responses 上游使用 WebSocket」。上游也需支持 WebSocket。Metapi 为每个客户端单独连接上游，保留符合条件的 `response.create` 消息和上游事件。需要重建历史时会重新生成请求。账号禁用 WebSocket、配置了出站代理或上游拒绝升级时，Metapi 仍可通过 HTTP 转发。已发送并且结果不明确的请求不会自动重发。
 
@@ -451,7 +460,7 @@ Sub2API 站点使用普通 API Key 原样转发 `/v1/responses` 时，HTTP 和 W
   - Responses（含 compact）保留 OpenAI、ChatGPT、SDK 和 Codex 标识。OpenAI 的组织与项目头仅随这类请求转发。
   - 公开 Gemini 保留 `x-goog-api-client`，不转发客户端的计费项目头 `x-goog-user-project`。
 - **HTTP 连接**直连上游时，Metapi 尽量沿用客户端的请求头顺序。HTTPS 请求没有显式 `Connection` 头时可以和上游协商 HTTP/2。配置了出站代理时仍经过该代理。原样请求不会自动跟随上游重定向，请配置最终的接口地址。两段连接各自建立，出口地址、TLS 握手和分帧可能不同。
-- **响应**以最后一次成功调用为准。协议、动作和返回形式都匹配时，原样返回解压后的正文，保留工具参数和思考内容。客户端看到的上游模型名可能与请求中的名称不同。
+- **HTTP 响应**按最后一次成功调用判断。普通 API Key 的协议、动作和返回形式都匹配时，原样返回解压后的正文，保留工具参数和思考内容。客户端看到的上游模型名可能与请求中的名称不同。登录通道仍按提供方的流程处理 HTTP 响应。
   - 上游的 `Content-Type` 必须与返回形式匹配。JSON（含 Gemini 流式数组）使用 `application/json` 或带 `+json` 后缀的 `application/*+json`，SSE 使用 `text/event-stream`。缺失或不匹配时，Metapi 回退到常规处理。
 
 New API 和 Sub2API 的普通 API Key 开启原文转发后，可将公开 Gemini `v1beta` 请求直接发给上游。生成请求遇到端点缺失时，只有允许转换、没有返回用量且输出要求可兼容，才会尝试兼容端点。计数请求使用上游的 `countTokens`，部分网关版本会返回不支持。

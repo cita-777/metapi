@@ -121,7 +121,12 @@ export declare const adminAccountSchemas: {
   detectSite: Command<{ url: string }, { url: string; platform: string; initializationPresetId?: string; supportsCheckinPresets?: boolean }>;
   createSite: Command<SiteEdit & { name: string; url: string; initializationPresetId?: string },
     { id: number; initializationPresetId: string | null; checkinPreset: string }>;
-  patchSite: ById & Command<({ scope: 'ordinary'; status?: Status } & SiteEdit) | { scope: 'oauth'; status: 'active' }, { id: number; status: Status }>;
+  patchSite: ById & Command<
+    | ({ scope: 'ordinary'; status?: Status } & SiteEdit)
+    | { scope: 'oauth'; status: 'active' }
+    | { scope: 'oauth'; preserveOriginalContent: boolean },
+    { id: number; status: Status }
+  >;
   probeSite: ById & Command<SiteProbe, ProbeResult>;
   streamSiteProbe: ById & { body: Schema<SiteProbe>; event: Schema<SiteProbeEvent> };
   listAccounts: {

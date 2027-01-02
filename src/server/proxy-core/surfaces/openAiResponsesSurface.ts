@@ -5,7 +5,7 @@ import { readConversationResponse } from './conversationResponse.js';
 import { decideOriginalResponse, originalJsonFailure, sendOriginalJson } from '../originalResponse.js';
 import { handleOriginalConversationStream } from './originalResponseStream.js';
 import { prepareOriginalRequest } from '../originalRequest.js';
-import { preservesSub2ApiResponses } from '../originalContent.js';
+import { matchingCodexAccount, preservesSub2ApiResponses } from '../originalContent.js';
 import { getCurrentRequestLifecycle } from '../logicalRequestLifecycle.js';
 import { createSurfaceStreamReader, createSurfaceStreamWriter } from './surfaceStreamWriter.js';
 import { asTrimmedString, isNonNullObject } from '../../shared/values.js';
@@ -654,6 +654,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
           buildRequest: (endpoint) => buildEndpointRequest(endpoint),
           prepareRequest: (built) => prepareOriginalRequest(built, {
             request, downstreamPath, requestedModel, model: modelName, selected,
+            codexAccountId: matchingCodexAccount(selected, downstreamHeaders),
             session: websocketTransportRequest || (!!codexSessionStoreKey && !!built.body.previous_response_id
               && built.body.previous_response_id !== normalizedResponsesBody.previous_response_id),
             streamChanged: !nativeSub2Api && built.runtime?.stream !== isStream,

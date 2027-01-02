@@ -186,8 +186,9 @@ function extractCodexPassthroughHeaders(
 // 复用常规流程的客户端标识提取规则，不引入提供方生成的默认身份。
 export function buildOriginalRequestHeaders(
   source: Record<string, unknown>,
-  protocol: ProxyProtocol,
+  protocol: ProxyProtocol | 'antigravity',
   tokenValue: string,
+  codexAccountId?: string,
 ): Record<string, string> {
   const safe = withoutConnectionHeaders(source);
   const result = extractSafePassthroughHeaders(
@@ -210,8 +211,9 @@ export function buildOriginalRequestHeaders(
     result['anthropic-version'] ??= '2023-06-01';
     if (bearer) result.authorization = `Bearer ${tokenValue}`;
     else result['x-api-key'] = tokenValue;
-  } else if (protocol === 'gemini') {
-    result['x-goog-api-key'] = tokenValue;
+  } else if (protocol === 'gemini' || protocol === 'antigravity') {
+    if (protocol === 'antigravity') result.authorization = `Bearer ${tokenValue}`;
+    else result['x-goog-api-key'] = tokenValue;
     const client = getInputHeader(safe, 'x-goog-api-client');
     if (client) result['x-goog-api-client'] = client;
   } else {
@@ -222,6 +224,15 @@ export function buildOriginalRequestHeaders(
         extractCodexResponsesIdentity(safe),
         extractCodexPassthroughHeaders(safe, true),
       );
+      if (codexAccountId) {
+        // 路由信息只随同一账号发送，账号和凭据始终由已选通道提供。
+        result['chatgpt-account-id'] = codexAccountId;
+        for (const key of ['x-codex-installation-id', 'x-codex-routing-hint']) {
+          const value = getInputHeader(safe, key);
+          if (value) result[key] = value;
+        }
+        if (config.codexHeaderDefaults.userAgent) result['user-agent'] = config.codexHeaderDefaults.userAgent;
+      }
     }
     result.authorization = `Bearer ${tokenValue}`;
   }

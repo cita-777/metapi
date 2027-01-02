@@ -1,12 +1,12 @@
 import { executeConversationEndpoints } from './conversationEndpoints.js';
 import { decideOriginalResponse, originalJsonFailure, responseDebugDecision, sendOriginalJson } from '../originalResponse.js';
 import { forwardOriginalStream, settleOriginalStream } from './originalResponseStream.js';
-import { prepareOriginalRequest, type ProxyPost } from '../originalRequest.js';
+import { prepareOriginalAntigravityRequest, prepareOriginalRequest } from '../originalRequest.js';
 import { usesPlainApiKey } from '../originalContent.js';
 import { normalizePlatformAlias } from '../../../shared/platformIdentity.js';
 import { channelProtocolSupport, isDirectGeminiFamilyPlatform } from '../../services/channelProtocolSupport.js';
 import { getCachedModelEndpointTypes } from '../../services/modelPricingService.js';
-import { matchesPayloadRules } from '../../services/payloadRules.js';
+import { applyPayloadRules, matchesPayloadRules } from '../../services/payloadRules.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
@@ -432,9 +432,6 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           return reply.code(error.statusCode).send(error.payload);
         }
       }
-      const normalizedBody = isCountTokensAction
-        ? geminiGenerateContentTransformer.inbound.normalizeCountTokensRequest(body, actualModel, isInternalGemini)
-        : geminiGenerateContentTransformer.inbound.normalizeRequest(body, actualModel, isDirectGeminiFamily ? 'gemini' : 'compatible');
       let oauth = getOauthInfoFromAccount(selected.account);
       const firstByteTimeoutMs = Math.max(0, Math.trunc(config.proxyFirstByteTimeoutSec * 1000));
       let upstreamPath = '';
@@ -527,35 +524,57 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           const query = new URLSearchParams(queryIndex < 0 ? '' : rawUrl.slice(queryIndex));
           if (isGeminiCliDownstream && isStreamAction) query.set('alt', 'sse');
           const channelProxyUrl = resolveChannelProxyUrl(selected.site, selected.account.extraConfig);
-          const buildDirectDispatchState = (siteApiBaseUrl = selected.site.url, retryReason?: 'oauth_refresh') => {
-            const processedBody = isInternalGemini
-              ? (
-                isCountTokensAction
-                  ? { request: normalizedBody }
-                  : wrapGeminiCliRequest({
-                    modelName: actualModel,
-                    projectId: oauth?.projectId || '',
-                    request: normalizedBody as Record<string, unknown>,
-                  })
-              )
-              : normalizedBody;
-            const processedHeaders: Record<string, string> = isInternalGemini
-              ? {
+          // 原生生成不经过兼容端点的构建器。在封装登录项目之前，对 Gemini 正文应用同一份规则。
+          const directBody = () => isCountTokensAction
+            ? geminiGenerateContentTransformer.inbound.normalizeCountTokensRequest(body, actualModel, isInternalGemini)
+            : applyPayloadRules({
+              rules: config.payloadRules, protocol: selected.site.platform, siteId: selected.site.id,
+              modelName: actualModel, requestedModel,
+              payload: geminiGenerateContentTransformer.inbound.normalizeRequest(body, actualModel, 'gemini'),
+            });
+          const buildDirectRequest = (retryReason?: 'oauth_refresh'): BuiltEndpointRequest => {
+            const target = { endpoint: 'chat' as const, path: upstreamPath, retryReason };
+            const context = {
+              request, selected, downstreamPath, requestedModel, model: actualModel,
+              session: isInternalGemini || isGeminiCliDownstream,
+            };
+            if (!isInternalGemini) {
+              return prepareOriginalRequest({
+                ...target,
+                headers: { 'Content-Type': 'application/json', 'x-goog-api-key': selected.tokenValue },
+                body: directBody(),
+              }, context);
+            }
+            const runtime = {
+              executor: 'antigravity',
+              geminiEnvelope: 'gemini-cli',
+              modelName: actualModel,
+              stream: isStreamAction,
+              oauthProjectId: oauth?.projectId || null,
+              action: internalGeminiAction,
+            } as const;
+            if (isGeminiCliDownstream && oauth?.provider === 'antigravity') {
+              const original = prepareOriginalAntigravityRequest({ ...target, runtime }, context);
+              if (original) return original;
+            }
+            const normalized = directBody();
+            return prepareOriginalRequest({
+              ...target, runtime,
+              headers: {
                 'Content-Type': 'application/json',
                 ...(internalGeminiAction === 'streamGenerateContent' ? { Accept: 'text/event-stream' } : {}),
                 Authorization: `Bearer ${selected.tokenValue}`,
                 ...buildSurfaceProviderHeaders(selected.account, downstreamHeaders),
-              }
-              : {
-                'Content-Type': 'application/json',
-                'x-goog-api-key': selected.tokenValue,
-              };
-            const outgoing = prepareOriginalRequest<ProxyPost>({
-              path: upstreamPath, headers: processedHeaders, body: processedBody, retryReason,
-            }, {
-              request, selected, downstreamPath, requestedModel, model: actualModel,
-              session: isInternalGemini || isGeminiCliDownstream,
-            });
+              },
+              body: isCountTokensAction ? { request: normalized } : wrapGeminiCliRequest({
+                modelName: actualModel,
+                projectId: oauth?.projectId || '',
+                request: normalized,
+              }),
+            }, context);
+          };
+          const buildDirectDispatchState = (siteApiBaseUrl = selected.site.url, retryReason?: 'oauth_refresh') => {
+            const outgoing = buildDirectRequest(retryReason);
             const { body: requestBody, headers: requestHeaders } = outgoing;
             const preserve = outgoing.requestBody === 'original' || outgoing.requestBody === 'model';
             const search = preserve
@@ -582,18 +601,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                     siteUrl: selected.site.url,
                     targetUrl,
                     signal,
-                    request: {
-                      ...outgoing,
-                      endpoint: 'chat',
-                      runtime: {
-                        executor: 'antigravity',
-                        geminiEnvelope: 'gemini-cli',
-                        modelName: actualModel,
-                        stream: isStreamAction,
-                        oauthProjectId: oauth?.projectId || null,
-                        action: internalGeminiAction,
-                      },
-                    },
+                    request: outgoing,
                     buildInit: (_requestUrl, requestForFetch) => buildSurfacePostInit(selected.site, requestForFetch, channelProxyUrl),
                   })
                   : dispatchTrace.fetch(upstreamPath, targetUrl, {
@@ -842,9 +850,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         }
 
         const openAiBody = geminiGenerateContentTransformer.compatibility.buildOpenAiBodyFromGeminiRequest({
-          body: tryOriginal
-            ? geminiGenerateContentTransformer.inbound.normalizeRequest(body, actualModel, 'compatible')
-            : normalizedBody as Record<string, unknown>,
+          body: geminiGenerateContentTransformer.inbound.normalizeRequest(body, actualModel, 'compatible'),
           modelName: actualModel,
           stream: isStreamAction,
         });

@@ -229,9 +229,10 @@ export const adminAccountSchemas = {
   },
   patchSite: {
     params: idParams,
-    body: z.discriminatedUnion('scope', [
+    body: z.union([
       siteEdit.extend({ scope: z.literal('ordinary'), status: status.optional() }).refine((value) => Object.keys(value).length > 1),
       z.strictObject({ scope: z.literal('oauth'), status: z.literal('active') }),
+      z.strictObject({ scope: z.literal('oauth'), preserveOriginalContent: z.boolean() }),
     ]),
     response: z.strictObject({ id, status }),
   },

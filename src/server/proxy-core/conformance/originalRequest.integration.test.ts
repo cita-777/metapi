@@ -1,4 +1,5 @@
 import { clientRequest, sendClient } from '../../../../test/fixtures/clients/index.mjs';
+import codex from '../../../../test/fixtures/clients/codex.json' with { type: 'json' };
 import { downstreamFormats as formats, downstreamPath, useProxyConformance, type DownstreamFormat } from '../../test-fixtures/proxyConformance.js';
 import { createHash } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
@@ -441,6 +442,53 @@ it.each([
   expect(parseProxyLogMetadata((await logs())[0].errorMessage!).protocol?.dispatches).toMatchObject([{ requestBody: mode }]);
 });
 
+// fetch 会自行重建 Connection，逐跳字段测试要让服务端收到客户端指定的值。
+function postResponses(key: string, body: string | Buffer, headers: Record<string, string>) {
+  return new Promise<void>((resolve, reject) => {
+    const req = httpRequest(harness.address + '/v1/responses', {
+      method: 'POST', headers: {
+        'content-type': 'application/json', authorization: 'Bearer ' + key, cookie: 'private-cookie', ...headers,
+      },
+    }, (response) => {
+      response.on('end', () => response.statusCode === 200 ? resolve() : reject(new Error(String(response.statusCode))));
+      response.resume();
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+it.each(['匹配', '压缩', '不同账号', '未提供账号', '逐跳字段', '关闭'] as const)('Codex 登录通道的 HTTP 原文转发检查账号（%s）', async mode => {
+  const { db, schema } = await import('../../db/index.js');
+  const { key } = await fixture('responses', mode !== '关闭', model, 'codex');
+  await db.update(schema.accounts).set({
+    oauthProvider: 'codex', oauthAccountKey: 'current',
+    extraConfig: JSON.stringify({ oauth: { provider: 'codex', accountId: 'current' } }),
+  }).run();
+  const text = JSON.stringify({ ...codex, model }, null, 2);
+  const compressed = mode === '压缩';
+  const source = compressed ? zstdCompressSync(text) : Buffer.from(text);
+  await postResponses(key.key, source, {
+    ...(compressed ? { 'content-encoding': 'zstd' } : {}),
+    ...(mode === '未提供账号' ? {} : { 'chatgpt-account-id': mode === '不同账号' ? 'other' : 'current' }),
+    ...(mode === '逐跳字段' ? { connection: 'chatgpt-account-id' } : {}),
+    'x-codex-routing-hint': 'hint', 'x-codex-installation-id': 'device',
+  });
+  expect(sent).toHaveLength(1);
+  const [{ headers, bytes }] = sent;
+  expect(headers).toMatchObject({ authorization: 'Bearer fake', 'chatgpt-account-id': 'current' });
+  expect(headers).not.toHaveProperty('cookie');
+  if (mode === '匹配' || compressed) {
+    expect(bytes).toEqual(source);
+    expect(headers['content-encoding']).toBe(compressed ? 'zstd' : undefined);
+    expect(headers).toMatchObject({ 'x-codex-routing-hint': 'hint', 'x-codex-installation-id': 'device' });
+  } else {
+    expect(bytes.toString()).not.toBe(text);
+    expect(headers).not.toHaveProperty('x-codex-routing-hint');
+    expect(headers).not.toHaveProperty('x-codex-installation-id');
+  }
+});
+
 it('账户有 OAuth 身份时使用原凭据流程', async () => {
   const { db, schema } = await import('../../db/index.js');
   for (const enabled of [false, true]) {
@@ -455,19 +503,9 @@ it('账户有 OAuth 身份时使用原凭据流程', async () => {
 it('连接指名字段、下游凭据和内部头均不进入上游或日志', async () => {
   withConfig({ proxyDebugTraceEnabled: true, proxyDebugCaptureHeaders: true });
   const { key, logs } = await fixture('responses');
-  await new Promise<void>((resolve, reject) => {
-    const req = httpRequest(harness.address + '/v1/responses', {
-      method: 'POST', headers: {
-        'content-type': 'application/json', authorization: 'Bearer ' + key.key, cookie: 'private-cookie',
-        connection: 'close, x-stainless-lang, session-id', 'x-stainless-lang': 'private-lang',
-        'session-id': 'private-session', 'x-metapi-test': 'private-header', 'keep-alive': 'private-hop',
-      },
-    }, (response) => {
-      response.on('end', () => response.statusCode === 200 ? resolve() : reject(new Error(String(response.statusCode))));
-      response.resume();
-    });
-    req.on('error', reject);
-    req.end(sample('responses'));
+  await postResponses(key.key, sample('responses'), {
+    connection: 'close, x-stainless-lang, session-id', 'x-stainless-lang': 'private-lang',
+    'session-id': 'private-session', 'x-metapi-test': 'private-header', 'keep-alive': 'private-hop',
   });
   const { db, schema } = await import('../../db/index.js');
   const trace = await db.select().from(schema.proxyDebugTraces).all();

@@ -1,15 +1,20 @@
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import { normalizePayloadRulesConfig } from '../../services/payloadRules.js';
 import { geminiHistory, downstreamFormats, downstreamPath, responseText, sseData, useProxyConformance } from '../../test-fixtures/proxyConformance.js';
 import Fastify from 'fastify';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import type { RequestInit } from 'undici';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { parseProxyLogMessageMeta } from '../../services/proxyLogMessage.js';
 import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
+import agy from '../../../../test/fixtures/clients/antigravity.json' with { type: 'json' };
 import cliRequests from '../../../../test/fixtures/clients/gemini-cli.json' with { type: 'json' };
 
 const harness = useProxyConformance();
 const upstream = Fastify({ forceCloseConnections: true });
 const seen: { path: string; body: unknown }[] = [];
+let received: { headers: Record<string, unknown>; bytes: Buffer };
 const sourceModel = 'gemini-fixture';
 const meteredModel = 'gemini-metered';
 const forcedModel = 'gemini-3-pro-fixture';
@@ -59,6 +64,11 @@ let url: string;
 let replyBody: unknown;
 
 beforeAll(async () => {
+  upstream.removeContentTypeParser('application/json');
+  upstream.addContentTypeParser<Buffer>('application/json', { parseAs: 'buffer' }, (req, bytes, done) => {
+    received = { headers: req.headers, bytes };
+    done(null, JSON.parse((req.headers['content-encoding'] === 'gzip' ? gunzipSync(bytes) : bytes).toString()));
+  });
   upstream.get('/api/pricing', () => ({
     data: [
       ...[sourceModel, forcedModel, claudeModel].map((model_name) => ({ model_name, model_ratio: 1, completion_ratio: 1 })),
@@ -415,6 +425,58 @@ it.each(routes)('$platform 计数只使用嵌套请求，按授权路由替换�
   const attempts = await logs();
   expect(attempts).toMatchObject([{ modelRequested: model, modelActual: sourceModel, status: 'success', totalTokens: null, estimatedCost: null }]);
   expect(parseProxyLogMessageMeta(attempts[0].errorMessage ?? '').usageSource).toBe('unknown');
+});
+
+it.each([true, false])('原生 Gemini 生成按请求模型执行改写，原文开关 %s', async preserveOriginalContent => {
+  seen.length = 0;
+  replyBody = result;
+  const created = await harness.fixture('gemini', [{ url, sourceModel, preserveOriginalContent }]);
+  withConfig({ payloadRules: normalizePayloadRulesConfig({
+    override: [{ models: [{ name: created.model }], params: { 'generationConfig.temperature': 0.25 } }],
+  }) });
+  const response = await harness.send('gemini', created.model, created.key.key);
+  await response.text();
+  expect(response.status).toBe(200);
+  expect(seen).toMatchObject([{ body: { generationConfig: { temperature: 0.25 } } }]);
+});
+
+it.each(['原文', '压缩', '其他项目', '重复项目', '改写', '关闭'] as const)('登录项目匹配时保留 Antigravity CLI 请求（%s）', async mode => {
+  const { db, schema } = await import('../../db/index.js');
+  const { path, method, body } = agy;
+  const { model, project } = body;
+  if (mode === '改写') withConfig({ payloadRules: normalizePayloadRulesConfig({
+    override: [{ models: [{ name: model }], params: { 'generationConfig.temperature': 0.25 } }],
+  }) });
+  const oauthProjectId = mode === '其他项目' ? 'selected-project' : project;
+  seen.length = 0;
+  replyBody = 'data: ' + JSON.stringify(internalResult) + '\n\n';
+  const created = await harness.fixture('antigravity', [{ url, sourceModel: model, preserveOriginalContent: mode !== '关闭' }], model);
+  await db.update(schema.accounts).set({ oauthProvider: 'antigravity', oauthProjectId }).run();
+  const text = JSON.stringify(body, null, 2);
+  const raw = mode === '重复项目' ? text.replace('{', '{"pro\\u006aect":"other",') : text;
+  const compressed = mode !== '原文';
+  const bytes = compressed ? gzipSync(raw, { level: 1 }) : Buffer.from(raw);
+  const response = await fetch(harness.address + path, {
+    method, headers: {
+      authorization: 'Bearer ' + created.key.key, 'content-type': 'application/json', 'user-agent': 'client',
+      cookie: 'private', ...(compressed ? { 'content-encoding': 'gzip' } : {}),
+    }, body: bytes,
+  });
+  await response.text();
+  expect(response.status).toBe(200);
+  expect(seen).toMatchObject([{ body: { model, project: oauthProjectId } }]);
+  expect(received.headers.authorization).toBe('Bearer fake');
+  expect(received.headers.cookie).toBeUndefined();
+  if (mode === '原文' || mode === '压缩') {
+    expect(received.bytes.equals(bytes)).toBe(true);
+    expect(received.headers['user-agent']).toBe('client');
+    expect(received.headers['content-encoding']).toBe(compressed ? 'gzip' : undefined);
+  } else {
+    expect(received.headers['content-encoding']).toBeUndefined();
+    expect(seen[0].body).not.toHaveProperty('requestId', body.requestId);
+    if (mode === '改写') expect(seen[0].body).toHaveProperty('request.generationConfig.temperature', 0.25);
+  }
+  expect(await created.logs()).toMatchObject([{ status: 'success', totalTokens: 4 }]);
 });
 
 const cliCount = cliRequests['/v1internal:countTokens'];

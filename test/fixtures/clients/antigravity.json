@@ -1,0 +1,31 @@
+{
+  "method": "POST",
+  "path": "/v1internal:streamGenerateContent?alt=sse",
+  "body": {
+    "project": "example-project",
+    "requestId": "fixture-request",
+    "request": {
+      "contents": [
+        {
+          "role": "user",
+          "parts": [
+            {
+              "text": "Reply only OK"
+            }
+          ]
+        }
+      ],
+      "generationConfig": {
+        "maxOutputTokens": 262144,
+        "thinkingConfig": {
+          "includeThoughts": true,
+          "thinkingLevel": "LOW"
+        }
+      },
+      "sessionId": "fixture-session"
+    },
+    "model": "fixture-model",
+    "userAgent": "antigravity",
+    "requestType": "agent"
+  }
+}

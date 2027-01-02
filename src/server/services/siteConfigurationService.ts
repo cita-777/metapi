@@ -237,29 +237,34 @@ async function logSiteStatusChange(siteId: number, siteName: string, status: Sit
   }
 }
 
-/** 恢复授权宿主只修改站点开关。账号可能在站点停用前就已单独停用。 */
-export function restoreOauthProviderSite(id: number) {
-  return setOauthProviderSiteStatus(id, 'active');
-}
-
-export async function setOauthProviderSiteStatus(id: number, status: SiteStatus): Promise<SiteResult<{ id: number; status: SiteStatus }>> {
+/** OAuth 页面每次只改一个站点选项，不级联账号，也不接受地址和凭据变更。 */
+export async function updateOauthProviderSite(
+  id: number, change: { status: SiteStatus } | { preserveOriginalContent: boolean },
+): Promise<SiteResult<{ id: number; status: SiteStatus }>> {
   const result = await writeSite(async (tx) => {
     const sites = schema.sites;
     const site = await lockSiteForWrite(tx, id);
     if (!site) return siteError('not-found', '没有找到这个站点，请刷新页面');
     if (!findOauthProviderForSite(site)) return siteError('conflict', '该站点与 OAuth 提供方登记的地址或平台不匹配');
-    if (site.status === status) return { success: true as const, changed: false, name: site.name };
-    const updated = await tx.update(sites).set({ status, updatedAt: new Date().toISOString() })
-      .where(and(eq(sites.id, id), eq(sites.status, site.status))).run();
-    if (updated.changes !== 1) return siteError('conflict', '站点配置已被修改，请刷新页面后重试');
-    return { success: true as const, changed: true, name: site.name };
+    const status = 'status' in change ? change.status : site.status;
+    if (status !== 'active' && status !== 'disabled') return siteError('conflict', '站点状态无效');
+    const changed = 'status' in change
+      ? change.status !== site.status
+      : change.preserveOriginalContent !== site.preserveOriginalContent;
+    if (changed) {
+      const update = 'status' in change ? { status } : { preserveOriginalContent: change.preserveOriginalContent };
+      const updated = await tx.update(sites).set({ ...update, updatedAt: new Date().toISOString() })
+        .where(and(eq(sites.id, id), eq(sites.status, site.status))).run();
+      if (updated.changes !== 1) return siteError('conflict', '站点配置已被修改，请刷新页面后重试');
+    }
+    return { success: true, changed, name: site.name, status } as const;
   });
   if (!result.success) return result;
   if (result.changed) {
     invalidateSiteCaches();
-    await logSiteStatusChange(id, result.name, status, { accountsUnchanged: true });
+    if ('status' in change) await logSiteStatusChange(id, result.name, change.status, { accountsUnchanged: true });
   }
-  return { success: true, data: { id, status } };
+  return { success: true, data: { id, status: result.status } };
 }
 
 async function deleteSiteRow(tx: typeof db, id: number) {

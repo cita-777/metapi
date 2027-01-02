@@ -204,6 +204,9 @@ async function waitMs(ms: number): Promise<void> {
 
 export const antigravityExecutor: RuntimeExecutor = {
   async dispatch(input: RuntimeDispatchInput) {
+    if (input.request.requestBody === 'original' && input.request.runtime?.geminiEnvelope === 'gemini-cli') {
+      return performFetch(input, input.request, ANTIGRAVITY_RUNTIME_BASE_URLS[0] + input.request.path);
+    }
     const modelName = input.request.runtime?.modelName?.trim() || asTrimmedString(input.request.body.model);
     const runtimeBody = buildAntigravityRuntimeBody(
       input.request.body,
