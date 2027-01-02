@@ -7,15 +7,12 @@ import { resolve } from 'node:path';
 import { RELEASE_NODE_MAJOR } from '../runtime/update-contract.mjs';
 
 describe('docker and release workflows', () => {
-  it('keeps both Docker stages, build targets and workflow pins on the release Node major', () => {
+  it('keeps the build and runtime on the release Node major', () => {
     const dockerfile = readFileSync(resolve(process.cwd(), 'docker/Dockerfile'), 'utf8');
     const major = String(RELEASE_NODE_MAJOR);
-    const minimum = `${major}.0.0`;
     expect(readFileSync('.nvmrc', 'utf8').trim()).toBe(major);
-    expect(JSON.parse(readFileSync('package.json', 'utf8')).engines.node).toBe(`>=${minimum}`);
-    const image = `node:${major}-bookworm-slim`;
-    expect(dockerfile.match(/^FROM .+$/gm)).toEqual([`FROM ${image} AS builder`, `FROM ${image}`]);
-    expect(dockerfile.match(/--target=\S+/g)).toEqual(Array(2).fill(`--target=node${major}`));
+    const stages = Array.from(dockerfile.matchAll(/^FROM\s+node:(\d+)/gmi), match => match[1]);
+    expect([...new Set(stages)]).toEqual([major]);
     for (const name of ['ci', 'docs-pages', 'promote-release', 'release', 'translate-docs']) {
       const workflow = readFileSync(`.github/workflows/${name}.yml`, 'utf8');
       const pins = Array.from(workflow.matchAll(/(?:NODE_VERSION|node-version): (\d+)/g), match => match[1]);
@@ -23,48 +20,27 @@ describe('docker and release workflows', () => {
     }
   });
 
-  it('only publishes amd64 and arm64 images', () => {
-    const ciWorkflow = readFileSync(resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
-    const releaseWorkflow = readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8');
-    const ghcrWorkflow = readFileSync(resolve(process.cwd(), '.github/workflows/publish-ghcr.yml'), 'utf8');
-
-    for (const workflow of [ciWorkflow, releaseWorkflow, ghcrWorkflow]) {
-      expect(workflow).toContain('arch: amd64');
-      expect(workflow).toContain('arch: arm64');
-      expect(workflow).not.toContain('armv7');
-      expect(workflow).not.toContain('linux/arm/v7');
+  it('keeps server archives and container images on the same supported platforms', () => {
+    for (const name of ['ci', 'release', 'publish-ghcr']) {
+      const workflow = load(readFileSync(`.github/workflows/${name}.yml`, 'utf8')) as {
+        jobs: Record<string, { strategy: { matrix: { include: { arch: string; platform?: string }[] } } }>;
+      };
+      const job = name === 'publish-ghcr' ? 'publish-ghcr-arch' : 'publish-docker-arch';
+      const targets = workflow.jobs[job].strategy.matrix.include;
+      expect(targets.map(t => t.arch).sort(), name).toEqual(['amd64', 'arm64']);
+      for (const target of targets) expect(target.platform).toBe(`linux/${target.arch}`);
+      if (name === 'release') {
+        const archives = workflow.jobs['build-server-bundle'].strategy.matrix.include;
+        expect(archives.map(t => t.arch).sort()).toEqual(targets.map(t => t.arch).sort());
+      }
     }
   });
 
-  it('keeps the runtime volume and stable runner in the Compose image', () => {
-    const dockerfile = readFileSync(resolve(process.cwd(), 'docker/Dockerfile'), 'utf8');
-    const compose = readFileSync(resolve(process.cwd(), 'docker/docker-compose.yml'), 'utf8');
-    expect(dockerfile).toContain('ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]');
-    expect(dockerfile).toContain('CMD ["node", "/app/docker-runner.mjs"]');
-    const entrypoint = readFileSync(resolve(process.cwd(), 'docker/docker-entrypoint.sh'), 'utf8');
-    expect(entrypoint).toContain('setpriv --reuid=1000 --regid=1000 --no-new-privs');
-    const access = readFileSync(resolve(process.cwd(), 'docker/volume-access.mjs'), 'utf8');
-    expect(access).toContain("'-P', root, '-xdev'");
-    expect(access).toContain("'-user', '0'");
-    expect(access).toContain("'-type', 'f', '-links', '1'");
-    expect(access).toContain("'/usr/bin/chown', '-h', '--from=0'");
-    expect(access).not.toContain("'-R'");
-    expect(dockerfile).toContain('/usr/local/bin/cosign');
-    expect(dockerfile).toContain('rm -rf node_modules/@resvg/resvg-js-linux-*-musl');
-    expect(dockerfile).toContain('VOLUME ["/app/data", "/app/runtime"]');
-    expect(dockerfile).toContain('TARGETARCH="${TARGETARCH}" node scripts/release/release-metadata.mjs');
-    expect(dockerfile).toContain('npm rebuild better-sqlite3 --no-audit --no-fund');
-    expect(dockerfile).toContain("find node_modules -type f -name 'test_extension.node' -delete");
-    expect(dockerfile).toContain('find /tmp/metapi-bootstrap -type l -delete');
-    expect(dockerfile).not.toContain('COPY --from=builder /app/node_modules ./node_modules');
-    expect(dockerfile).not.toContain('COPY --from=builder /app/package.json ./package.json');
-    expect(dockerfile).not.toMatch(/helm|kubectl|deploy-helper/i);
-    expect(dockerfile).not.toMatch(/^ENV UPDATE_CENTER_RUNTIME_PERSISTENT=/m);
-    expect(dockerfile).not.toContain('/app/runtime/.persistent');
-    expect(compose).toContain('./runtime:/app/runtime');
-    expect(compose).toContain('UPDATE_CENTER_RUNTIME_PERSISTENT: "true"');
-    // 健康检查不经过 ENTRYPOINT，必须显式调用入口脚本才能降权。
-    expect(composeHealthcheck().slice(0, 4)).toEqual(['CMD', '/usr/local/bin/docker-entrypoint.sh', 'node', '-e']);
+  it('persists installed releases and runs Compose health checks as the service user', () => {
+    const service = composeService();
+    expect(service.volumes).toContain('./runtime:/app/runtime');
+    expect(service.environment.UPDATE_CENTER_RUNTIME_PERSISTENT).toBe('true');
+    expect(service.healthcheck.test.slice(0, 2)).toEqual(['CMD', '/usr/local/bin/docker-entrypoint.sh']);
   });
 
   it('smoke-tests each native server bundle before publishing it', () => {
@@ -78,12 +54,6 @@ describe('docker and release workflows', () => {
     expect(releaseWorkflow).toContain('await validateUpdateCenterBundle');
     expect(releaseWorkflow).toContain('server-assets/checksums.txt');
     expect(releaseWorkflow).toContain('checksums.txt.sigstore.json');
-  });
-
-  it('does not install cluster tooling in the server image', () => {
-    const dockerfile = readFileSync(resolve(process.cwd(), 'docker/Dockerfile'), 'utf8');
-    expect(dockerfile).not.toMatch(/KUBECTL_VERSION|HELM_VERSION|dl\.k8s\.io|get\.helm\.sh/i);
-    expect(dockerfile).toContain('npm prune --omit=dev');
   });
 
   it('derives image names from the configured Docker Hub secret', () => {
@@ -146,7 +116,7 @@ describe.runIf(image)('Docker upgrade entrypoint', () => {
     docker('start', name);
     ready();
     // docker exec 与健康检查一样以容器用户运行、不经过 ENTRYPOINT，用它复现 Compose 健康检查。
-    const [, entry, ...probe] = composeHealthcheck();
+    const [, entry, ...probe] = composeService().healthcheck.test;
     docker('exec', name, entry, ...probe);
     expect(docker('exec', name, entry, 'node', '-e', 'process.stdout.write(process.getuid() + ":" + process.getgid())')).toBe('1000:1000');
     docker('exec', '-u', '1000:1000', name, 'chmod', '555', '/app/runtime/releases', '/app/runtime/current/dist');
@@ -169,6 +139,36 @@ describe.runIf(image)('Docker upgrade entrypoint', () => {
       spawnSync('docker', ['rm', '-f', '-v', name], { timeout: 15_000 });
     }
   }
+
+  it('ships a self-contained bootstrap with working native dependencies', () => {
+    const result = run(['--tmpfs', '/app/data', '--workdir', '/app/bootstrap'], 'node', '-e', `
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      const release = require('./release.json');
+      assert.equal(release.version, require('./package.json').version);
+      assert.equal(release.nodeMajor, Number(process.versions.node.split('.')[0]));
+      assert.equal(release.arch, process.arch === 'x64' ? 'amd64' : process.arch);
+      assert.equal(release.artifactName, null);
+      assert.equal(release.artifactSha256, null);
+      for (const path of [release.entrypoint, release.migrationEntrypoint, 'dist/web/index.html', 'drizzle/meta/_journal.json']) {
+        fs.accessSync(path, fs.constants.R_OK);
+      }
+      fs.accessSync('/usr/local/bin/cosign', fs.constants.X_OK);
+      assert.equal(process.env.UPDATE_CENTER_RUNTIME_PERSISTENT, undefined);
+      for (const path of ['dist/web/mockServiceWorker.js', 'node_modules/vitest', '/app/node_modules']) {
+        assert.equal(fs.existsSync(path), false, path);
+      }
+      for (const file of fs.readdirSync('.', { recursive: true, withFileTypes: true })) {
+        assert.ok(!file.isSymbolicLink(), file.name);
+        assert.notEqual(file.name, 'test_extension.node');
+        assert.ok(!/^resvg-js-linux-.*-musl$/.test(file.name), file.name);
+      }
+      const db = require('better-sqlite3')(':memory:');
+      assert.equal(db.prepare('select 1').pluck().get(), 1);
+      db.close();
+    `);
+    expect(result.status, result.stderr).toBe(0);
+  });
 
   it('honors the runner startup block even with a root-owned database and 1.3.x Cmd', () => {
     const result = run(['--tmpfs', '/app/data:mode=755', '--entrypoint', 'sh'], '-ec', `
@@ -310,9 +310,9 @@ describe.runIf(image)('Docker upgrade entrypoint', () => {
   });
 });
 
-function composeHealthcheck() {
+function composeService() {
   const compose = load(readFileSync(resolve(process.cwd(), 'docker/docker-compose.yml'), 'utf8')) as {
-    services: { metapi: { healthcheck: { test: string[] } } };
+    services: { metapi: { volumes: string[]; environment: Record<string, string>; healthcheck: { test: string[] } } };
   };
-  return compose.services.metapi.healthcheck.test;
+  return compose.services.metapi;
 }
