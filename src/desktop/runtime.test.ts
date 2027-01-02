@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { ChildProcess } from 'node:child_process';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildDesktopServerEnv,
   createDesktopServerUrl,
@@ -59,31 +60,57 @@ describe('desktop runtime helpers', () => {
     })).toBe('/workspace/metapi');
   });
 
-  it('waits until the health probe returns ok', async () => {
-    const fetcher = vi.fn()
-      .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValueOnce({ ok: false })
-      .mockResolvedValueOnce({ ok: true });
+  describe('后端启动', () => {
+    const url = 'http://127.0.0.1:4312/api/desktop/health';
 
-    await expect(waitForServerReady({
-      url: 'http://127.0.0.1:4312/api/desktop/health',
-      fetcher,
-      timeoutMs: 250,
-      intervalMs: 1,
-    })).resolves.toBeUndefined();
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    });
 
-    expect(fetcher).toHaveBeenCalledTimes(3);
-  });
+    it('只接受成功且明确就绪的健康检查', async () => {
+      const fetcher = vi.fn()
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce(Response.json({ ok: true }, { status: 503 }))
+        .mockResolvedValueOnce(new Response('<html>'))
+        .mockResolvedValueOnce(Response.json({ ok: false }))
+        .mockResolvedValueOnce(Response.json({ ok: 'true' }))
+        .mockResolvedValueOnce(Response.json({ ok: true }));
+      vi.stubGlobal('fetch', fetcher);
+      await waitForServerReady({ url, intervalMs: 0 });
+      expect(fetcher).toHaveBeenCalledTimes(6);
+    });
 
-  it('fails when the health probe never becomes ready', async () => {
-    const fetcher = vi.fn().mockResolvedValue({ ok: false });
+    it('请求无响应也会在总时限到达时取消', async () => {
+      vi.useFakeTimers();
+      const fetcher = vi.fn((_url: string, { signal }: RequestInit) => new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      }));
+      vi.stubGlobal('fetch', fetcher);
+      const ready = expect(waitForServerReady({ url, timeoutMs: 50 })).rejects.toThrow('Timed out');
+      await vi.advanceTimersByTimeAsync(50);
+      expect(fetcher.mock.calls[0][1].signal?.aborted).toBe(true);
+      await ready;
+    });
 
-    await expect(waitForServerReady({
-      url: 'http://127.0.0.1:4312/api/desktop/health',
-      fetcher,
-      timeoutMs: 10,
-      intervalMs: 1,
-    })).rejects.toThrow('Timed out waiting for metapi desktop server');
+    it('在轮询间隔内超时也会马上结束', async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+      const ready = expect(waitForServerReady({ url, timeoutMs: 50, intervalMs: 500 })).rejects.toThrow('Timed out');
+      await vi.advanceTimersByTimeAsync(50);
+      await ready;
+    });
+
+    it.each(['error', 'exit'])('托管进程在启动时发生 %s 会结束正在等待的检查', async (event) => {
+      vi.useFakeTimers();
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+      const child = new ChildProcess();
+      const ready = waitForServerReady({ url, child });
+      if (event === 'error') child.emit('error', new Error('spawn failed'));
+      else child.emit('exit', 1, null);
+      await expect(ready).rejects.toThrow(event === 'error' ? 'spawn failed' : 'exited');
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 
   it('treats non-zero non-signal exits as fatal', () => {
