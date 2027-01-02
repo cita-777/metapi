@@ -97,12 +97,7 @@ it('聚合不访问浏览器，页面通过会话传输请求，不在浏览器�
       if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
         const call = browserPath(node.expression);
         expect(call, file).not.toMatch(/^(?:fetch|XMLHttpRequest|WebSocket|EventSource)$/);
-        if (file.startsWith(workbench) && /^(?:localStorage|sessionStorage)\.setItem$/.test(call)) {
-          expect(file).toBe(workbench + 'app/ThemePreferences.tsx');
-          expect(call).toBe('localStorage.setItem');
-          const key = node.arguments?.[0];
-          expect(key && ts.isIdentifier(key) && key.text).toMatch(/^(?:THEME_MODE_STORAGE_KEY|CORBEL_PALETTE_STORAGE_KEY)$/);
-        }
+        if (file.startsWith(workbench)) expect(call, file).not.toMatch(/^(?:localStorage|sessionStorage)\.setItem$/);
       }
       if (file.startsWith(workbench) && (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node))) {
         expect(browserPath(node), file).not.toMatch(/^(?:crypto\.(?:randomUUID|subtle)|navigator\.clipboard)$/);

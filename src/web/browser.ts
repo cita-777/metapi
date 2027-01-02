@@ -3,8 +3,12 @@ export type RemovableStorage = Pick<StorageLike, 'removeItem'> & Partial<Storage
 
 export function resolveStorage<T extends Pick<Storage, 'removeItem'>>(storage?: T | null): T | Storage | null {
   if (storage) return storage;
-  if (typeof localStorage !== 'undefined') return localStorage;
-  return null;
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    // 浏览器禁用站点存储时，读取 localStorage 属性本身就可能抛错。
+    return null;
+  }
 }
 
 /** 浏览器只在 HTTPS 或 localhost 下提供 crypto.randomUUID；局域网 HTTP 访问时自行生成 v4 UUID。 */

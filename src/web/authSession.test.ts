@@ -99,4 +99,61 @@ describe('authSession', () => {
     expect(clearAuthSessionIfCurrent(previous, storage)).toBe(false);
     expect(getAuthToken(storage)).toBe('same-token');
   });
+
+  it('写入期间另一个标签页完成登录时，保留对方的身份与有效期', () => {
+    const storage = createMemoryStorage();
+    persistAuthSession(storage, 'first', 1000, 0);
+    const first = getAuthSession(storage, 1);
+    const write = storage.setItem;
+    storage.setItem = (key, value) => {
+      write(key, value);
+      if (key === 'auth_token') {
+        write('auth_token', 'other-tab');
+        write('auth_token_expires_at', '3000');
+      }
+    };
+    expect(persistAuthSession(storage, 'second', 2000, 0)).toBe(false);
+    expect(first.signal.aborted).toBe(true);
+    expect(getAuthSession(storage, 2)).toMatchObject({ token: 'other-tab', expiresAt: 3000 });
+  });
+
+  it('轮换期间另一页不会读到使用新有效期的旧令牌', () => {
+    const storage = createMemoryStorage();
+    persistAuthSession(storage, 'old', 1000, 0);
+    const observed: string[] = [];
+    const write = storage.setItem;
+    storage.setItem = (key, value) => {
+      write(key, value);
+      const current = storage.getItem('auth_token');
+      if (current) observed.push(`${current}/${storage.getItem('auth_token_expires_at')}`);
+    };
+    persistAuthSession(storage, 'new', 2000, 0);
+    expect(observed).not.toContain('old/2000');
+    expect(getAuthSession(storage, 1)).toMatchObject({ token: 'new', expiresAt: 2000 });
+  });
+
+  it('保存失败后读到的状态已过期时，不会清掉另一页刚完成的登录', () => {
+    const otherTab = createMemoryStorage();
+    let failed = false;
+    const storage = {
+      ...otherTab,
+      setItem(key: string, value: string) {
+        if (key === 'auth_token') {
+          failed = true;
+          throw new DOMException('full', 'QuotaExceededError');
+        }
+        otherTab.setItem(key, value);
+      },
+      getItem(key: string) {
+        const value = otherTab.getItem(key);
+        if (failed && key === 'auth_token_expires_at') {
+          failed = false;
+          persistAuthSession(otherTab, 'other', 3000, 0);
+        }
+        return value;
+      },
+    };
+    expect(persistAuthSession(storage, 'first', 2000, 0)).toBe(false);
+    expect(getAuthSession(otherTab, 1)).toMatchObject({ token: 'other', expiresAt: 3000 });
+  });
 });

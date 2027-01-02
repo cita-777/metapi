@@ -953,6 +953,16 @@ describe('api proxy test timeout handling', () => {
     expect(getAuthToken()).toBe('new-token');
   });
 
+  it('管理员令牌已轮换但本地存储已满时，保留成功回执并结束旧会话', async () => {
+    const receipt = { success: true, session: 'refresh' };
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ result: { data: receipt } }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    await expect(api.credentials.rotate('token-1', 'new-token')).resolves.toEqual(receipt);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(getAuthToken()).toBeNull();
+  });
+
   it('备份部分提交由分段回执确认，非成功响应始终按请求失败处理', async () => {
     const partial = {
       outcome: 'partial', message: '设置段未导入', allImported: false, committedSections: ['accounts'],

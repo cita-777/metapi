@@ -2,10 +2,9 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { zhToEnSupplemental } from './i18n.supplement.js';
 import { serverTranslations } from './serverTranslations.js';
 import { enumTranslationContexts, type EnumTranslationContext } from './domain/enumTranslations';
+import { readPreference, savePreference } from './appLocalState';
 
 export type Language = 'zh' | 'en';
-
-const LANGUAGE_STORAGE_KEY = 'app_language';
 
 const zhToEn: Record<string, string> = {
   '请求正文': 'Request body',
@@ -116,6 +115,7 @@ const zhToEn: Record<string, string> = {
   '当前 IP 不在管理白名单中': 'Current IP is not in admin allowlist',
   '当前识别到的管理端 IP（由服务端判定）：': 'Current recognized admin IP (server-side detected):',
   '无法连接到服务器': 'Unable to connect to server',
+  '无法保存登录信息，请检查浏览器存储权限和剩余空间': 'Could not save your session. Check browser storage permissions and available space.',
   '请输入管理员令牌后继续。': 'Enter admin token to continue.',
   '管理员令牌': 'Admin Token',
   '管理员入口': 'Admin Access',
@@ -505,7 +505,7 @@ function enforceStrictEnglish(text: string): string {
 }
 
 function resolveStoredLanguage(): Language {
-  const stored = localStorage.getItem(LANGUAGE_STORAGE_KEY);
+  const stored = readPreference('language');
   if (stored === 'zh' || stored === 'en') return stored;
   return navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
 }
@@ -794,7 +794,7 @@ export function I18nProvider({
   const setLanguage = useCallback((next: Language) => {
     runtimeLanguage = next;
     setLanguageState(next);
-    localStorage.setItem(LANGUAGE_STORAGE_KEY, next);
+    savePreference('language', next);
     document.documentElement.setAttribute('lang', next === 'zh' ? 'zh-CN' : 'en');
   }, []);
 

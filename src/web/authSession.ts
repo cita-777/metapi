@@ -82,25 +82,59 @@ export function clearAuthSession(storage?: RemovableStorage | null): void {
   publishSession(target, null, null);
 }
 
+function readStoredSession(storage: AuthStorage) {
+  try {
+    return {
+      token: storage.getItem(AUTH_TOKEN_STORAGE_KEY)?.trim() || null,
+      expiresAt: storage.getItem(AUTH_TOKEN_EXPIRES_AT_STORAGE_KEY),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function persistAuthSession(
   storage: AuthStorage | null | undefined,
   token: string,
   ttlMs = AUTH_SESSION_DURATION_MS,
   nowMs = Date.now(),
-): void {
+): boolean {
   const target = resolveStorage(storage);
-  if (!target) return;
+  if (!target) return false;
 
   const cleanToken = token.trim();
   if (!cleanToken) {
     clearAuthSession(target);
-    return;
+    return false;
   }
 
+  const previous = readStoredSession(target);
+  if (!previous) {
+    publishSession(target, null, null);
+    return false;
+  }
   const expiresAt = nowMs + Math.max(1, Math.trunc(ttlMs));
-  target.setItem(AUTH_TOKEN_STORAGE_KEY, cleanToken);
-  target.setItem(AUTH_TOKEN_EXPIRES_AT_STORAGE_KEY, String(expiresAt));
-  publishSession(target, cleanToken, expiresAt, true);
+  const expiry = String(expiresAt);
+  try {
+    // 另一标签页能看到每次写入。轮换时先撤下旧令牌，避免用新有效期重新验证旧身份。
+    if (previous.token && previous.token !== cleanToken) target.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    // 先确认有效期已保存，防止残缺的会话被识别为没有有效期的旧版登录。
+    target.setItem(AUTH_TOKEN_EXPIRES_AT_STORAGE_KEY, expiry);
+    if (target.getItem(AUTH_TOKEN_EXPIRES_AT_STORAGE_KEY) === expiry) {
+      target.setItem(AUTH_TOKEN_STORAGE_KEY, cleanToken);
+    }
+  } catch {
+    // 配额耗尽时两次写入可能只完成了一次，以下面的实际结果为准。
+  }
+  const saved = readStoredSession(target);
+  if (saved?.token === cleanToken && saved.expiresAt === expiry) {
+    publishSession(target, cleanToken, expiresAt, true);
+    return true;
+  }
+
+  // 孤立的时间戳不能登录，下次保存会覆盖它。按回读结果删除键会误删另一页随后写入的会话。
+  publishSession(target, null, null);
+  return false;
 }
 
 export function getAuthSession(
@@ -110,10 +144,10 @@ export function getAuthSession(
   const target = resolveStorage(storage);
   if (!target) return emptySession;
 
-  const token = (target.getItem(AUTH_TOKEN_STORAGE_KEY) || '').trim();
-  if (!token) return publishSession(target, null, null);
+  const stored = readStoredSession(target);
+  if (!stored?.token) return publishSession(target, null, null);
+  const { token, expiresAt: expiresAtRaw } = stored;
 
-  const expiresAtRaw = target.getItem(AUTH_TOKEN_EXPIRES_AT_STORAGE_KEY);
   if (!expiresAtRaw) {
     // Legacy migration: set a default TTL the first time we read an old session.
     persistAuthSession(target, token, AUTH_SESSION_DURATION_MS, nowMs);

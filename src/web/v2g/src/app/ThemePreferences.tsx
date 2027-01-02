@@ -7,11 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import {
-  CORBEL_PALETTE_STORAGE_KEY,
-  LEGACY_THEME_STORAGE_KEY,
-  THEME_MODE_STORAGE_KEY,
-} from '../../../appLocalState';
+import { readPreference, savePreference } from '../../../appLocalState';
 import {
   DEFAULT_PALETTE,
   THEME_PALETTES,
@@ -30,16 +26,13 @@ type Preferences = {
 const ThemeContext = createContext<Preferences | null>(null);
 
 export function readThemePreferences(
-  storage: Pick<Storage, 'getItem'> | null = typeof localStorage === 'undefined'
-    ? null
-    : localStorage,
+  storage?: Pick<Storage, 'getItem'> | null,
 ) {
   const savedMode =
-    storage?.getItem(THEME_MODE_STORAGE_KEY) ??
-    storage?.getItem(LEGACY_THEME_STORAGE_KEY);
+    readPreference('theme', storage) ?? readPreference('legacyTheme', storage);
   const mode: ThemeMode =
     savedMode === 'light' || savedMode === 'dark' ? savedMode : 'system';
-  const savedPalette = storage?.getItem(CORBEL_PALETTE_STORAGE_KEY);
+  const savedPalette = readPreference('palette', storage);
   const palette =
     THEME_PALETTES.find((entry) => entry.id === savedPalette)?.id ??
     DEFAULT_PALETTE;
@@ -78,11 +71,11 @@ export function ThemePreferencesProvider({
     document.documentElement.setAttribute('data-palette', preferences.palette);
   }, [dark, preferences.palette]);
   const setMode = useCallback((mode: ThemeMode) => {
-    localStorage.setItem(THEME_MODE_STORAGE_KEY, mode);
+    savePreference('theme', mode);
     setPreferences((previous) => ({ ...previous, mode }));
   }, []);
   const setPalette = useCallback((palette: ThemePaletteId) => {
-    localStorage.setItem(CORBEL_PALETTE_STORAGE_KEY, palette);
+    savePreference('palette', palette);
     setPreferences((previous) => ({ ...previous, palette }));
   }, []);
   const setDark = useCallback(

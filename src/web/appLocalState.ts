@@ -1,49 +1,62 @@
 import { resolveStorage, type RemovableStorage } from './browser.js';
 import { clearAuthSession } from './authSession.js';
 
-export const THEME_MODE_STORAGE_KEY = 'theme_mode';
-export const LEGACY_THEME_STORAGE_KEY = 'theme';
-const USER_PROFILE_STORAGE_KEY = 'user_profile';
-const FIRST_USE_DOC_REMINDER_KEY = 'metapi_first_use_docs_reminder_seen_v1';
-const SITES_ENABLED_ONLY_STORAGE_KEY = 'metapi:sites:enabled-only';
-const ACCOUNTS_ENABLED_ONLY_STORAGE_KEY = 'metapi:accounts:enabled-only';
-export const CORBEL_PALETTE_STORAGE_KEY = 'metapi:corbel:palette';
-const DASHBOARD_CHARTS_STORAGE_KEY = 'metapi:dashboard:charts';
-const SIDEBAR_STORAGE_KEY = 'metapi:sidebar';
+const preferences = {
+  language: 'app_language',
+  theme: 'theme_mode',
+  legacyTheme: 'theme',
+  palette: 'metapi:corbel:palette',
+  charts: 'metapi:dashboard:charts',
+  sidebar: 'metapi:sidebar',
+};
+
+export function readPreference(
+  name: keyof typeof preferences,
+  storage: Pick<Storage, 'getItem'> | null = resolveStorage<Storage>(),
+) {
+  try {
+    return storage?.getItem(preferences[name]) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function savePreference(name: keyof typeof preferences, value: string | null): void {
+  const storage = resolveStorage<Storage>();
+  try {
+    if (value === null) storage?.removeItem(preferences[name]);
+    else storage?.setItem(preferences[name], value);
+  } catch {
+    // 偏好无法持久化时，仍允许用户在本页切换。
+  }
+}
 
 /** 导航是展开还是只剩图标。没有选过时看窗口够不够宽。 */
 export function readSidebarOpen(): boolean {
-  const saved = resolveStorage<Storage>()?.getItem(SIDEBAR_STORAGE_KEY);
+  const saved = readPreference('sidebar');
   if (saved === 'open' || saved === 'rail') return saved === 'open';
   return typeof window === 'undefined' || !window.matchMedia?.('(max-width: 1099px)').matches;
 }
 
 export function saveSidebarOpen(open: boolean): void {
-  resolveStorage<Storage>()?.setItem(SIDEBAR_STORAGE_KEY, open ? 'open' : 'rail');
+  savePreference('sidebar', open ? 'open' : 'rail');
 }
 
 /** 仪表盘的“更多图表”是否展开。 */
 export function readDashboardChartsOpen(): boolean {
-  return resolveStorage<Storage>()?.getItem(DASHBOARD_CHARTS_STORAGE_KEY) === 'open';
+  return readPreference('charts') === 'open';
 }
 
 export function saveDashboardChartsOpen(open: boolean): void {
-  const storage = resolveStorage<Storage>();
-  if (open) storage?.setItem(DASHBOARD_CHARTS_STORAGE_KEY, 'open');
-  else storage?.removeItem(DASHBOARD_CHARTS_STORAGE_KEY);
+  savePreference('charts', open ? 'open' : null);
 }
 
 export function clearAppInstallationState(storage?: RemovableStorage | null): void {
   const target = resolveStorage(storage);
   if (!target) return;
   clearAuthSession(target);
-  target.removeItem(THEME_MODE_STORAGE_KEY);
-  target.removeItem(LEGACY_THEME_STORAGE_KEY);
-  target.removeItem(USER_PROFILE_STORAGE_KEY);
-  target.removeItem(FIRST_USE_DOC_REMINDER_KEY);
-  target.removeItem(SITES_ENABLED_ONLY_STORAGE_KEY);
-  target.removeItem(ACCOUNTS_ENABLED_ONLY_STORAGE_KEY);
-  target.removeItem(CORBEL_PALETTE_STORAGE_KEY);
-  target.removeItem(DASHBOARD_CHARTS_STORAGE_KEY);
-  target.removeItem(SIDEBAR_STORAGE_KEY);
+  for (const key of [
+    preferences.theme, preferences.legacyTheme, preferences.palette, preferences.charts, preferences.sidebar,
+    'user_profile', 'metapi_first_use_docs_reminder_seen_v1', 'metapi:sites:enabled-only', 'metapi:accounts:enabled-only',
+  ]) target.removeItem(key);
 }
