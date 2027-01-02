@@ -22,6 +22,9 @@ export async function listReleases({ repository, token, fetchImpl = fetch }) {
     });
     if (!response.ok) throw new Error(`Listing releases failed: HTTP ${response.status}`);
     const releases = await response.json();
+    if (!Array.isArray(releases) || releases.some(item => typeof item?.tag_name !== 'string')) {
+      throw new Error('Invalid release list');
+    }
     pages.push(releases);
     if (releases.length < 100) return pages;
   }

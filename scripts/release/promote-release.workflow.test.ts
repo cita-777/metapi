@@ -64,9 +64,6 @@ describe('release promotion workflow', () => {
     expect(steps.map((step) => step.name).slice(-3)).toEqual([
       'Create multi-arch manifests', 'Find the highest published stable release', 'Promote the highest published stable release',
     ]);
-    const publish = release.jobs['publish-release'].steps.find((step) => step.name === 'Publish the complete release')!;
-    expect(publish.run).toContain('--latest=false');
-    expect(publish.run).not.toMatch(/--latest(?!=false)/);
   });
 
   itWithBash('accepts only published release tags', () => {

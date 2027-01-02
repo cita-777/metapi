@@ -34,7 +34,7 @@ export default {
     'scripts/desktop/{afterPack,afterSign}.mjs',
     // 发布和预览 workflow 直接调用，部分使用内联脚本动态 import。
     'scripts/desktop/{assembleReleaseAssets,smokePackagedBackend,verifyMacArchitecture}.mjs',
-    'scripts/release/{highest-stable-tag,smoke-web-release,validate-release,verify-public-assets}.mjs',
+    'scripts/release/{highest-stable-tag,publish-release,smoke-web-release,validate-release}.mjs',
     'scripts/preview/{check-preview-worker-config,static-preview-gate}.mjs',
   ],
 } satisfies KnipConfig;
