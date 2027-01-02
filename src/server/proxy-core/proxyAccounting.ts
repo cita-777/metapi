@@ -7,7 +7,7 @@ import { getCurrentRequestLifecycle } from './logicalRequestLifecycle.js';
 import { formatUtcSqlDateTime } from '../services/localTimeService.js';
 import { composeProxyLogMessage } from '../services/proxyLogMessage.js';
 import { insertProxyLog } from '../services/proxyLogStore.js';
-import { estimateProxyCost } from '../services/modelPricingService.js';
+import { estimateProxyCost, type ProxyBillingDetails } from '../services/modelPricingService.js';
 import { resolveProxyLogBilling } from '../services/proxyBilling.js';
 import { resolveProxyUsageWithSelfLogFallback, type ProxyUsageFallbackResult } from '../services/proxyUsageFallbackService.js';
 import type { parseProxyUsage } from '../services/proxyUsageParser.js';
@@ -212,11 +212,30 @@ export function resolveSurfaceUsage(
   });
 }
 
-// 计价使用归一化后的数字。只有上游或面板报告过用量，零才是有效的统计样本。
-export function proxyLogUsage({ usageSource, promptTokens, completionTokens, totalTokens }: ProxyUsageFallbackResult) {
-  return usageSource === 'unknown'
-    ? { usageSource, promptTokens: null, completionTokens: null, totalTokens: null }
-    : { usageSource, promptTokens, completionTokens, totalTokens };
+// 面板匹配和计价沿用上游口径。写日志时才把单独报告的缓存计入输入，保留各自的计价数量与金额。
+export function proxyLogUsage(
+  usage: ProxyUsageFallbackResult, parsed: ParsedUsage, billingDetails: ProxyBillingDetails | null,
+) {
+  const { usageSource, completionTokens } = usage;
+  if (usageSource === 'unknown') {
+    return { usageSource, promptTokens: null, completionTokens: null, totalTokens: null, billingDetails };
+  }
+  const meta = usage.selfLogBillingMeta;
+  const included = meta?.promptTokensIncludeCache ?? parsed.promptTokensIncludeCache ?? parsed.reportedCache?.includedInPrompt;
+  const cacheReadTokens = meta?.cacheReadTokens ?? parsed.reportedCache?.read ?? parsed.cacheReadTokens;
+  const cacheCreationTokens = meta?.cacheCreationTokens ?? parsed.reportedCache?.creation ?? parsed.cacheCreationTokens;
+  const separate = included === false ? cacheReadTokens + cacheCreationTokens : 0;
+  const promptTokens = usage.promptTokens + separate;
+  const totalTokens = separate ? Math.max(usage.totalTokens, promptTokens + completionTokens) : usage.totalTokens;
+  if (separate && billingDetails) {
+    billingDetails = {
+      ...billingDetails,
+      usage: {
+        ...billingDetails.usage, promptTokens, totalTokens, cacheReadTokens, cacheCreationTokens, promptTokensIncludeCache: true,
+      },
+    };
+  }
+  return { usageSource, promptTokens, completionTokens, totalTokens, billingDetails };
 }
 
 export type AttemptBillingInput =
@@ -236,9 +255,8 @@ export async function resolveAttemptBilling(input: AttemptBillingInput) {
       resolvedUsage: usage,
     });
     return {
-      ...proxyLogUsage(usage),
+      ...proxyLogUsage(usage, input.parsedUsage, billingDetails ?? null),
       estimatedCost,
-      billingDetails: billingDetails ?? null,
     };
   }
   if (surface === 'search') return { ...ZERO_PROXY_TOKENS, estimatedCost: 0 };

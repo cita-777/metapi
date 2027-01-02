@@ -261,6 +261,24 @@ it.each([false, true])('Messages 兼容重发或换通道只使用最终响应�
   expect((await f.logs()).filter(row => row.totalTokens)).toMatchObject([{ ...usage, status: 'success' }]);
 });
 
+it.each([false, true])('Messages 日志输入包含独立上报的缓存，计价分项不重叠（原样转发 %s）', async preserve => {
+  const f = await fixture('messages', preserve);
+  const cache = '"cache_read_input_tokens":5,"cache_creation_input_tokens":7,"cache_creation":{"ephemeral_1h_input_tokens":7}';
+  const wire = streams.messages.replace('"input_tokens":3', '"input_tokens":3,' + cache);
+  respond = res => res.writeHead(200, { 'content-type': 'text/event-stream' }).end(wire);
+  const response = await harness.send('messages', model, f.key.key, true);
+  const raw = await response.text();
+  if (preserve) expect(raw).toBe(wire);
+  await harness.expectBilledOnce(f, {
+    channelId: f.channelIds[0], stream: true, cost: 0.000032,
+    usage: { promptTokens: 15, completionTokens: 1, totalTokens: 16 },
+  });
+  expect(parseStoredJson((await f.logs())[0].billingDetails)).toMatchObject({
+    usage: { billablePromptTokens: 3, cacheReadTokens: 5, cacheCreationTokens: 7, promptTokensIncludeCache: true },
+    breakdown: { inputCost: 0.000006, cacheReadCost: 0.00001, cacheCreationCost: 0.000014, outputCost: 0.000002 },
+  });
+});
+
 it('Messages 原文被拒后首次规范化重发成功，原样返回 SSE 且只结算一次', async () => {
   withConfig({ proxyFirstByteTimeoutSec: 1, disableCrossProtocolFallback: true });
   const f = await harness.fixture(platforms.messages, [{ url, sourceModel: 'up-model', preserveOriginalContent: true }], 'up-model');
