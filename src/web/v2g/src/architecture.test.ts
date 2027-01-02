@@ -61,9 +61,10 @@ it('工作台与聚合不加载服务端或数据库，聚合独立于界面，�
   expect([...transports]).toEqual([api]);
 });
 
-function browserProgram(files: Iterable<string>, lib: string[]) {
+function browserProgram(files: Iterable<string>) {
   return ts.createProgram(Array.from(files, file => resolve(root, file)), {
-    noResolve: true, types: [], allowJs: true, target: ts.ScriptTarget.ESNext, lib,
+    noResolve: true, types: [], allowJs: true, target: ts.ScriptTarget.ESNext,
+    lib: ['lib.es5.d.ts', 'lib.dom.d.ts'],
     moduleDetection: ts.ModuleDetectionKind.Force, moduleResolution: ts.ModuleResolutionKind.Bundler,
     jsx: ts.JsxEmit.Preserve, paths: { '@/*': [resolve(root, workbench, '*')] },
   });
@@ -71,7 +72,7 @@ function browserProgram(files: Iterable<string>, lib: string[]) {
 
 function browserCandidates(sources: Map<string, string[]>) {
   // 只对提到浏览器名称的源文件做初筛。无法确定的引用仍交给完整的 DOM 类型检查。
-  const program = browserProgram(sources.keys(), ['lib.es5.d.ts']);
+  const program = browserProgram(sources.keys());
   const checker = program.getTypeChecker();
   const candidates = new Set<string>();
   for (const [file, names] of sources) {
@@ -105,6 +106,11 @@ it('间接调用进入符号检查，普通字符串字典不触发全量解析'
   add('frozen.ts', 'const keys = Object.freeze({ request: "fetch" }); globalThis[keys.request]("/")');
   add('template.ts', 'globalThis[`fetch${""}`]("/")');
   add('imported.ts', 'import type { Keys } from "./keys"; const keys: Keys = { request: "fetch" }; globalThis[keys.request]("/")');
+  add('dom.ts', `
+    type RequestKey = typeof globalThis extends { location: unknown } ? Lowercase<"FETCH"> : string;
+    const keys: { request: RequestKey } = { request: "fetch" };
+    globalThis[keys.request]("/");
+  `);
   for (const tag of ['type', 'satisfies']) {
     add(tag + '.js', `/** @${tag} {{ request: "fetch" }} */\nconst keys = { request: "fetch" }; globalThis[keys.request]("/")`);
   }
@@ -133,7 +139,7 @@ it('聚合不访问浏览器，页面通过会话传输请求，不在浏览器�
   const candidates = browserCandidates(sources);
   if (!candidates.size) return;
   // 保留可达模块间的别名。独立打包的 JS 文件也不应互相覆盖全局声明。
-  const program = browserProgram(scripts, ['lib.es5.d.ts', 'lib.dom.d.ts']);
+  const program = browserProgram(scripts);
   const checker = program.getTypeChecker();
   const browser = (node: ts.Node | undefined) => node && program.isSourceFileDefaultLibrary(node.getSourceFile());
   for (const file of scripts) {
