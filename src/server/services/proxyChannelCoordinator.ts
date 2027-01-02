@@ -1,3 +1,4 @@
+import type { ProxySourceSnapshot } from './proxySourceSnapshot.js';
 import { config } from '../config.js';
 import { combineRequestSignal } from '../proxy-core/logicalRequestLifecycle.js';
 import {
@@ -15,9 +16,11 @@ type LeaseWaiter<Result> = {
   grant: (acquire: () => Result) => void;
 };
 
+type ChannelLeaseOwner = { source: ProxySourceSnapshot | undefined };
+
 type ChannelRuntimeState = {
-  activeLeaseIds: Set<number>;
-  queue: Set<LeaseWaiter<AcquireProxyChannelLeaseResult>>;
+  activeLeases: Set<ChannelLeaseOwner>;
+  queue: Set<LeaseWaiter<AcquireProxyChannelLeaseResult> & ChannelLeaseOwner>;
 };
 
 type SiteRuntimeState = {
@@ -139,7 +142,7 @@ function getOrCreateChannelRuntimeState(channelId: number): ChannelRuntimeState 
   let state = channelRuntimeStates.get(channelId);
   if (!state) {
     state = {
-      activeLeaseIds: new Set<number>(),
+      activeLeases: new Set(),
       queue: new Set(),
     };
     channelRuntimeStates.set(channelId, state);
@@ -150,7 +153,7 @@ function getOrCreateChannelRuntimeState(channelId: number): ChannelRuntimeState 
 function maybeDeleteChannelRuntimeState(channelId: number): void {
   const state = channelRuntimeStates.get(channelId);
   if (!state) return;
-  if (state.activeLeaseIds.size <= 0 && state.queue.size === 0) {
+  if (state.activeLeases.size <= 0 && state.queue.size === 0) {
     channelRuntimeStates.delete(channelId);
   }
 }
@@ -265,14 +268,14 @@ class ProxyChannelCoordinator {
     stickySessionBindings.delete(normalizedKey);
   }
 
-  getActiveChannelIds(): number[] {
-    const ids: number[] = [];
-    for (const [channelId, state] of channelRuntimeStates.entries()) {
-      if (state.activeLeaseIds.size > 0) {
-        ids.push(channelId);
-      }
+  // 每条通道每轮最多探测一次，取最早仍在用的租约。不保存凭据。
+  getActiveChannelSources(): Map<number, ProxySourceSnapshot | undefined> {
+    const result = new Map<number, ProxySourceSnapshot | undefined>();
+    for (const [channelId, state] of channelRuntimeStates) {
+      const lease = state.activeLeases.values().next().value;
+      if (lease) result.set(channelId, lease.source);
     }
-    return ids;
+    return result;
   }
 
   getChannelLoadSnapshot(input: {
@@ -290,7 +293,7 @@ class ProxyChannelCoordinator {
       oauthProvider: input.accountOauthProvider,
     });
     const state = channelId > 0 ? channelRuntimeStates.get(channelId) : null;
-    const activeLeaseCount = state?.activeLeaseIds.size ?? 0;
+    const activeLeaseCount = state?.activeLeases.size ?? 0;
     const waitingCount = state?.queue.size ?? 0;
     const denominator = concurrencyLimit > 0 ? concurrencyLimit : 1;
     return {
@@ -318,6 +321,7 @@ class ProxyChannelCoordinator {
   }
 
   async acquireChannelLease(input: {
+    source?: ProxySourceSnapshot;
     channelId: number;
     accountExtraConfig?: string | null;
     accountOauthProvider?: string | null;
@@ -343,10 +347,10 @@ class ProxyChannelCoordinator {
     }
 
     const state = getOrCreateChannelRuntimeState(channelId);
-    if (state.activeLeaseIds.size < concurrencyLimit) {
+    if (state.activeLeases.size < concurrencyLimit) {
       return {
         status: 'acquired',
-        lease: this.createTrackedLease(channelId, state),
+        lease: this.createTrackedLease(channelId, state, input.source),
       };
     }
 
@@ -354,7 +358,7 @@ class ProxyChannelCoordinator {
     if (timeout.waitMs <= 0) return timeout;
     return await waitForLease(
       state.queue,
-      { signal },
+      { signal, source: input.source },
       timeout,
       () => maybeDeleteChannelRuntimeState(channelId),
     );
@@ -412,9 +416,9 @@ class ProxyChannelCoordinator {
     };
   }
 
-  private createTrackedLease(channelId: number, state: ChannelRuntimeState): ProxyChannelLease {
-    const leaseId = nextLeaseId++;
-    state.activeLeaseIds.add(leaseId);
+  private createTrackedLease(channelId: number, state: ChannelRuntimeState, source?: ProxySourceSnapshot): ProxyChannelLease {
+    const lease = { source };
+    state.activeLeases.add(lease);
 
     let released = false;
     let expiryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -425,7 +429,7 @@ class ProxyChannelCoordinator {
       released = true;
       if (expiryTimer) clearTimeout(expiryTimer);
       if (keepaliveTimer) clearInterval(keepaliveTimer);
-      state.activeLeaseIds.delete(leaseId);
+      state.activeLeases.delete(lease);
       this.drainQueue(channelId);
       maybeDeleteChannelRuntimeState(channelId);
     };
@@ -502,12 +506,12 @@ class ProxyChannelCoordinator {
     if (!state) return;
     const concurrencyLimit = Math.max(0, Math.trunc(config.proxySessionChannelConcurrencyLimit));
     for (const waiter of state.queue) {
-      if (state.activeLeaseIds.size >= concurrencyLimit) break;
+      if (state.activeLeases.size >= concurrencyLimit) break;
       // 更早注册的 abort 监听器可能同步释放租约，当前等待者的监听器还没来得及出队。
       if (waiter.signal?.aborted) continue;
       waiter.grant(() => ({
         status: 'acquired',
-        lease: this.createTrackedLease(channelId, state),
+        lease: this.createTrackedLease(channelId, state, waiter.source),
       }));
     }
   }

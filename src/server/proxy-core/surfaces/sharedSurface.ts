@@ -150,6 +150,7 @@ export function clearSurfaceStickyChannel(input: {
 export async function acquireSurfaceChannelLease(input: {
   stickySessionKey?: string | null;
   selected: {
+    sourceSnapshot?: ProxySourceSnapshot;
     channel: { id: number };
     site: { id: number; maxConcurrency?: number | null };
     account?: { extraConfig?: string | null; oauthProvider?: string | null } | null;
@@ -160,6 +161,7 @@ export async function acquireSurfaceChannelLease(input: {
     // lease pool. Requests without a stable downstream session key should keep
     // the pre-sticky-session parallel behavior instead of contending globally.
     channelId: input.stickySessionKey ? input.selected.channel.id : 0,
+    source: input.selected.sourceSnapshot,
     accountExtraConfig: input.selected.account?.extraConfig,
     accountOauthProvider: input.selected.account?.oauthProvider,
   });

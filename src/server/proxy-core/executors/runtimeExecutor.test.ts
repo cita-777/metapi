@@ -1,11 +1,32 @@
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { fetch } from 'undici';
 import type { BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 
 describe('dispatchRuntimeRequest', () => {
   beforeEach(() => {
     fetchMock.mockReset();
+  });
+
+  it.each([429, 503, 'transport'])('单次模型探测遇到 Antigravity %s 不换地址或重发', async (failure) => {
+    using endpoints = vi.spyOn(await import('../../services/upstreamEndpointDerivation.js'), 'resolveUpstreamEndpointCandidates');
+    endpoints.mockResolvedValue(['chat', 'messages']);
+    const { probeRuntimeModel } = await import('../../services/runtimeModelProbe.js');
+    if (failure === 'transport') fetchMock.mockRejectedValue(new Error('connection closed'));
+    else fetchMock.mockImplementation(async () => new Response('No capacity available', { status: Number(failure) }));
+
+    const result = await probeRuntimeModel({
+      site: { id: 1, url: 'https://example.com', platform: 'antigravity', apiKey: null },
+      account: {
+        id: 1, accessToken: 'probe', apiToken: null, extraConfig: null, oauthProvider: 'antigravity',
+        oauthAccountKey: 'demo', oauthProjectId: 'example',
+      },
+      tokenValue: 'probe', modelName: 'gemini-2.5-pro', timeoutMs: 5_000, singleAttempt: true,
+    });
+
+    expect(result.status).toBe('inconclusive');
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0][1].redirect).toBe('error');
   });
 
   it('routes standard antigravity runtime requests through daily then sandbox base urls and rewrites the payload fingerprint', async () => {
