@@ -5,6 +5,7 @@ import { readConversationResponse } from './conversationResponse.js';
 import { decideOriginalResponse, originalJsonFailure, sendOriginalJson } from '../originalResponse.js';
 import { handleOriginalConversationStream } from './originalResponseStream.js';
 import { prepareOriginalRequest } from '../originalRequest.js';
+import { preservesSub2ApiResponses } from '../originalContent.js';
 import { getCurrentRequestLifecycle } from '../logicalRequestLifecycle.js';
 import { createSurfaceStreamReader, createSurfaceStreamWriter } from './surfaceStreamWriter.js';
 import { asTrimmedString, isNonNullObject } from '../../shared/values.js';
@@ -314,7 +315,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
       }
       normalizedResponsesBody = serviceTierPolicy.body;
       // 只在原文上检查平台固定要求。这两项处理在无需改动时都会返回原对象。
-      const platformRequiresProcessing = selected.site.preserveOriginalContent && (isCompactRequest
+      const nativeSub2Api = !isCompactRequest && !websocketTransportRequest && preservesSub2ApiResponses(selected);
+      const platformRequiresProcessing = selected.site.preserveOriginalContent && !nativeSub2Api && (isCompactRequest
         ? sanitizeCompactResponsesRequestBody(body, { sitePlatform: selected.site.platform })
         : applyResponsesStorePolicy(body, selected.site.platform)) !== body;
       if (body.generate === false) {
@@ -654,7 +656,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
             request, downstreamPath, requestedModel, model: modelName, selected,
             session: websocketTransportRequest || (!!codexSessionStoreKey && !!built.body.previous_response_id
               && built.body.previous_response_id !== normalizedResponsesBody.previous_response_id),
-            streamChanged: built.runtime?.stream !== isStream,
+            streamChanged: !nativeSub2Api && built.runtime?.stream !== isStream,
             files: selected.site.preserveOriginalContent && !isDeepStrictEqual(beforeFiles, normalizedResponsesBody),
             policy: serviceTierPolicy.requiresProcessedBody || platformRequiresProcessing,
           }),
