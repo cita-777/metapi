@@ -1,4 +1,5 @@
-import { readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -60,30 +61,108 @@ it('工作台与聚合不加载服务端或数据库，聚合独立于界面，�
   expect([...transports]).toEqual([api]);
 });
 
-it('聚合不访问浏览器，页面通过会话传输请求，不在浏览器存业务数据，兼容局域网 HTTP', () => {
-  const scripts = [...reachable].filter(file => /\.[cm]?[jt]sx?$/.test(file));
-  // 保留可达模块间的别名。独立打包的 JS 文件也不应互相覆盖全局声明。
-  const program = ts.createProgram(scripts.map(file => resolve(root, file)), {
-    noResolve: true, types: [], allowJs: true, target: ts.ScriptTarget.ESNext, lib: ['lib.es5.d.ts', 'lib.dom.d.ts'],
+const constructors = ['XMLHttpRequest', 'WebSocket', 'EventSource'];
+
+function browserReferences(file: string, code: string, names: string[]) {
+  const refs = new Set<string>();
+  const jsDoc = /\.[cm]?jsx?$/.test(file) && code.includes('/**');
+  function visitTag(node: ts.Node) {
+    if (ts.isJSDocTypeExpression(node)) ts.forEachChild(node, visit);
+    else ts.forEachChild(node, visitTag);
+  }
+  function visit(node: ts.Node) {
+    if (ts.isJSDoc(node)) return visitTag(node);
+    if (ts.isIdentifier(node) || ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) {
+      const parent = node.parent;
+      if (ts.isPropertyAssignment(parent) && parent.name === node && ts.isArrowFunction(parent.initializer)) return;
+      if (names.includes(node.text)) refs.add(node.text);
+    }
+    // forEachChild 会跳过 JSDoc。getChildren 保留相邻的多段注解，只从其中的类型表达式收集名称。
+    if (jsDoc) node.getChildren().forEach(visit);
+    else ts.forEachChild(node, visit);
+  }
+  visit(ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true));
+  return refs;
+}
+
+// 构造器只在 new 的位置检查。未绑定的全局名称只能按原名调用，局部或导入别名需要解析类型。
+function mayConstructBrowser(files: string[]) {
+  const program = ts.createProgram(files.map(file => resolve(root, file)), {
+    noLib: true, noResolve: true, types: [], allowJs: true, moduleDetection: ts.ModuleDetectionKind.Force,
+  });
+  const checker = program.getTypeChecker();
+  function visit(node: ts.Node): boolean {
+    if (ts.isNewExpression(node)) {
+      const target = node.expression;
+      if (!ts.isIdentifier(target) || constructors.includes(target.text) || checker.getSymbolAtLocation(target)) return true;
+    }
+    return ts.forEachChild(node, visit) || false;
+  }
+  return program.getSourceFiles().some(visit);
+}
+
+it('间接使用的浏览器名称也会进入符号检查', () => {
+  for (const source of [
+    'let send; ({ fetch: send } = window); send("/")',
+    'const keys = Object.freeze({ request: "fetch" }); globalThis[keys.request]("/")',
+    'globalThis[`fetch${""}`]("/")',
+    'const keys: Record<string, string> = { request: "fetch" }; globalThis[keys.request as Lowercase<"FETCH">]("/")',
+    'import { type Flag } from "./flags"; type Key = Flag extends true ? Lowercase<"FETCH"> : string; '
+      + 'const keys: { request: Key } = { request: "fetch" }; globalThis[keys.request]("/")',
+  ]) {
+    expect(browserReferences('page.ts', source, ['fetch']), source).toContain('fetch');
+  }
+});
+
+function checkBrowserCalls(scripts: string[], imports: (file: string) => string[]) {
+  const requestNames = ['fetch', ...constructors];
+  const pageNames = ['clipboard', 'subtle', 'randomUUID'];
+  const globals = ['window', 'document', 'self', 'navigator', 'localStorage', 'sessionStorage'];
+  // 翻译和注释里的 fetch 等词很常见。先找可用作引用的语法节点，再解析符号和跨模块别名。
+  const candidates = new Set<string>();
+  let onlyConstructors = true;
+  for (const file of scripts) {
+    if (file === transport) continue;
+    const code = readFileSync(resolve(root, file), 'utf8');
+    const names = [
+      ...requestNames,
+      ...(file.startsWith(workbench) ? ['setItem', ...pageNames] : []),
+      ...(aggregation.has(file) ? globals : []),
+    ];
+    if (!names.some(name => code.includes(name))) continue;
+    for (const name of browserReferences(file, code, names)) {
+      candidates.add(file);
+      if (!constructors.includes(name)) onlyConstructors = false;
+    }
+  }
+  // 浏览器函数可能在一个模块中导出，在另一个模块用别名调用。
+  const consumers = scripts.filter(file => file !== transport && (
+    candidates.has(file) || imports(file).some(path => candidates.has(path))
+  ));
+  if (!consumers.length || (onlyConstructors && !mayConstructBrowser(consumers))) return;
+  const options: ts.CompilerOptions = {
+    types: [], allowJs: true, target: ts.ScriptTarget.ESNext, lib: ['lib.es5.d.ts', 'lib.dom.d.ts'],
     moduleDetection: ts.ModuleDetectionKind.Force, moduleResolution: ts.ModuleResolutionKind.Bundler,
     jsx: ts.JsxEmit.Preserve, paths: { '@/*': [resolve(root, workbench, '*')] },
+  };
+  const host = ts.createCompilerHost(options);
+  // 只查询声明和类型。保留 JavaScript 的 JSDoc，省去 DOM 大量说明文字的解析。
+  host.jsDocParsingMode = ts.JSDocParsingMode.ParseForTypeInfo;
+  // 由 TypeScript 跟随本地导入（包括纯类型）。管理端只借用 AppRouter 类型，无需加载服务端实现。
+  const server = resolve(root, 'src/server').replaceAll('\\', '/') + '/';
+  host.resolveModuleNameLiterals = (names, file) => names.map(({ text }) => {
+    if (!text.startsWith('.') && !text.startsWith('@/')) return { resolvedModule: undefined };
+    const result = ts.resolveModuleName(text, file, options, host);
+    return result.resolvedModule?.resolvedFileName.startsWith(server) ? { resolvedModule: undefined } : result;
   });
-  const candidates = new Set(scripts.filter(file => {
-    if (file === transport) return false;
-    const code = program.getSourceFile(resolve(root, file))!.text;
-    return /\b(fetch|XMLHttpRequest|WebSocket|EventSource)\b/.test(code)
-      || (file.startsWith(workbench) && /\b(setItem|clipboard|subtle|randomUUID)\b/.test(code))
-      || (aggregation.has(file) && /\b(window|document|self|navigator|localStorage|sessionStorage)\b/.test(code));
-  }));
+  const program = ts.createProgram(consumers.map(file => resolve(root, file)), options, host);
   const checker = program.getTypeChecker();
   const browser = (node: ts.Node | undefined) => node && program.isSourceFileDefaultLibrary(node.getSourceFile());
-  for (const file of scripts) {
-    // 浏览器函数可能由一个模块导出，在另一个模块用别名调用。
-    if (file === transport || !(candidates.has(file) || modules[file].imports.some(edge => candidates.has(edge.path)))) continue;
+  for (const file of consumers) {
     const page = file.startsWith(workbench);
     const restricted = new Set([
-      ...(aggregation.has(file) ? ['window', 'document', 'self', 'fetch', 'navigator', 'localStorage', 'sessionStorage'] : []),
-      ...(page ? ['clipboard', 'subtle', 'randomUUID'] : []),
+      ...(aggregation.has(file) ? ['fetch', ...globals] : []),
+      ...(page ? pageNames : []),
     ]);
     function checkReference(name: string, symbol?: ts.Symbol) {
       if (restricted.has(name) && symbol?.declarations?.some(browser)) assert.fail(file + ' 直接使用了 ' + name);
@@ -95,7 +174,7 @@ it('聚合不访问浏览器，页面通过会话传输请求，不在浏览器�
         if (declaration && browser(declaration)) {
           const name = ts.isNewExpression(node)
             ? checker.getTypeAtLocation(node).symbol?.name : declaration.name?.getText();
-          if (name && ['fetch', 'WebSocket', 'XMLHttpRequest', 'EventSource'].includes(name)) {
+          if (name && requestNames.includes(name)) {
             assert.fail(file + ' 直接使用了 ' + name);
           }
           if (page && name === 'setItem') assert.fail(file + ' 直接写入浏览器存储');
@@ -119,6 +198,23 @@ it('聚合不访问浏览器，页面通过会话传输请求，不在浏览器�
     }
     visit(program.getSourceFile(resolve(root, file))!);
   }
+}
+
+it('只在 JSDoc 参数类型中引用的浏览器函数也要检查实际调用', ({ onTestFinished }) => {
+  const dir = mkdtempSync(resolve(tmpdir(), 'metapi-browser-'));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const helper = resolve(dir, 'helper.js');
+  const page = resolve(dir, 'page.ts');
+  writeFileSync(helper, '/** @param {typeof fetch} send */\nexport function load(send) { return send("/api"); }');
+  writeFileSync(page, 'import { load } from "./helper.js"; load(fetch);');
+  expect(() => checkBrowserCalls([page, helper], file => file === page ? [helper] : []))
+    .toThrow(helper + ' 直接使用了 fetch');
+  expect(browserReferences(helper, '/** fetch data */ function load() {}', ['fetch']).size).toBe(0);
+});
+
+it('聚合不访问浏览器，页面通过会话传输请求，不在浏览器存业务数据，兼容局域网 HTTP', () => {
+  const scripts = [...reachable].filter(file => /\.[cm]?[jt]sx?$/.test(file));
+  checkBrowserCalls(scripts, file => modules[file].imports.map(edge => edge.path));
 });
 
 it('只有入口能动态加载演示代码，Storybook 只复用合成数据，MSW 不进入其他模块', async () => {
