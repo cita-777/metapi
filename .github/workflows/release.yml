@@ -25,10 +25,12 @@ jobs:
       prerelease: ${{ steps.release.outputs.prerelease }}
 
     steps:
-      - name: Checkout
+      - &checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Setup Node.js
+      - &setup-node
+        name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
@@ -53,7 +55,10 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: metapi-dist-${{ github.sha }}
-          path: dist
+          # 图标与前端一起生成，各平台只在本机处理原生依赖和安装包。
+          path: |
+            dist
+            build/desktop-icon.png
           if-no-files-found: error
 
   build-packages:
@@ -75,23 +80,15 @@ jobs:
           - platform: mac-arm64
             runner: macos-15
             artifactLabel: mac-arm64
-            packageCommand: npm run package:desktop -- --mac --arm64
             expectedMacArch: arm64
           - platform: mac-x64
             runner: macos-15-intel
             artifactLabel: mac-x64
-            packageCommand: npm run package:desktop:mac:intel
             expectedMacArch: x64
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: 26
-          cache: npm
+      - *checkout
+      - *setup-node
 
       - name: Restore Electron cache (Windows)
         if: runner.os == 'Windows'
@@ -142,15 +139,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y rpm
 
-      - name: Download built dist
+      - &download-dist
+        name: Download built dist
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: metapi-dist-${{ github.sha }}
-          path: dist
+          path: .
 
-      - name: Build desktop artifacts (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - name: Package desktop artifacts
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           npm_config_cache: ${{ runner.temp }}/.npm
@@ -158,22 +155,25 @@ jobs:
           ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/.cache/electron-builder
           ELECTRON_BUILDER_BINARIES_MIRROR: https://github.com/electron-userland/electron-builder-binaries/releases/download/
           npm_config_electron_builder_binaries_mirror: https://github.com/electron-userland/electron-builder-binaries/releases/download/
-          WIN_CSC_LINK_INPUT: ${{ secrets.CSC_LINK }}
-          WIN_CSC_KEY_PASSWORD_INPUT: ${{ secrets.CSC_KEY_PASSWORD }}
+          WIN_CSC_LINK_INPUT: ${{ runner.os == 'Windows' && secrets.CSC_LINK || '' }}
+          WIN_CSC_KEY_PASSWORD_INPUT: ${{ runner.os == 'Windows' && secrets.CSC_KEY_PASSWORD || '' }}
+          APPLE_ID_INPUT: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD_INPUT: ${{ runner.os == 'macOS' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID_INPUT: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+          MAC_ARCH: ${{ matrix.expectedMacArch }}
         run: |
-          if ($env:WIN_CSC_LINK_INPUT) { $env:WIN_CSC_LINK = $env:WIN_CSC_LINK_INPUT }
-          if ($env:WIN_CSC_KEY_PASSWORD_INPUT) { $env:WIN_CSC_KEY_PASSWORD = $env:WIN_CSC_KEY_PASSWORD_INPUT }
-          for ($attempt = 1; $attempt -le 2; $attempt++) {
-            Write-Host "Desktop build attempt $attempt/2"
-            npm run package:desktop
-            if ($LASTEXITCODE -eq 0) {
-              break
-            }
-            if ($attempt -eq 2) {
-              exit $LASTEXITCODE
-            }
-            Start-Sleep -Seconds 90
-          }
+          set -euo pipefail
+          if [[ -n "$WIN_CSC_LINK_INPUT" ]]; then export WIN_CSC_LINK="$WIN_CSC_LINK_INPUT"; fi
+          if [[ -n "$WIN_CSC_KEY_PASSWORD_INPUT" ]]; then export WIN_CSC_KEY_PASSWORD="$WIN_CSC_KEY_PASSWORD_INPUT"; fi
+          if [[ -n "$APPLE_ID_INPUT" ]]; then export APPLE_ID="$APPLE_ID_INPUT"; fi
+          if [[ -n "$APPLE_APP_SPECIFIC_PASSWORD_INPUT" ]]; then export APPLE_APP_SPECIFIC_PASSWORD="$APPLE_APP_SPECIFIC_PASSWORD_INPUT"; fi
+          if [[ -n "$APPLE_TEAM_ID_INPUT" ]]; then export APPLE_TEAM_ID="$APPLE_TEAM_ID_INPUT"; fi
+          package=(npm run package:desktop:prebuilt --)
+          if [[ -n "${MAC_ARCH:-}" ]]; then package+=(--mac "--$MAC_ARCH"); fi
+          if ! "${package[@]}"; then
+            sleep 90
+            "${package[@]}"
+          fi
 
       - name: Smoke test packaged native modules (Windows)
         if: runner.os == 'Windows'
@@ -192,59 +192,6 @@ jobs:
           } finally {
             Pop-Location
           }
-
-      - name: Build desktop artifacts (Linux)
-        if: runner.os == 'Linux'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          npm_config_cache: ${{ runner.temp }}/.npm
-          ELECTRON_CACHE: ${{ runner.temp }}/.cache/electron
-          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/.cache/electron-builder
-          ELECTRON_BUILDER_BINARIES_MIRROR: https://github.com/electron-userland/electron-builder-binaries/releases/download/
-          npm_config_electron_builder_binaries_mirror: https://github.com/electron-userland/electron-builder-binaries/releases/download/
-        run: |
-          set -euo pipefail
-          for attempt in 1 2; do
-            echo "Desktop build attempt ${attempt}/2"
-            if npm run package:desktop; then
-              break
-            fi
-            if [ "$attempt" -eq 2 ]; then
-              exit 1
-            fi
-            sleep 90
-          done
-
-      - name: Build desktop artifacts (macOS)
-        if: startsWith(matrix.platform, 'mac-')
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          npm_config_cache: ${{ runner.temp }}/.npm
-          ELECTRON_CACHE: ${{ runner.temp }}/.cache/electron
-          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/.cache/electron-builder
-          ELECTRON_BUILDER_BINARIES_MIRROR: https://github.com/electron-userland/electron-builder-binaries/releases/download/
-          npm_config_electron_builder_binaries_mirror: https://github.com/electron-userland/electron-builder-binaries/releases/download/
-          APPLE_ID_INPUT: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD_INPUT: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID_INPUT: ${{ secrets.APPLE_TEAM_ID }}
-          PACKAGE_COMMAND: ${{ matrix.packageCommand }}
-        run: |
-          set -euo pipefail
-          if [ -n "${APPLE_ID_INPUT:-}" ]; then export APPLE_ID="$APPLE_ID_INPUT"; fi
-          if [ -n "${APPLE_APP_SPECIFIC_PASSWORD_INPUT:-}" ]; then export APPLE_APP_SPECIFIC_PASSWORD="$APPLE_APP_SPECIFIC_PASSWORD_INPUT"; fi
-          if [ -n "${APPLE_TEAM_ID_INPUT:-}" ]; then export APPLE_TEAM_ID="$APPLE_TEAM_ID_INPUT"; fi
-          for attempt in 1 2; do
-            echo "Desktop build (${PACKAGE_COMMAND}) attempt ${attempt}/2"
-            if eval "${PACKAGE_COMMAND}"; then
-              break
-            fi
-            if [ "$attempt" -eq 2 ]; then
-              exit 1
-            fi
-            sleep 90
-          done
 
       - name: Verify packaged macOS architecture
         if: startsWith(matrix.platform, 'mac-')
@@ -284,14 +231,8 @@ jobs:
       contents: read
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: 26
-          cache: npm
+      - *checkout
+      - *setup-node
 
       - name: Install dependencies for asset validation
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -337,14 +278,8 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates git python3 make g++
 
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: 26
-          cache: npm
+      - *checkout
+      - *setup-node
 
       - name: Install dependencies
         env:
@@ -354,8 +289,7 @@ jobs:
       - name: Rebuild native modules for target architecture
         run: npm rebuild better-sqlite3 --no-audit --no-fund
 
-      - name: Build web and server
-        run: npm run build:web && npm run build:server
+      - *download-dist
 
       - name: Build server release bundle
         shell: bash
