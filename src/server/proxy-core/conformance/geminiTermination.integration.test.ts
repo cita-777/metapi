@@ -232,6 +232,23 @@ it.each(['candidates', 'truncated'] as const)('Gemini 错误中已经生成候�
   await checkOutcome(created, 'upstream_error', { stream: false, metered: false, sseUpstream: false, httpStatus });
 });
 
+it.each([true, false])('非成功 SSE 错误即使断流也要结算收到的用量，截断 %s', async (truncated) => {
+  const error = frame({ error: { code: 503, message: 'busy' } });
+  const tail = frame({ usageMetadata });
+  const created = await fixture((res) => {
+    res.writeHead(503, {
+      ...sse, connection: 'close', 'content-length': Buffer.byteLength(error + tail) + Number(truncated),
+    });
+    res.write(error, () => res.end(tail));
+  }, 'gemini', true);
+  const response = await request(created);
+  const httpStatus = truncated ? 502 : 503;
+  expect(response.status).toBe(httpStatus);
+  if (truncated) expect(await response.json()).toHaveProperty('error.type', 'upstream_error');
+  else expect(await response.text()).toBe(error + tail);
+  await checkOutcome(created, 'upstream_error', { sseDownstream: !truncated, httpStatus });
+});
+
 it.each([false, true])('首个完整事件前读取失败，仅在未报告用量时换通道 (已有用量=%s)', async (metered) => {
   const first = metered ? frame({ usageMetadata }).trimEnd() : 'data: {';
   const created = await fixture((res, index) => {

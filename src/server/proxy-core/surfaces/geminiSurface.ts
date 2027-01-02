@@ -665,16 +665,28 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             lastContentType = contentType;
             // 错误响应也会报告生成结果或用量。完整读完之前不能再派发。
             replayable = false;
-            lastText = await readRuntimeResponseText(upstream, { strict: true });
+            const errorStream = geminiStream.isSseContentType(contentType);
+            if (errorStream && !isCountTokensAction) {
+              lastText = '';
+              try {
+                await geminiStream.readUpstreamSse({
+                  reader: getRuntimeResponseReader(upstream), state, envelope,
+                  capture: (text) => { lastText += text; },
+                });
+              } finally {
+                captureUsage();
+              }
+            } else {
+              lastText = await readRuntimeResponseText(upstream, { strict: true });
+            }
             let payload: unknown;
             try {
               payload = JSON.parse(lastText);
             } catch {
               // 非 JSON 错误按原始响应类型返回。
             }
-            if (!isCountTokensAction) {
-              if (payload !== undefined) geminiStream.serializeUpstreamJsonPayload(state, payload, true, envelope);
-              else if (geminiStream.isSseContentType(contentType)) geminiStream.consumeUpstreamSseBuffer(state, lastText, envelope, true);
+            if (!isCountTokensAction && payload !== undefined) {
+              geminiStream.serializeUpstreamJsonPayload(state, payload, true, envelope);
               captureUsage();
               if (!upstreamUsagePresent && hasProxyUsagePayload(payload)) {
                 parsedUsage = parseProxyUsage(payload);
@@ -685,7 +697,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
               && !state.completion.malformed;
             // 只在原生路径明确不可用且没有用量时回退。原生专属输出格式不能通过转换丢弃。
             const downgrade = tryOriginal && replayable && !isCountTokensAction && !config.disableCrossProtocolFallback
-              && !geminiStream.isSseContentType(contentType)
+              && !errorStream
               && isEndpointNotFoundFailure(lastStatus, lastText)
               && !geminiGenerateContentTransformer.inbound.validateOutputFormat(body, false);
             await debugAttempt(payload === undefined ? lastText || null : payload, lastText, downgrade);
@@ -696,8 +708,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             }
             // 允许换通道时，若再无可用通道，入口会按 lastContentType 原样回送本次错误。
             // 实际重试仍在写日志之后判定，以便响应期间的取消和超时继续生效。
-            const returnsRawStream = geminiStream.isSseContentType(contentType)
-              && (payload === undefined || canChangeChannel());
+            const returnsRawStream = errorStream && (payload === undefined || canChangeChannel());
             await settle(lastStatus, lastText, {
               transport: returnsRawStream ? 'sse' : 'http',
               timedOut: getObservedResponseMeta(upstream)?.timedOutBeforeFirstByte,
