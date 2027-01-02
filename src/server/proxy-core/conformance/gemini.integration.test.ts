@@ -2,7 +2,7 @@ import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { normalizePayloadRulesConfig } from '../../services/payloadRules.js';
 import { geminiHistory, downstreamFormats, downstreamPath, responseText, sseData, useProxyConformance } from '../../test-fixtures/proxyConformance.js';
-import Fastify from 'fastify';
+import Fastify, { type FastifyReply } from 'fastify';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import type { RequestInit } from 'undici';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -78,6 +78,7 @@ beforeAll(async () => {
   upstream.post('/*', (req, reply) => {
     seen.push({ path: req.url.split('?')[0], body: req.body });
     if (typeof replyBody === 'string') reply.type('text/event-stream');
+    if (typeof replyBody === 'function') return replyBody(reply);
     return reply.send(replyBody);
   });
   url = await upstream.listen({ host: '127.0.0.1', port: 0 });
@@ -440,18 +441,24 @@ it.each([true, false])('原生 Gemini 生成按请求模型执行改写，原文
   expect(seen).toMatchObject([{ body: { generationConfig: { temperature: 0.25 } } }]);
 });
 
-it.each(['原文', '压缩', '其他项目', '重复项目', '改写', '关闭'] as const)('登录项目匹配时保留 Antigravity CLI 请求（%s）', async mode => {
+async function agyFixture(oauthProjectId = agy.body.project, preserveOriginalContent = true) {
   const { db, schema } = await import('../../db/index.js');
+  const { model } = agy.body;
+  seen.length = 0;
+  const created = await harness.fixture('antigravity', [{ url, sourceModel: model, preserveOriginalContent }], model);
+  await db.update(schema.accounts).set({ oauthProvider: 'antigravity', oauthProjectId }).run();
+  return created;
+}
+
+it.each(['原文', '压缩', '其他项目', '重复项目', '改写', '关闭'] as const)('登录项目匹配时保留 Antigravity CLI 请求（%s）', async mode => {
   const { path, method, body } = agy;
   const { model, project } = body;
   if (mode === '改写') withConfig({ payloadRules: normalizePayloadRulesConfig({
     override: [{ models: [{ name: model }], params: { 'generationConfig.temperature': 0.25 } }],
   }) });
   const oauthProjectId = mode === '其他项目' ? 'selected-project' : project;
-  seen.length = 0;
   replyBody = 'data: ' + JSON.stringify(internalResult) + '\n\n';
-  const created = await harness.fixture('antigravity', [{ url, sourceModel: model, preserveOriginalContent: mode !== '关闭' }], model);
-  await db.update(schema.accounts).set({ oauthProvider: 'antigravity', oauthProjectId }).run();
+  const created = await agyFixture(oauthProjectId, mode !== '关闭');
   const text = JSON.stringify(body, null, 2);
   const raw = mode === '重复项目' ? text.replace('{', '{"pro\\u006aect":"other",') : text;
   const compressed = mode !== '原文';
@@ -477,6 +484,58 @@ it.each(['原文', '压缩', '其他项目', '重复项目', '改写', '关闭']
     if (mode === '改写') expect(seen[0].body).toHaveProperty('request.generationConfig.temperature', 0.25);
   }
   expect(await created.logs()).toMatchObject([{ status: 'success', totalTokens: 4 }]);
+});
+
+it.each([429, 503])('Antigravity %s 明确拒绝生成后，备用地址使用重建的请求', async status => {
+  const { body, path, method } = agy;
+  const { project, model } = body;
+  const created = await agyFixture();
+  const bytes = gzipSync(JSON.stringify(body, null, 2), { level: 1 });
+  let first: typeof received | undefined;
+  replyBody = (reply: FastifyReply) => {
+    first = received;
+    replyBody = 'data: ' + JSON.stringify(internalResult) + '\n\n';
+    return reply.code(status).send({ error: { message: 'No capacity available' } });
+  };
+  const response = await fetch(harness.address + path, {
+    method, headers: {
+      authorization: 'Bearer ' + created.key.key, 'content-type': 'application/json', 'content-encoding': 'gzip',
+    }, body: bytes,
+  });
+  await response.text();
+  expect(response.status).toBe(200);
+  expect(first?.bytes.equals(bytes)).toBe(true);
+  expect(received.headers['content-encoding']).toBeUndefined();
+  expect(seen).toMatchObject([{ body }, { body: { project, model, request: { contents: body.request.contents } } }]);
+  expect(seen[1].body).not.toHaveProperty('requestId', body.requestId);
+  expect(await created.logs()).toMatchObject([{ status: 'success', totalTokens: 4 }]);
+});
+
+it.each(['json', 'sse'])('Antigravity 容量错误带有用量时不再派发（%s）', async format => {
+  const { body, path } = agy;
+  const created = await agyFixture();
+  replyBody = (reply: FastifyReply) => {
+    replyBody = internalResult;
+    const error = { error: { message: 'No capacity available' }, response: { usageMetadata } };
+    reply.code(503);
+    return format === 'json' ? reply.send(error) : reply.type('text/event-stream').send('data: ' + JSON.stringify(error) + '\n\n');
+  };
+  const response = await post(path, created.key.key, body);
+  await response.text();
+  expect(seen).toHaveLength(1);
+  expect(response.status).toBe(503);
+  expect(await created.logs()).toMatchObject([{ status: 'failed', totalTokens: 4 }]);
+});
+
+it('Antigravity 计数按路由模型重建内层请求', async () => {
+  const { model, project, request: { contents } } = agy.body;
+  const created = await agyFixture();
+  replyBody = count;
+  const path = '/v1internal:countTokens';
+  const response = await post(path, created.key.key, { model, project, request: { model: 'models/other', contents } });
+  await response.text();
+  expect(response.status).toBe(200);
+  expect(seen).toEqual([{ path, body: { request: { model: 'models/' + model, contents } } }]);
 });
 
 const cliCount = cliRequests['/v1internal:countTokens'];

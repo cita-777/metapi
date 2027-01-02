@@ -46,8 +46,9 @@ describe('materializeErrorResponse', () => {
       },
     });
 
-    const materialized = await materializeErrorResponse(response);
+    const { response: materialized, text } = await materializeErrorResponse(response);
 
+    expect(text).toBe(payload);
     await expect(materialized.text()).resolves.toBe(payload);
     expect(materialized.headers.get('content-encoding')).toBeNull();
     expect(materialized.headers.get('content-length')).toBeNull();

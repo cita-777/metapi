@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { Headers, Response } from 'undici';
-import { captureGeminiUsage } from '../../services/proxyUsageParser.js';
+import { captureGeminiUsage, captureProxyUsage } from '../../services/proxyUsageParser.js';
 import { geminiGenerateContentTransformer } from '../../transformers/gemini/generate-content/index.js';
+import { wrapGeminiCliRequest } from '../../transformers/gemini/generate-content/cliBridge.js';
 import { throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
 import type { RuntimeDispatchInput, RuntimeExecutor, RuntimeResponse } from './types.js';
 import {
@@ -94,15 +95,15 @@ function adaptAntigravityGenerationRequest(request: Record<string, unknown>, mod
   }
 }
 
-function buildAntigravityRuntimeBody(
-  originalBody: Record<string, unknown>,
-  modelName: string,
-  action?: NonNullable<RuntimeDispatchInput['request']['runtime']>['action'],
-): Record<string, unknown> {
-  const payload = structuredClone(originalBody);
-  if (action === 'countTokens') {
-    return payload;
-  }
+function buildAntigravityRuntimeBody(input: RuntimeDispatchInput['request'], fromOriginal: boolean) {
+  if (input.runtime?.action === 'countTokens') return input.body;
+  const modelName = input.runtime?.modelName?.trim() || asTrimmedString(input.body.model);
+  const payload: Record<string, unknown> = fromOriginal
+    ? wrapGeminiCliRequest({
+      modelName, projectId: input.runtime?.oauthProjectId || '',
+      request: geminiGenerateContentTransformer.inbound.normalizeRequest(input.body.request, modelName, 'gemini'),
+    })
+    : structuredClone(input.body);
   const requestType = antigravityRequestType(modelName);
   const projectId = asTrimmedString(payload.project) || generateAntigravityProjectId();
 
@@ -130,6 +131,20 @@ function antigravityShouldRetryNoCapacity(
   responseText: string,
 ): boolean {
   return status === 503 && responseText.toLowerCase().includes('no capacity available');
+}
+
+// 只有明确拒绝的容量错误可以换地址。已经生成、报告用量或不完整的响应交回入口结算。
+function canRetryCapacity(text: string): boolean {
+  const raw = text.trimStart();
+  if (!raw.startsWith('{')) return !raw.startsWith('[') && !/^(?:event|data):/m.test(raw);
+  try {
+    const payload: unknown = JSON.parse(raw);
+    return isRecord(payload) && payload.response == null && payload.candidates == null
+      && payload.promptFeedback == null && payload.prompt_feedback == null
+      && !captureProxyUsage(payload).upstreamUsagePresent;
+  } catch {
+    return false;
+  }
 }
 
 function antigravityNoCapacityRetryDelay(attempt: number): number {
@@ -204,15 +219,8 @@ async function waitMs(ms: number): Promise<void> {
 
 export const antigravityExecutor: RuntimeExecutor = {
   async dispatch(input: RuntimeDispatchInput) {
-    if (input.request.requestBody === 'original' && input.request.runtime?.geminiEnvelope === 'gemini-cli') {
-      return performFetch(input, input.request, ANTIGRAVITY_RUNTIME_BASE_URLS[0] + input.request.path);
-    }
-    const modelName = input.request.runtime?.modelName?.trim() || asTrimmedString(input.request.body.model);
-    const runtimeBody = buildAntigravityRuntimeBody(
-      input.request.body,
-      modelName,
-      input.request.runtime?.action,
-    );
+    const original = input.request.requestBody === 'original' && input.request.runtime?.geminiEnvelope === 'gemini-cli';
+    let runtimeBody: Record<string, unknown> | undefined;
     const baseAttempts = 3;
     const useStreamEndpoint = antigravityUsesStreamEndpoint(input.request);
     let lastResponse: RuntimeResponse | null = null;
@@ -222,19 +230,20 @@ export const antigravityExecutor: RuntimeExecutor = {
     for (let attempt = 0; attempt < baseAttempts; attempt += 1) {
       for (const baseUrl of ANTIGRAVITY_RUNTIME_BASE_URLS) {
         const requestUrl = `${baseUrl}${input.request.path}`;
-        const minimalHeaders: Record<string, string> = {
-          Authorization: input.request.headers.Authorization || input.request.headers.authorization || '',
-          'Content-Type': 'application/json',
-          Accept: useStreamEndpoint ? 'text/event-stream' : 'application/json',
-          'User-Agent': 'antigravity/1.19.6 darwin/arm64',
-        };
+        // 原文字节和压缩头只属于第一次发送。切换地址时重新构建，不复用已消耗的原文。
+        const outgoing = original && !retryReason ? input.request : withRequestBody(
+          { ...input.request, retryReason, requestBody: original ? 'retry' : input.request.requestBody },
+          runtimeBody ??= buildAntigravityRuntimeBody(input.request, original),
+          {
+            Authorization: input.request.headers.Authorization || input.request.headers.authorization || '',
+            'Content-Type': 'application/json',
+            Accept: useStreamEndpoint ? 'text/event-stream' : 'application/json',
+            'User-Agent': 'antigravity/1.19.6 darwin/arm64',
+          },
+        );
         let response: RuntimeResponse;
         try {
-          response = await performFetch(
-            input,
-            withRequestBody({ ...input.request, retryReason }, runtimeBody, minimalHeaders),
-            requestUrl,
-          );
+          response = await performFetch(input, outgoing, requestUrl);
         } catch (error) {
           if (input.singleAttempt) throw error;
           retryReason = 'address';
@@ -250,20 +259,20 @@ export const antigravityExecutor: RuntimeExecutor = {
           return materializeAntigravitySuccessResponse(response, input);
         }
 
-        const errorResponse = await materializeErrorResponse(response);
-        if (input.singleAttempt) return errorResponse;
-        const errorText = await readRuntimeResponseText(errorResponse);
-        lastResponse = new Response(errorText, {
-          status: errorResponse.status,
-          headers: errorResponse.headers,
-        });
+        if (input.singleAttempt || (response.status !== 429 && response.status !== 503)
+          || geminiGenerateContentTransformer.stream.isSseContentType(response.headers.get('content-type'))) {
+          return response;
+        }
+        const error = await materializeErrorResponse(response);
+        lastResponse = error.response;
+        if (!canRetryCapacity(error.text)) return lastResponse;
 
-        if (errorResponse.status === 429) {
+        if (response.status === 429) {
           retryReason = 'capacity';
           continue;
         }
 
-        if (antigravityShouldRetryNoCapacity(errorResponse.status, errorText)) {
+        if (antigravityShouldRetryNoCapacity(response.status, error.text)) {
           retryReason = 'capacity';
           if (baseUrl !== ANTIGRAVITY_RUNTIME_BASE_URLS[ANTIGRAVITY_RUNTIME_BASE_URLS.length - 1]) {
             continue;

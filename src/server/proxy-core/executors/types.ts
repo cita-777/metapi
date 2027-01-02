@@ -292,16 +292,10 @@ export function getRuntimeResponseReader(
   }).getReader();
 }
 
-export async function materializeErrorResponse(
-  response: RuntimeResponse,
-): Promise<RuntimeResponse> {
-  if (response.ok) return response;
-  const text = await readRuntimeResponseText(response);
+export async function materializeErrorResponse(response: RuntimeResponse) {
+  const text = await readRuntimeResponseText(response, { strict: true });
   const headers = new Headers(response.headers);
   headers.delete('content-encoding');
   headers.delete('content-length');
-  return new Response(text, {
-    status: response.status,
-    headers,
-  });
+  return { text, response: new Response(text, { status: response.status, headers }) };
 }

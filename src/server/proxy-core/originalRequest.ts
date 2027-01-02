@@ -99,8 +99,11 @@ export function prepareOriginalAntigravityRequest(
   const { site } = selected;
   const { body } = request;
   const projectId = target.runtime?.oauthProjectId;
+  // 计数由路由填充 request.model，也可能要拆开 generateContentRequest。
+  if (target.runtime?.action === 'countTokens') return;
   if (target.retryReason || !site.preserveOriginalContent || site.platform !== 'antigravity' || !projectId
     || !isRecord(body) || body.project !== projectId || !isRecord(body.request)
+    || body.request.model !== undefined
     || body.model !== model || requestedModel !== model || downstreamPath !== target.path.split('?', 1)[0]
     || matchesPayloadRules({ rules: config.payloadRules, protocol: site.platform, siteId: site.id, modelName: model, requestedModel })) return;
   const source = originalRequestText(request);
