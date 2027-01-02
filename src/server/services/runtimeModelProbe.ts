@@ -165,11 +165,11 @@ export async function probeRuntimeModel(input: {
         targetUrl,
         request,
         signal,
+        singleAttempt: input.singleAttempt,
         buildInit: (_requestUrl, requestForFetch) => withSiteRecordProxyRequestInit(
           input.site,
           {
             method: 'POST',
-            ...(input.singleAttempt && { redirect: 'error' }),
             headers: requestForFetch.headers,
             body: JSON.stringify(requestForFetch.body),
             signal,
@@ -199,7 +199,7 @@ export async function probeRuntimeModel(input: {
     const result = await executeEndpointFlow({
       siteUrl,
       proxyUrl: channelProxyUrl,
-      // 手动站点探测可能已经在上游产生用量，首字节超时也不能换协议重发。
+      // 单次探测可能已在上游产生用量，首字节超时也不能换协议重发。
       disableCrossProtocolFallback: input.singleAttempt,
       endpointCandidates,
       buildRequest,

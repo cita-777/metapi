@@ -33,6 +33,8 @@ export type ProxyRuntimeRequest = {
 
 export type RuntimeDispatchInput = {
   dispatchTrace?: ProxyDispatchTrace;
+  /** 一次派发最多发出一次请求，包含平台内部重试、换地址和重定向。 */
+  singleAttempt?: boolean;
   siteUrl: string;
   request: ProxyRuntimeRequest;
   targetUrl?: string;
@@ -77,6 +79,7 @@ export async function performFetch(
     ? AbortSignal.any([input.signal, init.signal as AbortSignal])
     : (input.signal ?? init.signal);
   const options = { ...init, signal: combineRequestSignal(combinedSignal) };
+  if (input.singleAttempt) options.redirect = 'error';
   return input.dispatchTrace
     ? input.dispatchTrace.fetch(request.path, requestUrl, options, request.retryReason, request.requestBody)
     : fetch(requestUrl, options);

@@ -233,6 +233,7 @@ export const antigravityExecutor: RuntimeExecutor = {
             requestUrl,
           );
         } catch (error) {
+          if (input.singleAttempt) throw error;
           retryReason = 'address';
           if (baseUrl !== ANTIGRAVITY_RUNTIME_BASE_URLS[ANTIGRAVITY_RUNTIME_BASE_URLS.length - 1]) {
             continue;
@@ -247,6 +248,7 @@ export const antigravityExecutor: RuntimeExecutor = {
         }
 
         const errorResponse = await materializeErrorResponse(response);
+        if (input.singleAttempt) return errorResponse;
         const errorText = await readRuntimeResponseText(errorResponse);
         lastResponse = new Response(errorText, {
           status: errorResponse.status,
