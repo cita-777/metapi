@@ -1,11 +1,14 @@
-import { and, eq, notExists, sql } from 'drizzle-orm';
+import { and, eq, inArray, notExists, sql } from 'drizzle-orm';
 import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
-import { db, schema } from '../db/index.js';
+import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { forUpdate } from '../db/dialectQueries.js';
 import { createSerialQueue } from '../shared/async.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
 import { supportsDirectAccountRoutingConnection } from './accountExtraConfig.js';
-import { exactChannelKey, reconcileExactChannels, type ExactChannelCandidate } from './exactRouteChannels.js';
-import { commitRouteRebuild, syncPatternRoutesInTransaction } from './patternRouteChannelSyncService.js';
+import { exactChannelKey, planExactChannels, reconcileExactChannels, type ExactChannelCandidate } from './exactRouteChannels.js';
+import {
+  commitRouteRebuild, groupChannelsByRoute, selectPatternRoutes, syncPatternRoutesInTransaction,
+} from './patternRouteChannelSyncService.js';
 import {
   activeRouteOwner, isEligibleRouteToken, loadRouteModelFilter, loadRouteTokenAvailability,
 } from './routeCandidateEligibility.js';
@@ -128,13 +131,7 @@ async function applyRebuild(
   { modelCandidates, routes, channels }: Awaited<ReturnType<typeof loadRebuildPlan>>,
   options: RebuildTokenRoutesOptions & { poolChanged?: boolean },
 ) {
-  const channelsByRoute = new Map<number, typeof channels>();
-  for (const channel of channels) {
-    const { routeId } = channel;
-    const rows = channelsByRoute.get(routeId);
-    if (rows) rows.push(channel);
-    else channelsByRoute.set(routeId, [channel]);
-  }
+  const channelsByRoute = groupChannelsByRoute(channels);
   const routesByModel = new Map<string, typeof schema.tokenRoutes.$inferSelect>();
   for (const route of routes) {
     if (route.routeMode !== 'explicit_group' && !routesByModel.has(route.modelPattern)) {
@@ -158,15 +155,43 @@ async function applyRebuild(
     enabled: boolean;
   }> = [];
 
-  async function syncChannels(routeId: number, candidates: Map<string, ExactChannelCandidate>) {
-    const diff = await reconcileExactChannels(tx, routeId, channelsByRoute.get(routeId) ?? [], candidates);
+  async function syncChannels(routeId: number, plan: ReturnType<typeof planExactChannels>) {
+    const diff = await reconcileExactChannels(tx, routeId, plan);
     createdChannels += diff.created;
     removedChannels += diff.removed;
     if (diff.created || diff.removed || diff.rebound) affectedExactRouteIds.add(routeId);
   }
 
-  for (const [modelName, candidateMap] of modelCandidates.entries()) {
-    let route = routesByModel.get(modelName);
+  const plans = Array.from(modelCandidates, ([modelName, candidates]) => {
+    const route = routesByModel.get(modelName);
+    const existing = route ? channelsByRoute.get(route.id) : undefined;
+    return { modelName, route, plan: planExactChannels(existing ?? [], candidates) };
+  });
+  // 映射别名本来就可能没有同名上游模型。
+  const obsolete = routes.filter(route => {
+    const name = route.modelPattern.trim();
+    return name && !route.modelMapping && route.routeMode !== 'explicit_group'
+      && isExactTokenRouteModelPattern(name) && !modelCandidates.has(name);
+  });
+
+  // 插入新通道会锁住账号与令牌。按结算的顺序，先锁定本轮会清理、改绑或同步的旧通道。
+  if (runtimeDbDialect !== 'sqlite' && plans.some(({ plan }) => plan.pending.size)) {
+    const models = obsolete.map(route => route.modelPattern);
+    const ids = obsolete.map(route => route.id);
+    for (const { modelName, route, plan } of plans) {
+      if (plan.stale.length || plan.unbound.length || plan.pending.size) models.push(modelName);
+      if (route && (plan.stale.length || plan.unbound.length)) ids.push(route.id);
+    }
+    for (const route of selectPatternRoutes(routes, options.rebuildPatternRoutes ? [] : models)) ids.push(route.id);
+    if (ids.length) {
+      const { routeChannels } = schema;
+      await forUpdate(tx.select({ id: routeChannels.id }).from(routeChannels)
+        .where(inArray(routeChannels.routeId, ids)).orderBy(routeChannels.id)).all();
+    }
+  }
+
+  for (const { modelName, route: existing, plan } of plans) {
+    let route = existing;
     if (!route) {
       route = await insertAndGetById({
         txDb: tx,
@@ -174,22 +199,16 @@ async function applyRebuild(
         values: { modelPattern: modelName, ...newRouteRouting, enabled: true },
         insertErrorMessage: '创建路由失败',
       });
-      routes.push(route);
       createdRoutes++;
       affectedExactRouteIds.add(route.id);
     }
 
-    await syncChannels(route.id, candidateMap);
+    await syncChannels(route.id, plan);
   }
 
-  for (const route of routes) {
-    if (route.routeMode === 'explicit_group') continue;
+  for (const route of obsolete) {
     const modelPattern = route.modelPattern.trim();
-    if (!modelPattern || !isExactTokenRouteModelPattern(modelPattern) || modelCandidates.has(modelPattern)) continue;
-
-    // 映射别名本来就可能没有同名上游模型。
-    if (route.modelMapping) continue;
-    await syncChannels(route.id, new Map());
+    await syncChannels(route.id, planExactChannels(channelsByRoute.get(route.id) ?? [], new Map()));
     const deleted = await deleteUnusedExactRoute(tx, route.id, modelPattern, options.deletedOwnerSourceIds?.has(route.id));
     if (deleted > 0) {
       removedRoutes += deleted;

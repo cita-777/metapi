@@ -13,9 +13,11 @@ import { advanceRestoredPostgresSequences } from '../db/schemaSql.js';
 import type { BatchResult } from '../../shared/batchWrite.js';
 
 // 在驱动执行完语句、事务尚未提交时注入异常。查询、行锁、提交和回滚均使用实际数据库。
+let beforeSql: ((sql: string) => void) | undefined;
 let afterSql: ((sql: string) => void | Promise<void>) | undefined;
 function observe<T extends unknown[], R>(execute: (sql: string, ...args: T) => Promise<R>) {
   return async (sql: string, ...args: T) => {
+    if (beforeSql) beforeSql(sql.replace(/["`]/g, '').toLowerCase());
     const result = await execute(sql, ...args);
     if (afterSql) await afterSql(sql.replace(/["`]/g, '').toLowerCase());
     return result;
@@ -67,6 +69,7 @@ for (const [dialect, url] of [
       for (const table of [s.tokenRoutes, s.sites, s.settings]) await db.delete(table).run();
     });
     afterEach(() => {
+      beforeSql = undefined;
       afterSql = undefined;
       vi.restoreAllMocks();
     });
@@ -1000,26 +1003,32 @@ for (const [dialect, url] of [
       await rebuild();
       await db.insert(s.tokenModelAvailability).values({ tokenId: 21, modelName: 'model-b', available: true }).run();
 
-      // 重建刚插入精确通道，外键检查仍持有账号与令牌的读锁。让第二条连接先锁住原通配通道。
+      // 让结算先拿到旧通道，重建开始锁通道时再让结算检查账号和令牌。
+      // 如果重建已插入新通道，外键检查和结算就会相互等待。
       const locked = Promise.withResolvers<void>();
-      let settlement: ReturnType<typeof writeRouteOutcome> | undefined;
+      const rebuilding = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const locksChannels = (sql: string) => sql.includes('from route_channels') && sql.includes('for update');
       afterSql = async (sql) => {
-        if (!sql.startsWith('insert into route_channels')) return;
-        afterSql = statement => {
-          if (statement.includes('from route_channels') && statement.includes('for update')) locked.resolve();
-        };
-        settlement = writeRouteOutcome({
-          kind: 'success', channelId: 101, latencyMs: 19, cost: 0.04,
-          sourceSnapshot: captureProxySourceSnapshot({
-            account: { id: 1 }, site: { id: 1, platform: 'new-api', name: 'local' }, token: { id: 21 },
-          }),
-        });
-        await Promise.race([locked.promise, settlement]);
+        if (!locksChannels(sql)) return;
+        afterSql = undefined;
+        locked.resolve();
+        await release.promise;
       };
+      const settlement = writeRouteOutcome({
+        kind: 'success', channelId: 101, latencyMs: 19, cost: 0.04,
+        sourceSnapshot: captureProxySourceSnapshot({
+          account: { id: 1 }, site: { id: 1, platform: 'new-api', name: 'local' }, token: { id: 21 },
+        }),
+      });
+      await Promise.race([locked.promise, settlement]);
+      beforeSql = sql => { if (locksChannels(sql)) rebuilding.resolve(); };
+      const refresh = rebuild();
       try {
-        await rebuild();
+        await Promise.race([rebuilding.promise, refresh]);
       } finally {
-        await settlement;
+        release.resolve();
+        await Promise.all([settlement, refresh]);
       }
       expect(await readChannel(101)).toMatchObject({ successCount: 1, totalLatencyMs: 19, totalCost: 0.04 });
       expect((await routeChannels(20)).map(row => row.sourceModel).sort()).toEqual(['model-a', 'model-b']);

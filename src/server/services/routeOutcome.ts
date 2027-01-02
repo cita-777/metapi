@@ -4,7 +4,7 @@ import {
   normalizeTokenRouterFailureCooldownMaxSec,
   TOKEN_ROUTER_FAILURE_COOLDOWN_MAX_SEC_CEILING,
 } from '../config.js';
-import { forShare, forUpdate } from '../db/dialectQueries.js';
+import { forUpdate } from '../db/dialectQueries.js';
 import { db, schema } from '../db/index.js';
 import { getCurrentRequestLifecycle } from '../proxy-core/logicalRequestLifecycle.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
@@ -139,8 +139,8 @@ async function lockTarget(tx: typeof db, input: RouteOutcome) {
   if (source?.accountId !== undefined && source.accountId !== accountId) return;
   if (!channel.oauthRouteUnitId && channel.accountId !== accountId) return;
 
-  // 只修改通道和池成员。共享锁阻止身份变更，同时允许路由重建在插入通道时检查账号和令牌外键。
-  const account = await forShare(tx.select({
+  // 与批量清除冷却保持相同的加锁顺序。池通道上的展示账号不参与本次结算。
+  const account = await forUpdate(tx.select({
     siteId: accounts.siteId,
     ...(input.kind === 'failure' ? { extraConfig: accounts.extraConfig, oauthProvider: accounts.oauthProvider } : {}),
   }).from(accounts).where(and(eq(accounts.id, accountId),
@@ -155,7 +155,7 @@ async function lockTarget(tx: typeof db, input: RouteOutcome) {
     : undefined;
   if (channel.oauthRouteUnitId && !member) return;
   if (source && source.tokenId !== null) {
-    const token = await forShare(tx.select({ id: accountTokens.id }).from(accountTokens).where(and(
+    const token = await forUpdate(tx.select({ id: accountTokens.id }).from(accountTokens).where(and(
       eq(accountTokens.id, source.tokenId), eq(accountTokens.revision, source.tokenRevision ?? 1),
       eq(accountTokens.accountId, accountId), eq(accountTokens.accountIdentityRevision, source.accountIdentityRevision),
       eq(accountTokens.identityStatus, 'active'),

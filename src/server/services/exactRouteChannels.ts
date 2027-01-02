@@ -10,9 +10,7 @@ export function exactChannelKey({ accountId, tokenId, oauthRouteUnitId }: ExactC
   return oauthRouteUnitId ? `route-unit:${oauthRouteUnitId}` : `${accountId}:${tokenId ?? 'account'}`;
 }
 
-export async function reconcileExactChannels(
-  tx: typeof db,
-  routeId: number,
+export function planExactChannels(
   existing: readonly Channel[],
   candidates: ReadonlyMap<string, ExactChannelCandidate>,
 ) {
@@ -25,7 +23,14 @@ export async function reconcileExactChannels(
     else if (channel.tokenId == null && channel.oauthRouteUnitId == null) unbound.push(channel);
     else if (!channel.manualOverride) stale.push(channel.id);
   }
+  return { pending, unbound, stale };
+}
 
+export async function reconcileExactChannels(
+  tx: typeof db,
+  routeId: number,
+  { pending, unbound, stale }: ReturnType<typeof planExactChannels>,
+) {
   // 删除旧令牌会留下空绑定。先让手动通道认领新的默认令牌，保留停用状态、优先级和使用统计。
   const { routeChannels } = schema;
   // 合并池时没有待绑定的令牌。不要在事务中为每个旧通道重复查询账号和令牌。
