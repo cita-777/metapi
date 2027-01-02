@@ -56,6 +56,15 @@ it('观察异常停用解析、保留已观察用量，后续输入不再调用�
   expect(onPayload).toHaveBeenCalledTimes(1);
 });
 
+it.each([
+  { x_groq: { usage: { prompt_tokens: 20, completion_tokens: 5 } }, choices: [] },
+  { choices: [{ index: 0, delta: {}, finish_reason: 'stop', usage: { prompt_tokens: 20, completion_tokens: 5 } }] },
+])('Chat 原文转发和转换都能读取服务商的结束回执 %j', (frame) => {
+  const observer = createOriginalStreamObserver('chat');
+  observer.push(Buffer.from('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n'));
+  expect(observer.finish()).toMatchObject({ upstreamUsagePresent: true, parsedUsage: { totalTokens: 25 } });
+});
+
 it('提交前的前缀与观察器各有独立上限，多事件可以共用超过上限的传输块', () => {
   const pending = new BoundedBytes();
   const full = Buffer.alloc(ORIGINAL_PREFIX_LIMIT, 65);

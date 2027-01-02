@@ -200,6 +200,31 @@ describe('proxyUsageParser', () => {
     expect(parseProxyUsage({ results: [{ document: outer }], meta: { billed_units: { input_tokens: 4 } } }).totalTokens).toBe(4);
   });
 
+  it('Groq 流的 x_groq 只读取 usage，由顶层回执优先结算', () => {
+    const x_groq = { usage: { prompt_tokens: 20, completion_tokens: 5 }, total_tokens: 999 };
+    expect(captureProxyUsage({ choices: [], x_groq })).toMatchObject({
+      upstreamUsagePresent: true, parsedUsage: { totalTokens: 25 },
+    });
+    expect(parseProxyUsage({ x_groq, usage: { total_tokens: 0 } }).totalTokens).toBe(0);
+    expect(captureProxyUsage({ x_groq: { total_tokens: 999 } }).upstreamUsagePresent).toBe(false);
+  });
+
+  it('Kimi 按候选上报时只记一次输入，重复尾帧不重复结算，最终汇总优先', () => {
+    const choice = (index: number, completion_tokens: number) => ({
+      index, delta: {}, finish_reason: 'stop', usage: { prompt_tokens: 20, completion_tokens },
+    });
+    const first = choice(0, 5);
+    const second = choice(1, 2);
+    let current = captureProxyUsage();
+    for (const item of [second, first, second]) current = captureProxyUsage({ choices: [item] }, current);
+    const expected = { promptTokens: 20, completionTokens: 7, totalTokens: 27 };
+    expect(current).toMatchObject({ upstreamUsagePresent: true, parsedUsage: expected });
+    expect(parseProxyUsage({ choices: [first, second] })).toMatchObject(expected);
+    const total = captureProxyUsage({ choices: [], usage: { prompt_tokens: 20, completion_tokens: 6 } }, current);
+    expect(total.parsedUsage.totalTokens).toBe(26);
+    expect(captureProxyUsage({ choices: [first] }, total).parsedUsage.totalTokens).toBe(26);
+  });
+
   it('falls back to usage detail objects when aggregate fields are absent', () => {
     const usage = parseProxyUsage({
       usage: {

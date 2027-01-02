@@ -186,6 +186,7 @@ function parseUsageRecord(record: Record<string, unknown>): ParsedProxyUsage | n
 interface CapturedUsage {
   parsedUsage: ParsedProxyUsage;
   upstreamUsagePresent: boolean;
+  choiceOutputs?: Map<number, number>;
 }
 
 export function captureGeminiUsage(geminiUsage: GeminiUsageSummary): CapturedUsage {
@@ -294,8 +295,40 @@ function captureSnapshot(snapshot: UsageSnapshot | null, previous?: CapturedUsag
   return { parsedUsage, upstreamUsagePresent: true };
 }
 
+// Groq 把总回执放在 x_groq.usage。Kimi 各候选共享输入，输出按 index 分开上报。
+// 总回执一旦出现就取代候选合计，不能将二者相加。
+export function captureChatUsage(
+  frame: Record<string, unknown>, previous?: CapturedUsage, receipt: UsageSnapshot | null = readReceipt(frame.usage),
+): CapturedUsage {
+  const aggregate = receipt ?? readReceipt(asRecord(frame.x_groq)?.usage);
+  if (aggregate) return captureSnapshot(aggregate, previous?.choiceOutputs ? undefined : previous);
+  if (!Array.isArray(frame.choices) || (previous?.upstreamUsagePresent && !previous.choiceOutputs)) {
+    return captureSnapshot(null, previous);
+  }
+  let current = previous;
+  for (const choice of frame.choices) {
+    if (!isRecord(choice) || !isRecord(choice.usage)) continue;
+    const usage = readReceipt(choice.usage);
+    if (!usage) continue;
+    const index = choice.index ?? 0;
+    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) continue;
+    const outputs = current?.choiceOutputs ?? new Map<number, number>();
+    const parsed = current?.upstreamUsagePresent ? mergeProxyUsage(current.parsedUsage, usage) : usage;
+    const count = (current?.parsedUsage.completionTokens ?? 0) - (outputs.get(index) ?? 0) + usage.completionTokens;
+    outputs.set(index, usage.completionTokens);
+    parsed.completionTokens = count;
+    parsed.totalTokens = parsed.promptTokens + count;
+    current = { parsedUsage: parsed, choiceOutputs: outputs, upstreamUsagePresent: true };
+  }
+  return captureSnapshot(null, current);
+}
+
 export function captureProxyUsage(payload?: unknown, previous?: CapturedUsage): CapturedUsage {
-  return captureSnapshot(readSnapshot(payload), previous);
+  const snapshot = readSnapshot(payload);
+  if (isRecord(payload) && (Array.isArray(payload.choices) || isRecord(payload.x_groq) || (snapshot && previous?.choiceOutputs))) {
+    return captureChatUsage(payload, previous, snapshot);
+  }
+  return captureSnapshot(snapshot, previous);
 }
 
 // 原样转发已经定位了回执，不能把回执内的扩展当作另一份响应。
