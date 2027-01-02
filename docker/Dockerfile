@@ -58,6 +58,10 @@ RUN install -d -o 1000 -g 1000 /app/data /app/runtime \
 # Keep the entrypoint name inherited by containers created from 1.3.x.
 COPY --chmod=755 docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
+# 三个镜像工作流在推送前都会走到这里。检查代码仅在这个构建步骤挂载。
+RUN --network=none --mount=type=bind,source=docker/verify-bootstrap.cjs,target=/tmp/verify-bootstrap.cjs \
+  cd /app/bootstrap && /usr/local/bin/docker-entrypoint.sh node --input-type=commonjs < /tmp/verify-bootstrap.cjs
+
 VOLUME ["/app/data", "/app/runtime"]
 
 EXPOSE 4000
