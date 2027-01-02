@@ -28,13 +28,13 @@ describe('OAuth 站点开关与账号开关相互独立', () => {
     for (const status of ['disabled', 'active'] as const) {
       const result = entry === '编辑' ? await sites.updateSiteConfiguration(site.id, { status })
         : entry === '批量' ? await sites.batchUpdateSiteConfigurations([site.id], status === 'active' ? 'enable' : 'disable')
-        : await sites.setOauthProviderSiteStatus(site.id, status);
+        : await sites.updateOauthProviderSite(site.id, { status });
       if ('items' in result) expect(result.items[0].write).toBe('updated');
       else expect(result.success).toBe(true);
       expect(await db.select().from(schema.sites).get()).toMatchObject({ status });
       expect(await db.select().from(schema.accounts).orderBy(schema.accounts.id).all()).toEqual(accounts);
     }
-    expect(await sites.restoreOauthProviderSite(site.id)).toMatchObject({ success: true });
+    expect(await sites.updateOauthProviderSite(site.id, { status: 'active' })).toMatchObject({ success: true });
     const events = await db.select().from(schema.events).all();
     expect(events).toHaveLength(2);
     expect(events.every(({ message }) => message?.includes('账号状态不变'))).toBe(true);
@@ -45,7 +45,7 @@ describe('OAuth 站点开关与账号开关相互独立', () => {
     const site = await db.insert(schema.sites).values({
       name: 'ordinary', platform: 'claude', url: 'https://other.example.test', status: 'disabled',
     }).returning().get();
-    expect(await sites.restoreOauthProviderSite(site.id)).toMatchObject({ reason: 'conflict' });
+    expect(await sites.updateOauthProviderSite(site.id, { status: 'active' })).toMatchObject({ reason: 'conflict' });
     expect(await db.select().from(schema.sites).get()).toMatchObject({ status: 'disabled' });
   });
 
@@ -59,7 +59,7 @@ describe('OAuth 站点开关与账号开关相互独立', () => {
       { siteId: site.id, status: 'disabled', accessToken: 'manual' },
       { siteId: site.id, status: 'active', accessToken: 'ordinary' },
     ]).returning().all();
-    expect(await sites.restoreOauthProviderSite(site.id)).toMatchObject({ reason: 'conflict' });
+    expect(await sites.updateOauthProviderSite(site.id, { status: 'active' })).toMatchObject({ reason: 'conflict' });
     for (const status of ['disabled', 'active'] as const) {
       const result = entry === '编辑' ? await sites.updateSiteConfiguration(site.id, { status })
         : await sites.batchUpdateSiteConfigurations([site.id], status === 'active' ? 'enable' : 'disable');

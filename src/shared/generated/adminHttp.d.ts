@@ -447,6 +447,9 @@ export interface AdminHttpOperations {
       } | {
           scope: "oauth";
           status: "active";
+      } | {
+          scope: "oauth";
+          preserveOriginalContent: boolean;
       };
     };
     responses: {

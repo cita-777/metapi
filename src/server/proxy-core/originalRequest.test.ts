@@ -12,12 +12,12 @@ const path = '/v1/messages';
 const source = ' \n{ "model": "same", "other": {"value": 1e0} }';
 const input = {
   downstreamPath: path, upstreamPath: path, requestedModel: 'same', model: 'same',
-  enabled: true, apiKey: true, retry: false, session: false, streamChanged: false,
+  enabled: true, credentialsMatch: true, retry: false, session: false, streamChanged: false,
   policy: false, files: false, source, body: JSON.parse(source),
 };
 
 it.each([
-  [{ enabled: false }, 'disabled'], [{ apiKey: false }, 'credentials'], [{ retry: true }, 'retry'],
+  [{ enabled: false }, 'disabled'], [{ credentialsMatch: false }, 'credentials'], [{ retry: true }, 'retry'],
   [{ session: true }, 'session'], [{ streamChanged: true }, 'stream'], [{ policy: true }, 'policy'],
   [{ files: true }, 'files'], [{ source: undefined }, 'source'], [{ upstreamPath: '/v1/chat/completions' }, 'protocol'],
   [{ upstreamPath: '/v1/messages/count_tokens' }, 'protocol'],
@@ -93,18 +93,18 @@ it('不保留未开启的正文，复用解析与校验，并在发送或响应�
       request, selected, downstreamPath: path, requestedModel: 'same', model: 'same',
     });
     const attempt = build();
-    const first = serializeProxyRequest(attempt);
-    const second = serializeProxyRequest(attempt);
+    const first = serializeProxyRequest(attempt).body;
+    const second = serializeProxyRequest(attempt).body;
     const replaced = build();
     replaced.body = { ...replaced.body };
-    const afterReplacement = serializeProxyRequest(replaced);
+    const afterReplacement = serializeProxyRequest(replaced).body;
     const next = build();
-    const copy = serializeProxyRequest({ ...next, body: { value: 3 } });
+    const copy = serializeProxyRequest({ ...next, body: { value: 3 } }).body;
     const renewed = build();
     renewed.headers = { 'x-api-key': 'new' };
-    const afterRenewal = serializeProxyRequest(renewed);
+    const afterRenewal = serializeProxyRequest(renewed).body;
     (next.body.other as { value: number }).value = 2;
-    return { first, second, copy, edited: serializeProxyRequest(next), renewed: afterRenewal, replaced: afterReplacement };
+    return { first, second, copy, edited: serializeProxyRequest(next).body, renewed: afterRenewal, replaced: afterReplacement };
   });
   const send = (payload: string | Buffer) => app.inject({
     method: 'POST', url: path, headers: { 'content-type': 'application/json' }, payload,

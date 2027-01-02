@@ -4,6 +4,7 @@ import {
 } from '../channelSelection.js';
 import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
 import { buildUpstreamUrl } from '../orchestration/upstreamRequest.js';
+import { matchingCodexAccount } from '../originalContent.js';
 import { originalWebsocketFrame, originalWebsocketHeaders, preservesResponsesWebsocket } from '../originalWebsocket.js';
 import { asRecord, asTrimmedString, isRecord, parseJsonSafe, parseRecordOrEmpty } from '../../shared/values.js';
 import { randomUUID } from 'node:crypto';
@@ -398,7 +399,8 @@ async function forwardCodexWebsocketTurn(input: {
 }): Promise<TurnResult | null> {
   const { selected, requestModel, socket, downstreamHeaders, downstreamKeyId } = input;
   const modelActual = selected.actualModel || requestModel;
-  const preserve = preservesResponsesWebsocket(selected);
+  const accountId = matchingCodexAccount(selected, downstreamHeaders);
+  const preserve = preservesResponsesWebsocket(selected) || !!accountId;
   const lifecycle = getCurrentRequestLifecycle();
   const output = createOutputCollector();
   const startedAt = Date.now();
@@ -458,7 +460,7 @@ async function forwardCodexWebsocketTurn(input: {
           },
           requestUrl: buildUpstreamUrl(target.baseUrl, prepared.path),
           headers: preserve || !('headers' in prepared)
-            ? originalWebsocketHeaders(selected, downstreamHeaders) : prepared.headers,
+            ? originalWebsocketHeaders(selected, downstreamHeaders, accountId) : prepared.headers,
           handshake: preserve ? {
             order: input.headerOrder,
             perMessageDeflate: /(?:^|,)\s*permessage-deflate\b/i.test(headerValueToString(downstreamHeaders['sec-websocket-extensions']) ?? ''),

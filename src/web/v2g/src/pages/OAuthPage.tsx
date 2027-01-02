@@ -22,6 +22,8 @@ import {
 import type { RowAction } from '@/components/shared/RowMenu';
 import { flipPicked } from '@/components/shared/useSwitches';
 import { Button } from '@/components/ui/button';
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@/components/ui/overlays';
+import { Switch } from '@/components/ui/switch';
 import { useSidebar } from '@/components/ui/sidebar';
 import { connectionProblem } from './management/connectionState';
 import { OAuthCard } from './management/OAuthCard';
@@ -56,6 +58,8 @@ export default function OAuthPage() {
   const sites = useSites();
   // 尚未创建账号的授权站点也能独立恢复，不依赖当前订阅列表的筛选或分页。
   const disabledSites = disabledOAuthSites(sites.data);
+  const forwardingSites = sites.data?.filter(({ oauthProvider }) =>
+    oauthProvider === 'codex' || oauthProvider === 'antigravity') ?? [];
   const filters = useFilters(FILTERS);
   const { view, type: provider, siteId: site } = filters.values;
   const [page, setPage] = useState({ site, offset: 0 });
@@ -209,6 +213,35 @@ export default function OAuthPage() {
         action={
           <>
             <RefreshInterval seconds={refreshSeconds} onChange={setRefreshSeconds} options={[5, 10, 15, 30]} />
+            {forwardingSites.length > 0 && (
+              <Popover>
+                <PopoverTrigger>
+                  <Button variant="secondary" size="sm">原文转发</Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-80 max-w-[calc(100vw-2rem)] space-y-3">
+                  <PopoverTitle>同协议时保留原始内容</PopoverTitle>
+                  <p className="cb-muted text-xs leading-relaxed">
+                    按站点生效。Codex 需匹配账号，Antigravity 需匹配项目。仍使用站点凭据。
+                  </p>
+                  {forwardingSites.map((host) => (
+                    <label key={host.id} className="flex items-center justify-between gap-3 text-sm">
+                      <span translate="no" className="min-w-0 wrap-anywhere">{host.name}</span>
+                      <Switch
+                        checked={host.preserveOriginalContent}
+                        disabled={action.busy || sites.refreshing || !!sites.error}
+                        onCheckedChange={(preserveOriginalContent) => {
+                          void action.run(
+                            (options) => api.patchSite(host.id, { scope: 'oauth', preserveOriginalContent }, options),
+                            ['sites'],
+                            '原文转发设置已保存',
+                          );
+                        }}
+                      />
+                    </label>
+                  ))}
+                </PopoverContent>
+              </Popover>
+            )}
             <Button variant="secondary" size="sm" onClick={() => setImporting(true)}>
               导入凭据
             </Button>

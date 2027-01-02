@@ -1,5 +1,7 @@
 import { classifyProxyEndpoint } from '../../shared/proxyLogMeta.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
+import { getOauthInfoFromAccount } from '../services/oauth/oauthAccount.js';
+import { getInputHeader } from '../shared/headers.js';
 import { hasOauthProvider, isApiKeyConnection } from '../services/accountExtraConfig.js';
 
 export type OriginalContentSource = {
@@ -9,6 +11,14 @@ export type OriginalContentSource = {
 
 export function usesPlainApiKey({ account }: OriginalContentSource) {
   return !hasOauthProvider(account) && isApiKeyConnection(account);
+}
+
+export function matchingCodexAccount(selected: OriginalContentSource & { site: { platform: string } }, headers: Record<string, unknown>) {
+  if (!selected.site.preserveOriginalContent || selected.site.platform !== 'codex') return;
+  const oauth = getOauthInfoFromAccount(selected.account);
+  if (oauth?.provider === 'codex' && oauth.accountId && oauth.accountId === getInputHeader(headers, 'chatgpt-account-id')) {
+    return oauth.accountId;
+  }
 }
 
 // Sub2API 的公开 Responses 接口接受客户端的 stream、store。订阅执行器和转换请求仍按原策略构造。

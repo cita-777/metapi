@@ -197,6 +197,33 @@ describe('添加订阅账号', () => {
 });
 
 describe('停用的授权站点', () => {
+  it('授权站点的原文转发可开启和关闭，不启用站点或修改同名自建站', async () => {
+    sites = [
+      site({ id: 5, name: '订阅站', status: 'disabled', platform: 'codex', oauthProvider: 'codex' }),
+      site({ id: 6, name: '订阅站', platform: 'codex', oauthProvider: null }),
+      site({ id: 7, name: '谷歌', platform: 'antigravity', oauthProvider: 'antigravity' }),
+    ];
+    server.on({
+      'PATCH /api/sites/:id': ({ body }: ServedRequest) => {
+        const { preserveOriginalContent } = body as { preserveOriginalContent: boolean };
+        sites = sites.map((row) => row.id === 5 ? { ...row, preserveOriginalContent } : row);
+        return { status: 'disabled', id: 5 };
+      },
+    });
+    open();
+    fireEvent.click(await screen.findByRole('button', { name: '原文转发' }));
+    await screen.findByRole('switch', { name: '谷歌' });
+    for (const checked of [true, false]) {
+      fireEvent.click(screen.getByRole('switch', { name: '订阅站' }));
+      await waitFor(() => expect(screen.getByRole('switch', { name: '订阅站', checked })).toBeTruthy());
+    }
+    expect(server.writes()).toEqual(['PATCH /api/sites/5', 'PATCH /api/sites/5']);
+    expect(server.requests('PATCH /api/sites/:id').map(({ body }) => body)).toEqual([
+      { scope: 'oauth', preserveOriginalContent: true }, { scope: 'oauth', preserveOriginalContent: false },
+    ]);
+    expect(screen.getByRole('button', { name: '启用站点 订阅站' })).toBeTruthy();
+  });
+
   it('没有订阅账号时也可启用登记的站点，不显示同名自建站和已启用站点', async () => {
     accounts = [];
     connections = [];

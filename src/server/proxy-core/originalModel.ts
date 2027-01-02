@@ -77,6 +77,10 @@ function fieldStart(text: string, offset: number, name: string): number | null |
   return found;
 }
 
+export function hasUniqueProject(text: string) {
+  return fieldStart(text, 0, 'project') != null;
+}
+
 export function patchOriginalModel(
   text: string,
   body: Record<string, unknown>,

@@ -232,6 +232,10 @@ export const messages: Readonly<Record<string, string>> = {
   '例如 metapi': 'For example, metapi',
   '余额已刷新': 'Balance refreshed',
   '站点已启用': 'Site enabled',
+  '原文转发': 'Pass-through',
+  '原文转发设置已保存': 'Pass-through settings saved',
+  '按站点生效。Codex 需匹配账号，Antigravity 需匹配项目。仍使用站点凭据。':
+    'Applies to the whole site. Codex requests must match the account, and Antigravity requests must match the project. The site supplies the credentials.',
   '编辑站点': 'Edit site',
   '仅识别': 'Detect only',
   '条件自动签到': 'Conditional automatic check-in',

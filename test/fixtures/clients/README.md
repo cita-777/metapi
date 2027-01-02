@@ -10,6 +10,8 @@
 
 Gemini CLI 的订阅接口有独立的[采集脚本](../../scripts/e2e/capture-gemini-cli.mjs)和[样本](gemini-cli.json)。脚本从官方客户端交给 OAuth 传输层的数据里取出路径、方法与正文。计数的资源名和生成的模型名分别在不同层级。
 
+[Codex HTTP](codex.json) 来自 Codex CLI 0.179.0 使用本地测试提供方发出的请求。[Antigravity](antigravity.json) 来自 agy 1.6.7 的原生流式请求。两个文件只摘取测试提示和相关协议字段，去除工具、环境、系统上下文和身份信息，模型、项目与会话等变量用测试值替换。测试用这些摘录检查转发行为，不能用来比较完整客户端请求的长度。
+
 [读取样本](index.mjs)时按用例替换路由模型、临时密钥和多轮会话的变量。搜索与重排分别按 [Perplexity Search](https://docs.perplexity.ai/api-reference/search-post) 和 [Cohere Rerank](https://docs.cohere.com/v1/reference/rerank) 的请求字段走 Metapi 对应入口。Gemini 计数用例还会按 REST 文档把 SDK 生成的正文放进 `generateContentRequest`。原文转发用例会改变空白和等价的 JSON 转义。兼容性和错误处理用例会改动待验证的字段。上传样本记录 SDK 发出的字段、文件名、MIME 类型和文件字节，回放时由 FormData 生成本次请求的边界。
 
 ## 回环上游如何回答

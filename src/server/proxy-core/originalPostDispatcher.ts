@@ -24,7 +24,7 @@ function checkSession(session: Http2Session) {
   });
 }
 
-type OriginalPost = { order: string[]; headers: Record<string, string>; body: string };
+type OriginalPost = { order: string[]; headers: Record<string, string>; body: string | Buffer };
 
 // 只沿用字段名的大小写和顺序。值来自已过滤、合并站点配置后的请求，每个字段只发送一次。
 function orderedHeaders(post: OriginalPost, url: URL, path: string, h2: boolean, connection: boolean, size: number) {
@@ -149,7 +149,7 @@ async function postDirect(
     negotiated = protocol?.socket;
     if (cancelled) throw cancelled;
     const h2 = protocol?.alpnProtocol === 'h2';
-    const body = h2 ? post.body : Buffer.from(post.body);
+    const body = h2 || Buffer.isBuffer(post.body) ? post.body : Buffer.from(post.body);
     const headers = orderedHeaders(post, url, path, h2, connection, Buffer.byteLength(body));
     if (h2) {
       waitHeaders();
@@ -198,7 +198,7 @@ async function postDirect(
 }
 
 export function originalPostDispatcher(
-  proxy: Dispatcher | undefined, headers: Record<string, string>, body: string, order?: string[],
+  proxy: Dispatcher | undefined, headers: Record<string, string>, body: OriginalPost['body'], order?: string[],
 ) {
   const agent = proxy ?? getGlobalDispatcher();
   let first = true;

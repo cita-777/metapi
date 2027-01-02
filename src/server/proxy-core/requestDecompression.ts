@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { getContentDecoder, getContentEncodings } from '../shared/contentEncoding.js';
 import { isRecord } from '../shared/values.js';
 import { beginEncodedRequest, isManagedProxySurface, proxyErrorPayload } from './logicalRequestLifecycle.js';
+import { captureOriginalEncoding } from './originalRequestCapture.js';
 
 const MAX_CONTENT_ENCODINGS = 4;
 const bodyErrors = {
@@ -24,7 +25,7 @@ export function getProxyJsonEncoding(request: FastifyRequest) {
 class LimitedBody extends Transform {
   bytes = 0;
 
-  constructor(private readonly limit: number, private readonly encoded?: LimitedBody) {
+  constructor(private readonly limit: number, private readonly encoded?: LimitedBody, private readonly original?: Buffer[]) {
     super();
   }
 
@@ -39,6 +40,7 @@ class LimitedBody extends Transform {
       done(bodyError(413));
       return;
     }
+    this.original?.push(chunk);
     done(null, chunk);
   }
 }
@@ -70,7 +72,7 @@ export function registerProxyRequestDecompression(
     }
     if (!decoders.length) return done();
 
-    const input = new LimitedBody(limit);
+    const input = new LimitedBody(limit, undefined, captureOriginalEncoding(request, encoding));
     const streams: Transform[] = [input];
     let output = input;
     for (const createDecoder of decoders) {

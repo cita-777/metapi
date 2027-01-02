@@ -143,9 +143,9 @@ export function bindSiteOperations(bind: typeof bindAdminOperation) {
       ...operation('patchSite'), params: schemas.patchSite.params, body: schemas.patchSite.body,
       responses: { 200: { description: '站点 ID 和生效状态', schema: schemas.patchSite.response }, 404: missing, 409: duplicate },
     }, async ({ params, body }) => {
-      const { restoreOauthProviderSite, updateSiteConfiguration } = await import('../../services/siteConfigurationService.js');
+      const { updateOauthProviderSite, updateSiteConfiguration } = await import('../../services/siteConfigurationService.js');
       const result = body.scope === 'oauth'
-        ? await restoreOauthProviderSite(params.id)
+        ? await updateOauthProviderSite(params.id, body)
         : await updateSiteConfiguration(params.id, body, true);
       if (!result.success) return configurationError(result);
       const { id, status } = result.data;

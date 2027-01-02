@@ -743,6 +743,38 @@ describe('responses websocket transport', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it.each(['同账号', '其他账号', '未提供账号', '未开启'])('Codex 登录站点仅为同账号保留原文和路由信息（%s）', async (mode) => {
+    const channel = selectNativeChannel(upstreamSiteUrl, 'codex');
+    if (mode === '未开启') channel.site.preserveOriginalContent = false;
+    const socket = createClientSocket(baseUrl, {
+      ...(mode === '未提供账号' ? {} : { 'chatgpt-account-id': mode === '其他账号' ? 'other' : 'chatgpt-account-123' }),
+      'x-codex-installation-id': 'installation', 'x-codex-routing-hint': 'route',
+      'x-codex-exclude-stream-fields': 'fields', Cookie: 'private',
+    });
+    await waitForSocketOpen(socket);
+    const frame = JSON.stringify({ ...responseTurn(channel.actualModel, 'Reply only OK'), store: false }, null, 2);
+    const terminal = waitForSocketMessageMatching(socket, isTurnTerminal);
+    socket.send(frame);
+    expect((await terminal).type).toBe('response.completed');
+    socket.close();
+    expect(upstreamUpgradeHeaders).toMatchObject({
+      authorization: 'Bearer ' + channel.tokenValue, 'chatgpt-account-id': 'chatgpt-account-123',
+    });
+    expect(upstreamUpgradeHeaders).not.toHaveProperty('cookie');
+    if (mode === '同账号') {
+      expect(upstreamFrames).toEqual([frame]);
+      expect(upstreamUpgradeHeaders).toMatchObject({
+        'x-codex-installation-id': 'installation', 'x-codex-routing-hint': 'route',
+        'x-codex-exclude-stream-fields': 'fields',
+      });
+      expect(upstreamUpgradeHeaders).not.toHaveProperty('session_id');
+    } else {
+      expect(upstreamFrames).not.toContain(frame);
+      expect(upstreamUpgradeHeaders).not.toHaveProperty('x-codex-routing-hint');
+      expect(upstreamUpgradeHeaders).not.toHaveProperty('x-codex-installation-id');
+    }
+  });
+
   it.each(['openai', 'sub2api'])('%s 同协议 API Key 保留预览、续接与上游事件的原文，握手只沿用允许的客户端字段', async (platform) => {
     const channel = selectNativeChannel(upstreamSiteUrl, platform);
     const socket = createClientSocket(baseUrl, {

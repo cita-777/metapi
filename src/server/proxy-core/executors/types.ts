@@ -292,16 +292,14 @@ export function getRuntimeResponseReader(
   }).getReader();
 }
 
-export async function materializeErrorResponse(
-  response: RuntimeResponse,
-): Promise<RuntimeResponse> {
-  if (response.ok) return response;
-  const text = await readRuntimeResponseText(response);
+export async function materializeErrorResponse(response: RuntimeResponse) {
+  const text = await readRuntimeResponseText(response, { strict: true }).catch(() => {
+    throwIfRequestTerminated();
+    // 保留已收到的错误状态。没有完整正文时不能把它当作明确拒绝的空字符串重发。
+    return null;
+  });
   const headers = new Headers(response.headers);
   headers.delete('content-encoding');
   headers.delete('content-length');
-  return new Response(text, {
-    status: response.status,
-    headers,
-  });
+  return { text, response: new Response(text, { status: response.status, headers }) };
 }

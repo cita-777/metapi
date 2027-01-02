@@ -11,7 +11,7 @@ export async function lockSiteForWrite(tx: typeof db, id: number) {
   const { sites } = schema;
   const query = tx.select({
     id: sites.id, platform: sites.platform, url: sites.url, status: sites.status,
-    name: sites.name, useSystemProxy: sites.useSystemProxy,
+    name: sites.name, useSystemProxy: sites.useSystemProxy, preserveOriginalContent: sites.preserveOriginalContent,
   }).from(sites).where(eq(sites.id, id));
   return forUpdate(query).get();
 }

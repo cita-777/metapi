@@ -14,9 +14,12 @@ export function preservesResponsesWebsocket(selected: SelectedChannel) {
   return selected.site.preserveOriginalContent && usesPlainApiKey(selected);
 }
 
-export function originalWebsocketHeaders(selected: SelectedChannel, headers: Record<string, unknown>) {
-  const forwarded = buildOriginalRequestHeaders(headers, 'responses', selected.tokenValue);
+export function originalWebsocketHeaders(selected: SelectedChannel, headers: Record<string, unknown>, accountId?: string) {
+  const forwarded = buildOriginalRequestHeaders(headers, 'responses', selected.tokenValue, accountId);
   if (!getInputHeader(headers, 'content-type')) delete forwarded['content-type'];
+  if (accountId && config.codexHeaderDefaults.betaFeatures) {
+    forwarded['x-codex-beta-features'] ??= config.codexHeaderDefaults.betaFeatures;
+  }
   const { site } = selected;
   if (!site.customHeaders) return forwarded;
   const merged = mergeHeadersWithSiteCustomHeaders(site.customHeaders, forwarded, {

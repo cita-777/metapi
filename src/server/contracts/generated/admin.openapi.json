@@ -1598,7 +1598,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "oneOf": [
+                "anyOf": [
                   {
                     "type": "object",
                     "properties": {
@@ -1767,6 +1767,23 @@
                     "required": [
                       "scope",
                       "status"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "scope": {
+                        "type": "string",
+                        "const": "oauth"
+                      },
+                      "preserveOriginalContent": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "scope",
+                      "preserveOriginalContent"
                     ],
                     "additionalProperties": false
                   }

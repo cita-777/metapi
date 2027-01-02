@@ -100,7 +100,7 @@ describe('平台写入和订阅宿主边界', () => {
     expect(changes).toMatchObject([{ title: '站点已启用', message: 'Shared 已启用，关联账号状态不变' }]);
   });
 
-  it('允许恢复没有账号的授权宿主，拒绝自建同名站点、其他操作和附加配置', async () => {
+  it('授权宿主可单独恢复或修改原文开关，拒绝自建同名站点和附加配置', async () => {
     const { db, schema: s } = database;
     await db.insert(s.sites).values([
       { id: 22, name: 'Codex', platform: 'codex', url: 'https://chatgpt.com/backend-api/codex', status: 'disabled' },
@@ -118,6 +118,14 @@ describe('平台写入和订阅宿主边界', () => {
       method: 'PATCH', url: '/api/sites/22?scope=oauth&scope=ordinary', payload: { scope: 'ordinary', status: 'active' },
     });
     expect(invalidScope.statusCode).toBe(400);
+    expect((await restore(22, { status: 'active', preserveOriginalContent: true })).statusCode).toBe(400);
+    expect((await restore(23, { preserveOriginalContent: true })).statusCode).toBe(409);
+    for (const preserveOriginalContent of [true, true, false]) {
+      const response = await restore(22, { preserveOriginalContent });
+      expect(response.json()).toEqual({ id: 22, status: 'disabled' });
+      const site = await db.select().from(s.sites).where(eq(s.sites.id, 22)).get();
+      expect(site).toMatchObject({ status: 'disabled', preserveOriginalContent });
+    }
     expect((await restore(23)).statusCode).toBe(409);
     expect((await restore(24)).statusCode).toBe(409);
     expect((await restore(999)).statusCode).toBe(404);
