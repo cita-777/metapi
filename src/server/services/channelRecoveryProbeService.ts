@@ -6,7 +6,8 @@ import { resolveMappedModel } from './routeModelMatching.js';
 import { proxyChannelCoordinator } from './proxyChannelCoordinator.js';
 import { probeRuntimeModel } from './runtimeModelProbe.js';
 import { captureProxySourceSnapshot, type ProxySourceSnapshot } from './proxySourceSnapshot.js';
-import { tokenRouter, type ProbeSnapshot } from './tokenRouter.js';
+import type { ProbeSnapshot } from './routeOutcome.js';
+import { tokenRouter } from './tokenRouter.js';
 import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
 
 type ProbeTrigger = 'cooldown' | 'active';

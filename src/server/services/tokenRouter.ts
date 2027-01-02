@@ -16,28 +16,24 @@ import { isExplicitGroupRoute } from './routeGroupSources.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
 import { and, eq, exists, inArray } from 'drizzle-orm';
 import { captureProxySourceSnapshot, type ProxySourceSnapshot } from './proxySourceSnapshot.js';
-import { getCurrentRequestLifecycle, getRequestTerminationCause } from '../proxy-core/logicalRequestLifecycle.js';
+import { getCurrentRequestLifecycle } from '../proxy-core/logicalRequestLifecycle.js';
 import { parseRouteRoutingConfig, resolveEffectiveRoutingWeights, resolveNewRouteRouting, resolveUpdatedRouteRouting } from './routeRoutingPreset.js';
 import type { RoutePreviewPayload, RoutingPreset, RoutingWeights } from '../../shared/routingManagement.js';
 import { isAccountTokenCurrentIdentity, isAccountTokenModelAllowed } from './accountTokenModelPolicy.js';
 import { db, schema } from '../db/index.js';
-import { forUpdate } from '../db/dialectQueries.js';
+import {
+  clampFailureCooldownMs, resolveFailureBackoffSec, writeRouteOutcome,
+  type ProbeSnapshot, type RouteOutcome,
+} from './routeOutcome.js';
 import {
   ensureSiteRuntimeHealthStateLoaded,
   getSiteRuntimeHealthDetails,
-  isUsageLimitRateLimitFailure,
-  recordSiteRuntimeFailure,
-  recordSiteRuntimeSuccess,
   resetSiteRuntimeHealthState as resetRuntimeHealth,
   resolveStableFirstSuccessRate,
   type SiteRuntimeFailureContext,
   type SiteRuntimeHealthDetails,
 } from './siteRuntimeHealth.js';
-import {
-  config,
-  normalizeTokenRouterFailureCooldownMaxSec,
-  TOKEN_ROUTER_FAILURE_COOLDOWN_MAX_SEC_CEILING,
-} from '../config.js';
+import { config } from '../config.js';
 import { getAdapter } from './platforms/index.js';
 import type { ModelProtocolCounts } from '../../shared/modelsMarketplace.js';
 import { channelProtocolSupport, conversationProtocols, readChannelProtocolEvidence, type ProtocolSupport } from './channelProtocolSupport.js';
@@ -49,8 +45,6 @@ import {
 } from './routeRoutingStrategy.js';
 import { type DownstreamRoutingPolicy, EMPTY_DOWNSTREAM_ROUTING_POLICY } from './downstreamPolicyTypes.js';
 import { getAccountFallbackToken, isUsableAccountToken } from './accountTokenService.js';
-import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
-import { parseCodexQuotaResetHint } from './oauth/quota.js';
 import {
   getOauthRouteUnitStrategyLabel,
   type OAuthRouteUnitSummary,
@@ -127,13 +121,7 @@ type FailureAwareChannel = {
   lastFailAt?: string | null;
 };
 
-const FAILURE_BACKOFF_BASE_SEC = 15;
-const SHORT_WINDOW_LIMIT_COOLDOWN_MS = 5 * 60 * 1000;
-// Keep weighted-route backoff within the JavaScript Date range when fail counts grow large.
-const MAX_FAILURE_BACKOFF_SEC = 30 * 24 * 60 * 60;
 const MIN_EFFECTIVE_UNIT_COST = 1e-6;
-const ROUND_ROBIN_FAILURE_THRESHOLD = 3;
-const ROUND_ROBIN_COOLDOWN_LEVELS_SEC = [0, 10 * 60, 60 * 60, 24 * 60 * 60] as const;
 const STABLE_FIRST_SITE_SCORE_RATIO = 0.92;
 const SITE_HISTORICAL_HEALTH_MIN_MULTIPLIER = 0.45;
 const SITE_HISTORICAL_HEALTH_MAX_SAMPLE = 24;
@@ -237,71 +225,9 @@ function rememberStableFirstObservationSiteCooldown(
   }
 }
 
-function resolveFailureBackoffSec(failCount?: number | null): number {
-  const failures = Math.max(1, Math.trunc(failCount ?? 0));
-  // 批量解释选路时会为每个通道计算退避。达到原有上限后，历史失败次数再大也不改变结果。
-  let previous = FAILURE_BACKOFF_BASE_SEC;
-  let current = FAILURE_BACKOFF_BASE_SEC;
-  for (let i = 3; i <= failures && current < MAX_FAILURE_BACKOFF_SEC; i += 1) {
-    const next = previous + current;
-    previous = current;
-    current = next;
-  }
-  return Math.min(current, MAX_FAILURE_BACKOFF_SEC);
-}
-
-function resolveConfiguredFailureCooldownMaxMs(): number {
-  const normalized = normalizeTokenRouterFailureCooldownMaxSec(config.tokenRouterFailureCooldownMaxSec)
-    ?? TOKEN_ROUTER_FAILURE_COOLDOWN_MAX_SEC_CEILING;
-  return Math.max(1_000, normalized * 1000);
-}
-
-function clampFailureCooldownMs(cooldownMs: number): number {
-  const normalized = Math.max(0, Math.trunc(cooldownMs));
-  return Math.min(normalized, resolveConfiguredFailureCooldownMaxMs());
-}
-
-function resolveEffectiveFailureCooldownMs(failCount?: number | null): number {
-  return clampFailureCooldownMs(resolveFailureBackoffSec(failCount) * 1000);
-}
-
-function resolveRoundRobinCooldownSec(level: number): number {
-  const normalizedLevel = Math.max(0, Math.min(ROUND_ROBIN_COOLDOWN_LEVELS_SEC.length - 1, Math.trunc(level)));
-  return ROUND_ROBIN_COOLDOWN_LEVELS_SEC[normalizedLevel] ?? 0;
-}
-
 function isContributionCloseToBest(value: number, bestValue: number, ratio = STABLE_FIRST_SITE_SCORE_RATIO): boolean {
   if (bestValue <= 0) return true;
   return value >= (bestValue * ratio);
-}
-
-function resolveShortWindowLimitCooldown(
-  account: typeof schema.accounts.$inferSelect,
-  context: SiteRuntimeFailureContext = {},
-  nowMs = Date.now(),
-): string | null {
-  const status = typeof context.status === 'number' ? context.status : 0;
-  const errorText = (context.errorText || '').trim();
-  if (!isUsageLimitRateLimitFailure({ status, errorText })) return null;
-
-  const resetHint = parseCodexQuotaResetHint(status, errorText, nowMs);
-  if (resetHint) {
-    const hintMs = Date.parse(resetHint.resetAt);
-    if (Number.isFinite(hintMs) && hintMs > nowMs) {
-      return new Date(hintMs).toISOString();
-    }
-  }
-
-  const oauth = getOauthInfoFromAccount(account);
-  const storedResetAt = oauth?.quota?.lastLimitResetAt;
-  if (oauth?.provider === 'codex' && storedResetAt) {
-    const storedMs = Date.parse(storedResetAt);
-    if (Number.isFinite(storedMs) && storedMs > nowMs) {
-      return new Date(storedMs).toISOString();
-    }
-  }
-
-  return new Date(nowMs + SHORT_WINDOW_LIMIT_COOLDOWN_MS).toISOString();
 }
 
 export { flushSiteRuntimeHealthPersistence } from './siteRuntimeHealth.js';
@@ -377,22 +303,6 @@ type RouteRow = typeof schema.tokenRoutes.$inferSelect & {
 };
 type EnabledRoute = RouteRow & { emptyExact: boolean };
 type ChannelRow = typeof schema.routeChannels.$inferSelect;
-export type ProbeSnapshot = {
-  source: ProxySourceSnapshot;
-  channel: ChannelRow;
-  member?: RouteUnitMember['member'];
-};
-
-type FailureState = Pick<ChannelRow, 'lastFailAt' | 'cooldownUntil' | 'failCount' | 'consecutiveFailCount' | 'cooldownLevel'>;
-
-function sameFailure(left: FailureState, right: FailureState) {
-  return left.cooldownUntil === right.cooldownUntil && left.lastFailAt === right.lastFailAt
-    && left.failCount === right.failCount && left.consecutiveFailCount === right.consecutiveFailCount
-    && left.cooldownLevel === right.cooldownLevel;
-}
-
-const clearCooldown = { cooldownUntil: null, lastFailAt: null, consecutiveFailCount: 0, cooldownLevel: 0 };
-
 type RouteCacheSnapshot = {
   loadedAt: number;
   routes: EnabledRoute[];
@@ -550,11 +460,10 @@ async function loadRouteMatches(
   return matches;
 }
 
-function patchCachedChannel(channelId: number, apply: (channel: ChannelRow) => void): void {
+function patchCachedChannel(channelId: number, changes: Partial<ChannelRow>): void {
   for (const entry of routeMatchCache.values()) {
     const target = entry.match.channels.find((item) => item.channel.id === channelId);
-    if (!target) continue;
-    apply(target.channel);
+    if (target) Object.assign(target.channel, changes);
   }
 }
 
@@ -572,6 +481,12 @@ function patchCachedPoolMember(
       if (row) Object.assign(row.member, changes);
     }
   }
+}
+
+async function recordOutcome(input: RouteOutcome) {
+  const saved = await writeRouteOutcome(input);
+  if (saved?.channel) patchCachedChannel(input.channelId, saved.channel);
+  if (saved?.member) patchCachedPoolMember(saved.member.unitId, saved.member.accountId, saved.member.changes);
 }
 
 export function invalidateTokenRouterCache(): void {
@@ -1819,10 +1734,7 @@ export class TokenRouter {
     }));
   }
 
-  /**
-   * Record success for a channel.
-   */
-  async recordSuccess(
+  recordSuccess(
     channelId: number,
     latencyMs: number,
     cost: number,
@@ -1830,322 +1742,29 @@ export class TokenRouter {
     actualAccountId?: number,
     sourceSnapshot?: ProxySourceSnapshot,
   ) {
-    if (getCurrentRequestLifecycle()?.signal.aborted) return;
-    await this.withOutcomeIdentity(channelId, actualAccountId, sourceSnapshot, (database, accountId) =>
-      this.recordSuccessInDatabase(database, channelId, latencyMs, cost, modelName, accountId));
+    return recordOutcome({ kind: 'success', channelId, actualAccountId, sourceSnapshot, latencyMs, cost, modelName });
   }
 
-  private async withOutcomeIdentity(
-    channelId: number,
-    actualAccountId: number | undefined,
-    source: ProxySourceSnapshot | undefined,
-    operation: (database: typeof db, accountId?: number) => Promise<(() => void) | undefined>,
-  ) {
-    await ensureSiteRuntimeHealthStateLoaded();
-    if (!source) {
-      const afterWrite = await operation(db, actualAccountId);
-      afterWrite?.();
-      return;
-    }
-    const afterCommit = await db.transaction(async (database: typeof db) => {
-      const channel = await forUpdate(database.select().from(schema.routeChannels)
-        .where(eq(schema.routeChannels.id, channelId))).get();
-      if (!channel || (channel.tokenId !== null && channel.tokenId !== source.tokenId)) return;
-      const accountId = actualAccountId ?? source.accountId ?? channel.accountId;
-      if (source.accountId !== undefined && source.accountId !== accountId) return;
-      if (!channel.oauthRouteUnitId && channel.accountId !== accountId) return;
-
-      // 只锁定派发时的身份，不因一条代理请求改写管理面的 updatedAt / CAS 基线。
-      const account = await forUpdate(database.select({ id: schema.accounts.id }).from(schema.accounts)
-        .where(and(eq(schema.accounts.id, accountId), eq(schema.accounts.siteId, source.siteId),
-          eq(schema.accounts.identityRevision, source.accountIdentityRevision)))).get();
-      if (!account) return;
-      if (channel.oauthRouteUnitId) {
-        const member = await forUpdate(database.select({ id: schema.oauthRouteUnitMembers.id })
-          .from(schema.oauthRouteUnitMembers).where(and(eq(schema.oauthRouteUnitMembers.unitId, channel.oauthRouteUnitId),
-            eq(schema.oauthRouteUnitMembers.accountId, accountId)))).get();
-        if (!member) return;
-      }
-      if (source.tokenId !== null) {
-        const token = await forUpdate(database.select({ id: schema.accountTokens.id }).from(schema.accountTokens)
-          .where(and(eq(schema.accountTokens.id, source.tokenId), eq(schema.accountTokens.revision, source.tokenRevision ?? 1),
-            eq(schema.accountTokens.accountId, accountId), eq(schema.accountTokens.accountIdentityRevision, source.accountIdentityRevision),
-            eq(schema.accountTokens.identityStatus, 'active')))).get();
-        if (!token) return;
-      }
-      if (getCurrentRequestLifecycle()?.signal.aborted) return;
-      return operation(database, accountId);
-    });
-    afterCommit?.();
-  }
-
-  private async recordSuccessInDatabase(database: typeof db, channelId: number, latencyMs: number, cost: number, modelName?: string | null, actualAccountId?: number) {
-    const row = await database.select()
-      .from(schema.routeChannels)
-      .innerJoin(schema.accounts, eq(schema.routeChannels.accountId, schema.accounts.id))
-      .where(eq(schema.routeChannels.id, channelId))
-      .get();
-    if (!row) return;
-    const ch = row.route_channels;
-    const account = row.accounts;
-    const nowIso = new Date().toISOString();
-    const nextSuccessCount = (ch.successCount ?? 0) + 1;
-    const nextTotalLatencyMs = (ch.totalLatencyMs ?? 0) + latencyMs;
-    const nextTotalCost = (ch.totalCost ?? 0) + cost;
-    let healthSiteId = account.siteId;
-    let patchMember: (() => void) | undefined;
-    if (typeof ch.oauthRouteUnitId === 'number' && ch.oauthRouteUnitId > 0) {
-      const targetAccountId = Number.isFinite(actualAccountId) && (actualAccountId ?? 0) > 0
-        ? Math.trunc(actualAccountId!)
-        : account.id;
-      const memberRow = await database.select({
-        member: schema.oauthRouteUnitMembers,
-        account: schema.accounts,
-      }).from(schema.oauthRouteUnitMembers)
-        .innerJoin(schema.accounts, eq(schema.oauthRouteUnitMembers.accountId, schema.accounts.id))
-        .where(and(
-          eq(schema.oauthRouteUnitMembers.unitId, ch.oauthRouteUnitId),
-          eq(schema.oauthRouteUnitMembers.accountId, targetAccountId),
-        ))
-        .get();
-
-      if (memberRow) {
-        const memberSuccessCount = (memberRow.member.successCount ?? 0) + 1;
-        const memberTotalLatencyMs = (memberRow.member.totalLatencyMs ?? 0) + latencyMs;
-        const memberTotalCost = (memberRow.member.totalCost ?? 0) + cost;
-        const changes = {
-          successCount: memberSuccessCount,
-          totalLatencyMs: memberTotalLatencyMs,
-          totalCost: memberTotalCost,
-          lastUsedAt: nowIso,
-          cooldownUntil: null,
-          lastFailAt: null,
-          consecutiveFailCount: 0,
-          cooldownLevel: 0,
-          updatedAt: nowIso,
-        };
-        await database.update(schema.oauthRouteUnitMembers).set(changes)
-          .where(eq(schema.oauthRouteUnitMembers.id, memberRow.member.id)).run();
-        patchMember = () => patchCachedPoolMember(memberRow.member.unitId, memberRow.member.accountId, changes);
-        healthSiteId = memberRow.account.siteId;
-      }
-    }
-
-    await database.update(schema.routeChannels).set({
-      successCount: nextSuccessCount,
-      totalLatencyMs: nextTotalLatencyMs,
-      totalCost: nextTotalCost,
-      lastUsedAt: nowIso,
-      cooldownUntil: null,
-      lastFailAt: null,
-      consecutiveFailCount: 0,
-      cooldownLevel: 0,
-    }).where(eq(schema.routeChannels.id, channelId)).run();
-
-    return () => {
-      recordSiteRuntimeSuccess(healthSiteId, latencyMs, modelName);
-      patchMember?.();
-      patchCachedChannel(channelId, (channel) => {
-        channel.successCount = nextSuccessCount;
-        channel.totalLatencyMs = nextTotalLatencyMs;
-        channel.totalCost = nextTotalCost;
-        channel.lastUsedAt = nowIso;
-        channel.cooldownUntil = null;
-        channel.lastFailAt = null;
-        channel.consecutiveFailCount = 0;
-        channel.cooldownLevel = 0;
-      });
-    };
-  }
-
-  async recordProbeSuccess(
+  recordProbeSuccess(
     channelId: number,
     latencyMs: number,
     modelName?: string | null,
     actualAccountId?: number,
     expected?: ProbeSnapshot,
   ) {
-    await this.withOutcomeIdentity(channelId, actualAccountId, expected?.source, async (database, accountId) => {
-      const { routeChannels, accounts, oauthRouteUnitMembers } = schema;
-      const row = await database.select({ channel: routeChannels, siteId: accounts.siteId })
-        .from(routeChannels).innerJoin(accounts, eq(routeChannels.accountId, accounts.id))
-        .where(eq(routeChannels.id, channelId)).get();
-      if (!row) return;
-
-      // 探测可能比下一次失败更晚返回，只解除派发时观察到的那次冷却。
-      const { channel } = row;
-      if (expected && (channel.oauthRouteUnitId !== expected.channel.oauthRouteUnitId
-        || channel.tokenId !== expected.channel.tokenId || channel.sourceModel !== expected.channel.sourceModel
-        || channel.routeId !== expected.channel.routeId || !sameFailure(channel, expected.channel))) return;
-
-      let healthSiteId = row.siteId;
-      let patchMember: (() => void) | undefined;
-      if (channel.oauthRouteUnitId) {
-        const current = await database.select({ member: oauthRouteUnitMembers, siteId: accounts.siteId })
-          .from(oauthRouteUnitMembers).innerJoin(accounts, eq(oauthRouteUnitMembers.accountId, accounts.id))
-          .where(and(
-            eq(oauthRouteUnitMembers.unitId, channel.oauthRouteUnitId),
-            eq(oauthRouteUnitMembers.accountId, accountId ?? channel.accountId),
-          )).get();
-        if (!current) return;
-        const { member } = current;
-        if (expected && (!expected.member || member.id !== expected.member.id || !sameFailure(member, expected.member))) return;
-        const changes = { ...clearCooldown, updatedAt: new Date().toISOString() };
-        await database.update(oauthRouteUnitMembers).set(changes).where(eq(oauthRouteUnitMembers.id, member.id)).run();
-        patchMember = () => patchCachedPoolMember(member.unitId, member.accountId, changes);
-        healthSiteId = current.siteId;
-      }
-
-      const reset = channel.cooldownUntil || channel.lastFailAt || channel.consecutiveFailCount || channel.cooldownLevel;
-      if (reset) await database.update(routeChannels).set(clearCooldown).where(eq(routeChannels.id, channelId)).run();
-      return () => {
-        patchMember?.();
-        if (reset) patchCachedChannel(channelId, cached => Object.assign(cached, clearCooldown));
-        recordSiteRuntimeSuccess(healthSiteId, latencyMs, modelName);
-      };
-    });
+    return recordOutcome({ kind: 'probe', channelId, actualAccountId, expected, latencyMs, modelName });
   }
 
-  /**
-   * Record failure and set cooldown.
-   */
-  async recordFailure(
+  recordFailure(
     channelId: number,
     context: SiteRuntimeFailureContext | string | null = {},
     actualAccountId?: number,
     sourceSnapshot?: ProxySourceSnapshot,
   ) {
-    const termination = getRequestTerminationCause();
-    if (termination === 'client_abort' || termination === 'timeout') return;
-    await this.withOutcomeIdentity(channelId, actualAccountId, sourceSnapshot, (database, accountId) =>
-      this.recordFailureInDatabase(database, channelId, context, accountId));
-  }
-
-  private async recordFailureInDatabase(database: typeof db, channelId: number, context: SiteRuntimeFailureContext | string | null, actualAccountId?: number) {
-    const row = await database.select()
-      .from(schema.routeChannels)
-      .innerJoin(schema.accounts, eq(schema.routeChannels.accountId, schema.accounts.id))
-      .innerJoin(schema.tokenRoutes, eq(schema.routeChannels.routeId, schema.tokenRoutes.id))
-      .where(eq(schema.routeChannels.id, channelId))
-      .get();
-    if (!row) return;
-
-    const ch = row.route_channels;
-    const account = row.accounts;
-    const route = row.token_routes;
-    const nowMs = Date.now();
-    const nowIso = new Date(nowMs).toISOString();
-    const normalizedContext: SiteRuntimeFailureContext = typeof context === 'string'
-      ? { modelName: context }
-      : (context ?? {});
-    if (typeof ch.oauthRouteUnitId === 'number' && ch.oauthRouteUnitId > 0) {
-      const targetAccountId = Number.isFinite(actualAccountId) && (actualAccountId ?? 0) > 0
-        ? Math.trunc(actualAccountId!)
-        : account.id;
-      const memberRow = await database.select({
-        member: schema.oauthRouteUnitMembers,
-        account: schema.accounts,
-        unit: schema.oauthRouteUnits,
-      }).from(schema.oauthRouteUnitMembers)
-        .innerJoin(schema.accounts, eq(schema.oauthRouteUnitMembers.accountId, schema.accounts.id))
-        .innerJoin(schema.oauthRouteUnits, eq(schema.oauthRouteUnitMembers.unitId, schema.oauthRouteUnits.id))
-        .where(and(
-          eq(schema.oauthRouteUnitMembers.unitId, ch.oauthRouteUnitId),
-          eq(schema.oauthRouteUnitMembers.accountId, targetAccountId),
-        ))
-        .get();
-      if (memberRow) {
-        const shortWindowLimitCooldownUntil = resolveShortWindowLimitCooldown(memberRow.account, normalizedContext, nowMs);
-        const failCount = shortWindowLimitCooldownUntil ? 0 : ((memberRow.member.failCount ?? 0) + 1);
-        const routeUnitStrategy = memberRow.unit.strategy === 'stick_until_unavailable'
-          ? 'stick_until_unavailable'
-          : 'round_robin';
-        let cooldownUntil: string | null = null;
-        let consecutiveFailCount = Math.max(0, memberRow.member.consecutiveFailCount ?? 0) + 1;
-        let cooldownLevel = Math.max(0, memberRow.member.cooldownLevel ?? 0);
-
-        if (shortWindowLimitCooldownUntil) {
-          cooldownUntil = shortWindowLimitCooldownUntil;
-          consecutiveFailCount = 0;
-          cooldownLevel = 0;
-        } else if (routeUnitStrategy === 'round_robin') {
-          if (consecutiveFailCount >= ROUND_ROBIN_FAILURE_THRESHOLD) {
-            cooldownLevel = Math.min(cooldownLevel + 1, ROUND_ROBIN_COOLDOWN_LEVELS_SEC.length - 1);
-            const cooldownSec = resolveRoundRobinCooldownSec(cooldownLevel);
-            cooldownUntil = cooldownSec > 0
-              ? new Date(nowMs + clampFailureCooldownMs(cooldownSec * 1000)).toISOString()
-              : null;
-            consecutiveFailCount = 0;
-          }
-        } else {
-          cooldownUntil = new Date(nowMs + resolveEffectiveFailureCooldownMs(failCount)).toISOString();
-          consecutiveFailCount = 0;
-          cooldownLevel = 0;
-        }
-
-        const changes = {
-          failCount,
-          lastFailAt: nowIso,
-          consecutiveFailCount,
-          cooldownLevel,
-          cooldownUntil,
-          updatedAt: nowIso,
-        };
-        await database.update(schema.oauthRouteUnitMembers).set(changes)
-          .where(eq(schema.oauthRouteUnitMembers.id, memberRow.member.id)).run();
-        return () => {
-          // 用量限流只计入成员冷却，避免影响站点上的其他凭据。
-          if (!shortWindowLimitCooldownUntil) recordSiteRuntimeFailure(memberRow.account.siteId, normalizedContext, nowMs);
-          patchCachedPoolMember(memberRow.member.unitId, memberRow.member.accountId, changes);
-        };
-      }
-    }
-
-    const shortWindowLimitCooldownUntil = resolveShortWindowLimitCooldown(account, normalizedContext, nowMs);
-    const failCount = shortWindowLimitCooldownUntil ? 0 : ((ch.failCount ?? 0) + 1);
-    const routeStrategy = resolveRouteStrategy(route);
-    // 每次失败只更新实际请求的通道，避免一个凭据的限流状态覆盖其他独立渠道。
-    let cooldownUntil: string | null = null;
-    let consecutiveFailCount = Math.max(0, ch.consecutiveFailCount ?? 0) + 1;
-    let cooldownLevel = Math.max(0, ch.cooldownLevel ?? 0);
-
-    if (shortWindowLimitCooldownUntil) {
-      cooldownUntil = shortWindowLimitCooldownUntil;
-      consecutiveFailCount = 0;
-      cooldownLevel = 0;
-    } else if (routeStrategy === 'round_robin') {
-      if (consecutiveFailCount >= ROUND_ROBIN_FAILURE_THRESHOLD) {
-        cooldownLevel = Math.min(cooldownLevel + 1, ROUND_ROBIN_COOLDOWN_LEVELS_SEC.length - 1);
-        const cooldownSec = resolveRoundRobinCooldownSec(cooldownLevel);
-        cooldownUntil = cooldownSec > 0
-          ? new Date(nowMs + clampFailureCooldownMs(cooldownSec * 1000)).toISOString()
-          : null;
-        consecutiveFailCount = 0;
-      }
-    } else {
-      cooldownUntil = new Date(nowMs + resolveEffectiveFailureCooldownMs(failCount)).toISOString();
-      consecutiveFailCount = 0;
-      cooldownLevel = 0;
-    }
-
-    await database.update(schema.routeChannels).set({
-      failCount,
-      lastFailAt: nowIso,
-      consecutiveFailCount,
-      cooldownLevel,
-      cooldownUntil,
-    }).where(eq(schema.routeChannels.id, channelId)).run();
-
-    return () => {
-      patchCachedChannel(channelId, (channel) => {
-        channel.failCount = failCount;
-        channel.lastFailAt = nowIso;
-        channel.cooldownUntil = cooldownUntil;
-        channel.consecutiveFailCount = consecutiveFailCount;
-        channel.cooldownLevel = cooldownLevel;
-      });
-      if (!shortWindowLimitCooldownUntil) recordSiteRuntimeFailure(account.siteId, normalizedContext, nowMs);
-    };
+    return recordOutcome({
+      kind: 'failure', channelId, actualAccountId, sourceSnapshot,
+      context: typeof context === 'string' ? { modelName: context } : (context ?? {}),
+    });
   }
 
   /** 只查本页名称是否仍有显式配置。通配路由能匹配某个名称，并不代表它仍在目录中。 */
@@ -2737,9 +2356,7 @@ export class TokenRouter {
       lastSelectedAt: nowIso,
     }).where(eq(schema.routeChannels.id, channelId)).run();
 
-    patchCachedChannel(channelId, (channel) => {
-      channel.lastSelectedAt = nowIso;
-    });
+    patchCachedChannel(channelId, { lastSelectedAt: nowIso });
   }
 
   private async finalizeSelectedCandidateForDispatch(
