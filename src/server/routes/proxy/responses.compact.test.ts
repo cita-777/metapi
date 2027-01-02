@@ -1,3 +1,4 @@
+import { clientPost } from '../../test-fixtures/clientPost.js';
 import '../../test-fixtures/isolatedDb.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -16,11 +17,9 @@ describe('responses proxy compact route', () => {
   });
 
   it('accepts /v1/responses/compact requests instead of returning 404', async () => {
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses/compact',
-      payload: {},
-    });
+    const request = clientPost('compactText', 'gpt-5.2');
+    delete request.payload.model;
+    const response = await app.inject(request);
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({
@@ -32,15 +31,7 @@ describe('responses proxy compact route', () => {
   });
 
   it('rejects streaming /v1/responses/compact requests because compact is non-streaming', async () => {
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses/compact',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-        stream: true,
-      },
-    });
+    const response = await app.inject(clientPost('compactText', 'gpt-5.2', { payload: { stream: true } }));
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({

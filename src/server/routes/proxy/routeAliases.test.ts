@@ -1,3 +1,4 @@
+import { clientPost } from '../../test-fixtures/clientPost.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -50,11 +51,7 @@ describe('proxy route aliases', () => {
   });
 
   it('registers bare responses aliases against the same downstream handlers', async () => {
-    const response = await app.inject({
-      method: 'POST',
-      url: '/responses',
-      payload: { model: 'gpt-5.2', input: 'hello' },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2', { url: '/responses' }));
 
     expect(response.statusCode).toBe(200);
     expect(handleOpenAiResponsesSurfaceRequestMock).toHaveBeenCalledTimes(1);
@@ -65,11 +62,7 @@ describe('proxy route aliases', () => {
   });
 
   it('routes bare compact responses aliases to compact downstream path', async () => {
-    const response = await app.inject({
-      method: 'POST',
-      url: '/responses/compact',
-      payload: { model: 'gpt-5.2', input: 'hello' },
-    });
+    const response = await app.inject(clientPost('compactText', 'gpt-5.2', { url: '/responses/compact' }));
 
     expect(response.statusCode).toBe(200);
     expect(handleOpenAiResponsesSurfaceRequestMock).toHaveBeenCalledTimes(1);
@@ -96,11 +89,7 @@ describe('proxy route aliases', () => {
   });
 
   it('rejects unknown /responses alias subpaths instead of silently rewriting them', async () => {
-    const response = await app.inject({
-      method: 'POST',
-      url: '/responses/other',
-      payload: { model: 'gpt-5.2', input: 'hello' },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2', { url: '/responses/other' }));
 
     expect(response.statusCode).toBe(404);
     expect(handleOpenAiResponsesSurfaceRequestMock).not.toHaveBeenCalled();
@@ -129,11 +118,7 @@ describe('proxy route aliases', () => {
   });
 
   it('registers bare chat completions alias against the openai chat handler', async () => {
-    const response = await app.inject({
-      method: 'POST',
-      url: '/chat/completions',
-      payload: { model: 'gpt-5.2', messages: [{ role: 'user', content: 'hello' }] },
-    });
+    const response = await app.inject(clientPost('chatText', 'gpt-5.2', { url: '/chat/completions' }));
 
     expect(response.statusCode).toBe(200);
     expect(handleChatSurfaceRequestMock).toHaveBeenCalledTimes(1);

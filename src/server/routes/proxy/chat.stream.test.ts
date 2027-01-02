@@ -1,3 +1,4 @@
+import { clientPost } from '../../test-fixtures/clientPost.js';
 import { logValues, modelEndpoints, resolveUsage } from '../../test-fixtures/proxyAccountingMock.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { fetchMock, jsonRecords, postedJson } from '../../test-fixtures/undiciMock.js';
@@ -162,15 +163,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-4o-mini',
-        stream: true,
-        messages: [{ role: 'user', content: 'hi' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatTextStream', 'gpt-4o-mini', { text: 'hi' }));
 
     expect(response.statusCode, response.body).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -207,14 +200,7 @@ describe('chat proxy stream behavior', () => {
       },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-4o-mini',
-        messages: [{ role: 'user', content: 'hi' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatText', 'gpt-4o-mini', { text: 'hi' }));
 
     expect(response.statusCode, response.body).toBe(200);
     expect(response.json()?.choices?.[0]?.message?.content).toBe('你好，来自 zstd 非流式响应');
@@ -241,15 +227,7 @@ describe('chat proxy stream behavior', () => {
       },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-4o-mini',
-        stream: true,
-        messages: [{ role: 'user', content: 'hi' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatTextStream', 'gpt-4o-mini', { text: 'hi' }));
 
     expect(response.statusCode, response.body).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -273,15 +251,7 @@ describe('chat proxy stream behavior', () => {
       },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-4o-mini',
-        stream: true,
-        messages: [{ role: 'user', content: 'hi' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatTextStream', 'gpt-4o-mini', { text: 'hi' }));
 
     expect(response.statusCode, response.body).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -314,14 +284,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-4o-mini',
-        messages: [{ role: 'user', content: 'hi' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatText', 'gpt-4o-mini', { text: 'hi' }));
 
     expect(response.statusCode).toBe(502);
     expect(response.json()?.error?.type).toBe('upstream_error');
@@ -349,15 +312,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-4o-mini',
-        stream: true,
-        messages: [{ role: 'user', content: 'hi' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatTextStream', 'gpt-4o-mini', { text: 'hi' }));
 
     expect(response.statusCode).toBe(502);
     expect(response.headers['content-type']).not.toContain('text/event-stream');
@@ -383,15 +338,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-4o-mini',
-        stream: true,
-        messages: [{ role: 'user', content: 'hi' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatTextStream', 'gpt-4o-mini', { text: 'hi' }));
 
     expect(response.statusCode).toBe(502);
     expect(response.headers['content-type']).not.toContain('text/event-stream');
@@ -418,15 +365,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-5.4',
-        stream: true,
-        messages: [{ role: 'user', content: 'long prompt' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatTextStream', 'gpt-5.4', { text: 'long prompt' }));
 
     expect(response.statusCode).toBe(502);
     expect(response.headers['content-type']).not.toContain('text/event-stream');
@@ -453,15 +392,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-5.4',
-        stream: true,
-        messages: [{ role: 'user', content: 'long prompt' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatTextStream', 'gpt-5.4', { text: 'long prompt' }));
 
     expect(response.statusCode).toBe(502);
     expect(response.headers['content-type']).not.toContain('text/event-stream');
@@ -490,15 +421,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-5.4',
-        stream: true,
-        messages: [{ role: 'user', content: 'hi' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatTextStream', 'gpt-5.4', { text: 'hi' }));
 
     expect(response.statusCode, response.body).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -513,14 +436,9 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('returns clear 400 when /v1/chat/completions receives responses-style input without messages', async () => {
-    const response = await app.inject({
-      method: 'POST',
+    const response = await app.inject(clientPost('responsesText', 'claude-haiku-4-5-20251001', {
       url: '/v1/chat/completions',
-      payload: {
-        model: 'claude-haiku-4-5-20251001',
-        input: 'hello',
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(400);
     const body = response.json();
@@ -544,15 +462,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-4o-mini',
-        stream: true,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatTextStream', 'gpt-4o-mini'));
 
     expect(response.statusCode, response.body).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -581,15 +491,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-4o-mini',
-        stream: true,
-        messages: [{ role: 'user', content: 'show your work and answer' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatTextStream', 'gpt-4o-mini', { text: 'show your work and answer' }));
 
     expect(response.statusCode, response.body).toBe(200);
     expect(response.body).toContain('"reasoning_content":"plan quietly"');
@@ -620,15 +522,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-4o-mini',
-        stream: true,
-        messages: [{ role: 'user', content: 'show your work and answer' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatTextStream', 'gpt-4o-mini', { text: 'show your work and answer' }));
 
     expect(response.statusCode, response.body).toBe(200);
     expect(response.body).toContain('"reasoning_content":"plan "');
@@ -658,15 +552,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-4o-mini',
-        stream: true,
-        messages: [{ role: 'user', content: 'finish cleanly' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatTextStream', 'gpt-4o-mini', { text: 'finish cleanly' }));
 
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain('tail before eof');
@@ -692,15 +578,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'claude-opus-4-6',
-        stream: true,
-        messages: [{ role: 'user', content: 'who are you' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatTextStream', 'claude-opus-4-6', { text: 'who are you' }));
 
     expect(response.statusCode, response.body).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -726,15 +604,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'claude-opus-4-6',
-        stream: true,
-        messages: [{ role: 'user', content: 'compat test' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatTextStream', 'claude-opus-4-6', { text: 'compat test' }));
 
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain('"delta":{"role":"assistant","content":""}');
@@ -759,15 +629,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
-      payload: {
-        model: 'claude-opus-4-6',
-        max_tokens: 256,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('messagesText', 'claude-opus-4-6'));
 
     expect(response.statusCode, response.body).toBe(200);
     const body = response.json();
@@ -796,16 +658,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
-      payload: {
-        model: 'claude-opus-4-6',
-        stream: true,
-        max_tokens: 256,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('messagesTextStream', 'claude-opus-4-6'));
 
     expect(response.statusCode, response.body).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -841,18 +694,14 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
+    const response = await app.inject(clientPost('messagesText', 'claude-opus-4-6', {
       payload: {
-        model: 'claude-opus-4-6',
-        max_tokens: 256,
         messages: [
           { role: 'user', content: 'hello' },
           { role: 'assistant', content: null },
         ],
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     const forwardedBody = postedJson().body;
@@ -897,12 +746,8 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
+    const response = await app.inject(clientPost('messagesText', 'claude-opus-4-6', {
       payload: {
-        model: 'claude-opus-4-6',
-        max_tokens: 256,
         previous_response_id: 'resp_prev_1',
         messages: [
           {
@@ -918,7 +763,7 @@ describe('chat proxy stream behavior', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(postedJson().url).toContain('/v1/responses');
@@ -948,16 +793,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
-      payload: {
-        model: 'claude-opus-4-6',
-        stream: true,
-        max_tokens: 256,
-        messages: [{ role: 'user', content: 'find readme files' }],
-      },
-    });
+    const response = await app.inject(clientPost('messagesTextStream', 'claude-opus-4-6', { text: 'find readme files' }));
 
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -985,16 +821,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
-      payload: {
-        model: 'claude-opus-4-6',
-        stream: true,
-        max_tokens: 256,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('messagesTextStream', 'claude-opus-4-6'));
 
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain('event: content_block_delta');
@@ -1014,21 +841,16 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
+    const response = await app.inject(clientPost('messagesText', 'claude-opus-4-6', {
       headers: {
         'anthropic-beta': 'code-2025-09-30',
         'x-claude-client': 'claude-code',
       },
       payload: {
-        model: 'claude-opus-4-6',
-        max_tokens: 256,
-        messages: [{ role: 'user', content: 'hello' }],
         metadata: { session_id: 'abc123' },
         thinking: { type: 'enabled', budget_tokens: 1024 },
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
 
@@ -1060,16 +882,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
-      payload: {
-        model: 'claude-opus-4-6',
-        stream: true,
-        max_tokens: 256,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('messagesTextStream', 'claude-opus-4-6'));
 
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain('event: message_stop');
@@ -1092,16 +905,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
-      payload: {
-        model: 'claude-opus-4-6',
-        stream: true,
-        max_tokens: 256,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('messagesTextStream', 'claude-opus-4-6'));
 
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain('event: message_start');
@@ -1122,16 +926,9 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
-      payload: {
-        model: 'claude-opus-4-6',
-        max_tokens: 256,
-        messages: [{ role: 'user', content: 'hello' }],
-        thinking: { type: 'adaptive', budget_tokens: 1024 },
-      },
-    });
+    const response = await app.inject(clientPost('messagesText', 'claude-opus-4-6', {
+      payload: { thinking: { type: 'adaptive', budget_tokens: 1024 } },
+    }));
 
     expect(response.statusCode).toBe(200);
 
@@ -1161,12 +958,8 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
+    const response = await app.inject(clientPost('messagesText', 'claude-opus-4-6', {
       payload: {
-        model: 'claude-opus-4-6',
-        max_tokens: 256,
         messages: [
           {
             role: 'user',
@@ -1176,7 +969,7 @@ describe('chat proxy stream behavior', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock.mock.calls.length).toBe(2);
@@ -1219,12 +1012,8 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
+    const response = await app.inject(clientPost('messagesText', 'claude-opus-4-6', {
       payload: {
-        model: 'claude-opus-4-6',
-        max_tokens: 256,
         messages: [
           {
             role: 'user',
@@ -1241,7 +1030,7 @@ describe('chat proxy stream behavior', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock.mock.calls.length).toBe(2);
@@ -1301,15 +1090,7 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
-      payload: {
-        model: 'claude-opus-4-6',
-        max_tokens: 256,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('messagesText', 'claude-opus-4-6'));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock.mock.calls.length).toBe(3);
@@ -1341,16 +1122,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
-      payload: {
-        model: 'claude-opus-4-6',
-        stream: true,
-        max_tokens: 256,
-        messages: [{ role: 'user', content: 'find readme files' }],
-      },
-    });
+    const response = await app.inject(clientPost('messagesTextStream', 'claude-opus-4-6', { text: 'find readme files' }));
 
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -1372,9 +1144,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2', {
       headers: {
         'accept-language': 'zh-CN',
         'openai-beta': 'responses-2025-03-11',
@@ -1386,11 +1156,7 @@ describe('chat proxy stream behavior', () => {
         'x-codex-turn-metadata': 'turn-metadata',
         version: '0.202.0',
       },
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     const body = response.json();
@@ -1437,15 +1203,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2-codex',
-        input: 'hello',
-        store: true,
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', { payload: { store: true } }));
 
     expect(response.statusCode).toBe(200);
     const body = response.json();
@@ -1492,14 +1250,7 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2'));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(3);
@@ -1531,15 +1282,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-        stream: true,
-      },
-    });
+    const response = await app.inject(clientPost('responsesTextStream', 'gpt-5.2'));
 
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -1570,15 +1313,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-        stream: true,
-      },
-    });
+    const response = await app.inject(clientPost('responsesTextStream', 'gpt-5.2'));
 
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -1606,18 +1341,11 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesTextStream', 'gpt-5.2', {
       headers: {
         'x-metapi-responses-websocket-transport': '1',
       },
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-        stream: true,
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -1647,15 +1375,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-        stream: true,
-      },
-    });
+    const response = await app.inject(clientPost('responsesTextStream', 'gpt-5.2'));
 
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -1697,15 +1417,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'find readme',
-        stream: true,
-      },
-    });
+    const response = await app.inject(clientPost('responsesTextStream', 'gpt-5.2', { text: 'find readme' }));
 
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain('"type":"function_call"');
@@ -1733,15 +1445,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-        stream: true,
-      },
-    });
+    const response = await app.inject(clientPost('responsesTextStream', 'gpt-5.2'));
 
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain('response.failed');
@@ -1763,21 +1467,14 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2', {
       headers: {
         'openai-beta': 'responses-2025-03-11',
         'x-stainless-lang': 'typescript',
         originator: 'codex_cli_rs',
       },
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-        metadata: { session_id: 'abc123' },
-        reasoning: { effort: 'high' },
-      },
-    });
+      payload: { metadata: { session_id: 'abc123' }, reasoning: { effort: 'high' } },
+    }));
 
     expect(response.statusCode).toBe(200);
 
@@ -1814,15 +1511,7 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-        metadata: { trace_id: 'req-1' },
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2', { payload: { metadata: { trace_id: 'req-1' } } }));
 
     expect(response.statusCode).toBe(200);
     const body = response.json();
@@ -1861,15 +1550,7 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-        store: true,
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2', { payload: { store: true } }));
 
     expect(response.statusCode).toBe(200);
     const body = response.json();
@@ -1921,15 +1602,7 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-        temperature: 0.7,
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2', { payload: { temperature: 0.7 } }));
 
     expect(response.statusCode).toBe(200);
     const body = response.json();
@@ -1987,9 +1660,7 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2', {
       headers: {
         'accept-language': 'zh-CN',
         'openai-beta': 'responses-2025-03-11',
@@ -2002,8 +1673,6 @@ describe('chat proxy stream behavior', () => {
         version: '0.202.0',
       },
       payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
         previous_response_id: 'resp_prev_1',
         include: ['reasoning.encrypted_content'],
         reasoning: { effort: 'high' },
@@ -2011,7 +1680,7 @@ describe('chat proxy stream behavior', () => {
         service_tier: 'priority',
         background: true,
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(400);
     expect(response.json().error.message).toContain('HTTP /v1/responses');
@@ -2059,18 +1728,12 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2', {
       headers: {
         'openai-beta': 'responses-2025-03-11',
       },
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-        user: 'user-123',
-      },
-    });
+      payload: { user: 'user-123' },
+    }));
 
     expect(response.statusCode).toBe(200);
     const body = response.json();
@@ -2102,14 +1765,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/html; charset=UTF-8' },
     })));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2'));
 
     expect(response.statusCode).toBe(502);
     const body = response.json();
@@ -2145,14 +1801,7 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2'));
 
     expect(response.statusCode).toBe(400);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -2187,14 +1836,7 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2'));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -2234,17 +1876,11 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
+    const response = await app.inject(clientPost('chatText', 'gpt-5.2', {
       headers: {
         'openai-beta': 'responses-2025-03-11',
       },
-      payload: {
-        model: 'gpt-5.2',
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -2273,15 +1909,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-        stream: true,
-      },
-    });
+    const response = await app.inject(clientPost('responsesTextStream', 'gpt-5.2'));
 
     expect(response.statusCode).toBe(200);
 
@@ -2309,15 +1937,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'claude-sonnet-4-6',
-        stream: true,
-        input: 'laugh',
-      },
-    });
+    const response = await app.inject(clientPost('responsesTextStream', 'claude-sonnet-4-6', { text: 'laugh' }));
 
     expect(response.statusCode).toBe(200);
     const deltaMatches = response.body.match(/event: response\.output_text\.delta/g) || [];
@@ -2345,11 +1965,8 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2', {
       payload: {
-        model: 'gpt-5.2',
         input: [
           {
             type: 'message',
@@ -2384,7 +2001,7 @@ describe('chat proxy stream behavior', () => {
           name: 'Glob',
         },
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
 
@@ -2422,11 +2039,8 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2', {
       payload: {
-        model: 'gpt-5.2',
         input: [
           {
             type: 'message',
@@ -2446,7 +2060,7 @@ describe('chat proxy stream behavior', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
 
@@ -2473,14 +2087,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'claude-haiku-4-5-20251001',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'claude-haiku-4-5-20251001'));
 
     expect(response.statusCode).toBe(200);
     const body = response.json();
@@ -2538,26 +2145,12 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const firstResponse = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.4',
-        input: 'hello',
-      },
-    });
+    const firstResponse = await app.inject(clientPost('responsesText', 'gpt-5.4'));
 
     expect(firstResponse.statusCode).toBe(200);
     expect(firstResponse.json().output_text).toContain('ok via messages fallback');
 
-    const secondResponse = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.4',
-        input: 'hello again',
-      },
-    });
+    const secondResponse = await app.inject(clientPost('responsesText', 'gpt-5.4', { text: 'hello again' }));
 
     expect(secondResponse.statusCode).toBe(200);
     expect(secondResponse.json().output_text).toContain('ok via recovered responses');
@@ -2604,15 +2197,9 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'claude-haiku-4-5-20251001',
-        input: 'hello',
-        include: ['reasoning.encrypted_content'],
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'claude-haiku-4-5-20251001', {
+      payload: { include: ['reasoning.encrypted_content'] },
+    }));
 
     expect(response.statusCode, response.body).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -2636,14 +2223,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.4',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.4'));
 
     expect(response.statusCode).toBe(502);
     expect(response.json()?.error?.type).toBe('upstream_error');
@@ -2668,15 +2248,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.4',
-        input: 'hello',
-        stream: true,
-      },
-    });
+    const response = await app.inject(clientPost('responsesTextStream', 'gpt-5.4'));
 
     expect(response.statusCode).toBe(502);
     expect(response.headers['content-type']).not.toContain('text/event-stream');
@@ -2716,11 +2288,8 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'claude-haiku-4-5-20251001', {
       payload: {
-        model: 'claude-haiku-4-5-20251001',
         input: [
           {
             type: 'message',
@@ -2736,7 +2305,7 @@ describe('chat proxy stream behavior', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -2772,11 +2341,8 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'claude-haiku-4-5-20251001', {
       payload: {
-        model: 'claude-haiku-4-5-20251001',
         input: [
           {
             type: 'message',
@@ -2792,7 +2358,7 @@ describe('chat proxy stream behavior', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -2858,11 +2424,8 @@ describe('chat proxy stream behavior', () => {
       throw new Error(`unexpected target url: ${url}`);
     });
 
-    const remoteResponse = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const remoteResponse = await app.inject(clientPost('responsesText', 'claude-haiku-4-5-20251001', {
       payload: {
-        model: 'claude-haiku-4-5-20251001',
         input: [
           {
             type: 'message',
@@ -2878,16 +2441,13 @@ describe('chat proxy stream behavior', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(remoteResponse.statusCode).toBe(200);
     expect(postedJson().url).toContain('/v1/responses');
 
-    const inlineResponse = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const inlineResponse = await app.inject(clientPost('responsesText', 'claude-haiku-4-5-20251001', {
       payload: {
-        model: 'claude-haiku-4-5-20251001',
         input: [
           {
             type: 'message',
@@ -2903,7 +2463,7 @@ describe('chat proxy stream behavior', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(inlineResponse.statusCode).toBe(200);
     expect(postedJson(1).url).toContain('/v1/messages');
@@ -2940,18 +2500,14 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'claude-haiku-4-5-20251001', {
       payload: {
-        model: 'claude-haiku-4-5-20251001',
-        input: 'hello',
         reasoning: {
           effort: 'high',
           summary: 'auto',
         },
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -2982,14 +2538,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'claude-haiku-4-5-20251001',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'claude-haiku-4-5-20251001'));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -3028,19 +2577,13 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'claude-haiku-4-5-20251001', {
       headers: {
         'openai-beta': 'responses-2025-03-11',
         'x-stainless-lang': 'typescript',
         originator: 'codex_cli_rs',
       },
-      payload: {
-        model: 'claude-haiku-4-5-20251001',
-        input: 'hello',
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -3071,24 +2614,20 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'claude-haiku-4-5-20251001', {
       headers: {
         'openai-beta': 'responses-2025-03-11',
         'x-stainless-lang': 'typescript',
         originator: 'codex_cli_rs',
       },
       payload: {
-        model: 'claude-haiku-4-5-20251001',
-        input: 'hello',
         reasoning: {
           effort: 'high',
           summary: 'auto',
         },
         include: [],
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -3118,24 +2657,20 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'claude-haiku-4-5-20251001', {
       headers: {
         'openai-beta': 'responses-2025-03-11',
         'x-stainless-lang': 'typescript',
         originator: 'codex_cli_rs',
       },
       payload: {
-        model: 'claude-haiku-4-5-20251001',
-        input: 'hello',
         reasoning: {
           effort: 'high',
           summary: 'auto',
         },
         include: ['message.input_image.image_url'],
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -3177,11 +2712,9 @@ describe('chat proxy stream behavior', () => {
         code: 'model_not_found', type: 'new_api_error',
         message: 'No available channel for model ' + model + ' under group default (distributor)',
       } }, { status: 503 }));
-    const send = () => app.inject({
-      method: 'POST', url,
-      payload: url === '/v1/responses' ? { model, input: 'hello' }
-        : { model, max_tokens: 32, messages: [{ role: 'user', content: 'hello' }] },
-    });
+    const send = () => app.inject(url === '/v1/responses'
+      ? clientPost('responsesText', model)
+      : clientPost(url === '/v1/messages' ? 'messagesText' : 'chatText', model, { payload: { max_tokens: 32 } }));
     const paths = () => fetchMock.mock.calls.map((_, index) => new URL(postedJson(index).url).pathname);
     const first = await send();
     expect(first.statusCode, first.body).toBe(200);
@@ -3222,15 +2755,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'claude-opus-4-6',
-        stream: false,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatText', 'claude-opus-4-6', { payload: { stream: false } }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -3267,15 +2792,7 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'claude-opus-4-6',
-        stream: false,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatText', 'claude-opus-4-6', { payload: { stream: false } }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -3322,15 +2839,7 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'claude-haiku-4-5-20251001',
-        stream: false,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatText', 'claude-haiku-4-5-20251001', { payload: { stream: false } }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(3);
@@ -3365,15 +2874,7 @@ describe('chat proxy stream behavior', () => {
       },
     ));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'claude-haiku-4-5-20251001',
-        stream: false,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatText', 'claude-haiku-4-5-20251001', { payload: { stream: false } }));
 
     expect(response.statusCode).toBe(502);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -3418,15 +2919,7 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-5.2-codex',
-        stream: false,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatText', 'gpt-5.2-codex', { payload: { stream: false } }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(3);
@@ -3474,15 +2967,7 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'text/event-stream; charset=utf-8' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-5.2-codex',
-        stream: false,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatText', 'gpt-5.2-codex', { payload: { stream: false } }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -3540,28 +3025,12 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const firstResponse = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-5.2',
-        stream: false,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const firstResponse = await app.inject(clientPost('chatText', 'gpt-5.2', { payload: { stream: false } }));
 
     expect(firstResponse.statusCode).toBe(200);
     expect(firstResponse.json()?.choices?.[0]?.message?.content).toContain('ok via messages fallback');
 
-    const secondResponse = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-5.2',
-        stream: false,
-        messages: [{ role: 'user', content: 'hello again' }],
-      },
-    });
+    const secondResponse = await app.inject(clientPost('chatText', 'gpt-5.2', { text: 'hello again', payload: { stream: false } }));
 
     expect(secondResponse.statusCode).toBe(200);
     expect(secondResponse.json()?.choices?.[0]?.message?.content).toContain('ok via direct messages preference');
@@ -3622,28 +3091,12 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const firstResponse = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-5.2',
-        stream: false,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const firstResponse = await app.inject(clientPost('chatText', 'gpt-5.2', { payload: { stream: false } }));
 
     expect(firstResponse.statusCode).toBe(200);
     expect(firstResponse.json()?.choices?.[0]?.message?.content).toContain('ok via same-request responses promotion');
 
-    const secondResponse = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-5.2',
-        stream: false,
-        messages: [{ role: 'user', content: 'hello again' }],
-      },
-    });
+    const secondResponse = await app.inject(clientPost('chatText', 'gpt-5.2', { text: 'hello again', payload: { stream: false } }));
 
     expect(secondResponse.statusCode).toBe(200);
     expect(secondResponse.json()?.choices?.[0]?.message?.content).toContain('ok via learned direct responses preference');
@@ -3696,15 +3149,7 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'claude-haiku-4-5-20251001',
-        stream: false,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatText', 'claude-haiku-4-5-20251001', { payload: { stream: false } }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(3);
@@ -3745,15 +3190,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
-      payload: {
-        model: 'gpt-4o-mini',
-        max_tokens: 128,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('messagesText', 'gpt-4o-mini', { payload: { max_tokens: 128 } }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -3790,12 +3227,8 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
+    const response = await app.inject(clientPost('messagesText', 'gpt-4o-mini', {
       payload: {
-        model: 'gpt-4o-mini',
-        max_tokens: 256,
         messages: [
           {
             role: 'assistant',
@@ -3824,7 +3257,7 @@ describe('chat proxy stream behavior', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
 
@@ -3872,12 +3305,8 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
+    const response = await app.inject(clientPost('messagesText', 'gpt-4o-mini', {
       payload: {
-        model: 'gpt-4o-mini',
-        max_tokens: 256,
         metadata: { user_id: 'user-1' },
         thinking: { type: 'enabled', budget_tokens: 1024 },
         tools: [{
@@ -3895,9 +3324,8 @@ describe('chat proxy stream behavior', () => {
           type: 'tool',
           name: 'Glob',
         },
-        messages: [{ role: 'user', content: 'hello' }],
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
 
@@ -3947,15 +3375,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'claude-sonnet-4-5-20250929',
-        stream: false,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatText', 'claude-sonnet-4-5-20250929', { payload: { stream: false } }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -3987,11 +3407,8 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
+    const response = await app.inject(clientPost('chatText', 'claude-sonnet-4-5-20250929', {
       payload: {
-        model: 'claude-sonnet-4-5-20250929',
         stream: false,
         tools: [{
           type: 'function',
@@ -4036,7 +3453,7 @@ describe('chat proxy stream behavior', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
 
@@ -4071,11 +3488,8 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
+    const response = await app.inject(clientPost('chatText', 'claude-sonnet-4-5-20250929', {
       payload: {
-        model: 'claude-sonnet-4-5-20250929',
         stream: false,
         messages: [
           {
@@ -4098,7 +3512,7 @@ describe('chat proxy stream behavior', () => {
           { role: 'user', content: 'continue' },
         ],
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
 
@@ -4116,15 +3530,12 @@ describe('chat proxy stream behavior', () => {
   async function chatViaResponses(upstream: Response) {
     modelEndpoints.set('upstream-gpt', ['/v1/responses']);
     fetchMock.mockResolvedValueOnce(upstream);
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
+    const response = await app.inject(clientPost('chatText', 'gpt-5.4', {
+      text: 'find readme',
       payload: {
-        model: 'gpt-5.4',
         stream: upstream.headers.get('content-type')?.startsWith('text/event-stream') ?? false,
-        messages: [{ role: 'user', content: 'find readme' }],
       },
-    });
+    }));
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(new URL(postedJson().url).pathname).toBe('/v1/responses');
@@ -4228,11 +3639,8 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
+    const response = await app.inject(clientPost('chatText', 'gpt-4o-mini', {
       payload: {
-        model: 'gpt-4o-mini',
         stream: false,
         tools: [{
           type: 'function',
@@ -4272,7 +3680,7 @@ describe('chat proxy stream behavior', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
 
@@ -4301,11 +3709,8 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
+    const response = await app.inject(clientPost('chatText', 'gpt-4o-mini', {
       payload: {
-        model: 'gpt-4o-mini',
         stream: false,
         functions: [{
           name: 'legacy_lookup',
@@ -4324,7 +3729,7 @@ describe('chat proxy stream behavior', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
 
@@ -4350,17 +3755,10 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
-      payload: {
-        model: 'claude-opus-4-6',
-        max_tokens: 256,
-        stream: false,
-        tools: [{ type: 'web_search_20250305', max_uses: 2 }],
-        messages: [{ role: 'user', content: 'metapi protocol compatibility' }],
-      },
-    });
+    const response = await app.inject(clientPost('messagesText', 'claude-opus-4-6', {
+      text: 'metapi protocol compatibility',
+      payload: { stream: false, tools: [{ type: 'web_search_20250305', max_uses: 2 }] },
+    }));
 
     expect(response.statusCode, response.body).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -4391,17 +3789,10 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
-      payload: {
-        model: 'claude-opus-4-6',
-        max_tokens: 256,
-        stream: true,
-        tools: [{ type: 'web_search_20250305' }],
-        messages: [{ role: 'user', content: 'metapi sse search' }],
-      },
-    });
+    const response = await app.inject(clientPost('messagesTextStream', 'claude-opus-4-6', {
+      text: 'metapi sse search',
+      payload: { tools: [{ type: 'web_search_20250305' }] },
+    }));
 
     expect(response.statusCode, response.body).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -4419,16 +3810,13 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'gpt-4.1', {
+      text: 'metapi responses web search',
       payload: {
-        model: 'gpt-4.1',
         stream: false,
         tools: [{ type: 'web_search', name: 'web_search', max_results: 3 }],
-        input: 'metapi responses web search',
       },
-    });
+    }));
 
     expect(response.statusCode, response.body).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -4480,15 +3868,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gemini-2.5-flash',
-        stream: false,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatText', 'gemini-2.5-flash', { payload: { stream: false } }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -4512,15 +3892,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'claude-haiku-4-5-20251001',
-        stream: false,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatText', 'claude-haiku-4-5-20251001', { payload: { stream: false } }));
 
     expect(response.statusCode).toBe(200);
     const body = response.json();
@@ -4546,15 +3918,7 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'claude-haiku-4-5-20251001',
-        stream: false,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatText', 'claude-haiku-4-5-20251001', { payload: { stream: false } }));
 
     expect(response.statusCode).toBe(200);
     const body = response.json();
@@ -4591,15 +3955,7 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-4o-mini',
-        stream: false,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatText', 'gpt-4o-mini', { payload: { stream: false } }));
 
     expect(response.statusCode).toBe(200);
     const body = response.json();
@@ -4638,15 +3994,7 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-4o-mini',
-        stream: false,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatText', 'gpt-4o-mini', { payload: { stream: false } }));
 
     expect(response.statusCode).toBe(200);
     const body = response.json();
@@ -4685,15 +4033,7 @@ describe('chat proxy stream behavior', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-4o-mini',
-        stream: false,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatText', 'gpt-4o-mini', { payload: { stream: false } }));
 
     expect(response.statusCode).toBe(200);
     const body = response.json();

@@ -1,3 +1,4 @@
+import { clientPost } from '../../test-fixtures/clientPost.js';
 import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -483,21 +484,12 @@ describe('gemini native proxy routes', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-flash:generateContent',
+    const response = await app.inject(clientPost('gemini', 'gemini-2.5-flash', {
+      text: 'hello',
       headers: {
         'x-goog-api-key': 'sk-managed-gemini',
       },
-      payload: {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'hello' }],
-          },
-        ],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     const [targetUrl, requestInit] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -583,21 +575,12 @@ describe('gemini native proxy routes', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-pro:generateContent',
+    const response = await app.inject(clientPost('gemini', 'gemini-2.5-pro', {
+      text: 'hello',
       headers: {
         authorization: 'Bearer sk-managed-gemini',
       },
-      payload: {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'hello' }],
-          },
-        ],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(36, undefined);
@@ -673,21 +656,12 @@ describe('gemini native proxy routes', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-flash:generateContent',
+    const response = await app.inject(clientPost('gemini', 'gemini-2.5-flash', {
+      text: 'hello',
       headers: {
         authorization: 'Bearer sk-managed-gemini',
       },
-      payload: {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'hello' }],
-          },
-        ],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     const [targetUrl, requestInit] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -785,21 +759,12 @@ describe('gemini native proxy routes', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse',
+    const response = await app.inject(clientPost('geminiStream', 'gemini-2.5-flash', {
+      text: 'hello',
       headers: {
         authorization: 'Bearer sk-managed-gemini',
       },
-      payload: {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'hello' }],
-          },
-        ],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -861,22 +826,12 @@ describe('gemini native proxy routes', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1internal:generateContent',
+    const response = await app.inject(clientPost('/v1internal:generateContent', 'gpt-4.1', {
+      text: 'hello',
       headers: {
         authorization: 'Bearer sk-managed-gemini',
       },
-      payload: {
-        model: 'gpt-4.1',
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'hello' }],
-          },
-        ],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     const [targetUrl, requestInit] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -968,9 +923,7 @@ describe('gemini native proxy routes', () => {
       throw new Error(`unexpected target url: ${url}`);
     });
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-flash:generateContent',
+    const response = await app.inject(clientPost('gemini', 'gemini-2.5-flash', {
       headers: {
         authorization: 'Bearer sk-managed-gemini',
       },
@@ -990,7 +943,7 @@ describe('gemini native proxy routes', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     const [targetUrl] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -1028,21 +981,12 @@ describe('gemini native proxy routes', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-3-pro-preview:generateContent',
+    const response = await app.inject(clientPost('gemini', 'gemini-3-pro-preview', {
+      text: 'hello',
       headers: {
         authorization: 'Bearer sk-managed-gemini',
       },
-      payload: {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'hello' }],
-          },
-        ],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(parseProxyLogMetadata(dbInsertValuesMock.mock.calls[0][0].errorMessage).protocol)
@@ -1109,22 +1053,12 @@ describe('gemini native proxy routes', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1internal:streamGenerateContent',
+    const response = await app.inject(clientPost('/v1internal:streamGenerateContent?alt=sse', 'gemini-2.5-pro', {
+      text: 'hello',
       headers: {
         authorization: 'Bearer sk-managed-gemini',
       },
-      payload: {
-        model: 'gemini-2.5-pro',
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'hello' }],
-          },
-        ],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     const target = new URL(String(fetchMock.mock.calls[0]?.[0]));
@@ -1153,12 +1087,10 @@ describe('gemini native proxy routes', () => {
     fetchMock.mockResolvedValue(new Response(event(first) + '\r\n\r\n' + event(last), {
       headers: { 'content-type': 'text/event-stream' },
     }));
-    const response = await app.inject({
-      method: 'POST',
-      url: internal ? '/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse' : '/v1internal:streamGenerateContent',
+    const name = internal ? 'geminiStream' : '/v1internal:streamGenerateContent?alt=sse';
+    const response = await app.inject(clientPost(name, 'gemini-2.5-flash', {
       headers: { authorization: 'Bearer sk-managed-gemini' },
-      payload: { model: 'gemini-2.5-flash', contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
-    });
+    }));
     expect(response.statusCode).toBe(200);
     expect(parseSsePayloads(response.body)).toEqual(internal ? [first, last] : [{ response: first }, { response: last }]);
     expect(dbInsertValuesMock).toHaveBeenCalledTimes(1);
@@ -1179,22 +1111,12 @@ describe('gemini native proxy routes', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1internal:countTokens',
+    const response = await app.inject(clientPost('/v1internal:countTokens', 'gemini-2.5-pro', {
+      text: 'hello',
       headers: {
         authorization: 'Bearer sk-managed-gemini',
       },
-      payload: {
-        model: 'gemini-2.5-pro',
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'hello' }],
-          },
-        ],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(parseProxyLogMetadata(dbInsertValuesMock.mock.calls[0][0].errorMessage).protocol)
@@ -1281,21 +1203,12 @@ describe('gemini native proxy routes', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-flash:generateContent',
+    const response = await app.inject(clientPost('gemini', 'gemini-2.5-flash', {
+      text: 'hello',
       headers: {
         'x-goog-api-key': 'sk-managed-gemini',
       },
-      payload: {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'hello' }],
-          },
-        ],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(recordSuccessMock).toHaveBeenCalledWith(11, expect.any(Number), 0, 'gemini-2.5-flash', 33, undefined);
@@ -1341,21 +1254,12 @@ describe('gemini native proxy routes', () => {
       throw new Error('record success failed');
     });
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-flash:generateContent',
+    const response = await app.inject(clientPost('gemini', 'gemini-2.5-flash', {
+      text: 'hello',
       headers: {
         'x-goog-api-key': 'sk-managed-gemini',
       },
-      payload: {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'hello' }],
-          },
-        ],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(selectNextChannelMock).not.toHaveBeenCalled();
@@ -1394,21 +1298,13 @@ describe('gemini native proxy routes', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
+    const response = await app.inject(clientPost('gemini', 'gemini-2.5-flash', {
       url: '/gemini/v1/models/gemini-2.5-flash:generateContent?alt=json',
+      text: 'hello',
       headers: {
         'x-goog-api-key': 'sk-managed-gemini',
       },
-      payload: {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'hello' }],
-          },
-        ],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     const [targetUrl, requestInit] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -1449,9 +1345,8 @@ describe('gemini native proxy routes', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-flash:generateContent',
+    const response = await app.inject(clientPost('gemini', 'gemini-2.5-flash', {
+      text: 'weather in shanghai',
       headers: {
         'x-goog-api-key': 'sk-managed-gemini',
       },
@@ -1481,14 +1376,8 @@ describe('gemini native proxy routes', () => {
             ],
           },
         ],
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'weather in shanghai' }],
-          },
-        ],
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     const [, requestInit] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -1570,21 +1459,13 @@ describe('gemini native proxy routes', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
+    const response = await app.inject(clientPost('geminiStream', 'gemini-2.5-flash', {
       url: '/v1beta/models/gemini-2.5-flash:streamGenerateContent',
+      text: 'hello',
       headers: {
         'x-goog-api-key': 'sk-managed-gemini',
       },
-      payload: {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'hello' }],
-          },
-        ],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual(upstreamPayload);
@@ -1615,22 +1496,12 @@ describe('gemini native proxy routes', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-3-pro:generateContent',
+    const response = await app.inject(clientPost('geminiReasoning', 'gemini-3-pro', {
+      text: 'hello',
       headers: {
         'x-goog-api-key': 'sk-managed-gemini',
       },
-      payload: {
-        reasoning_effort: 'high',
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'hello' }],
-          },
-        ],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     const [, requestInit] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -1663,21 +1534,12 @@ describe('gemini native proxy routes', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse',
+    const response = await app.inject(clientPost('geminiStream', 'gemini-2.5-flash', {
+      text: 'hello',
       headers: {
         'x-goog-api-key': 'sk-managed-gemini',
       },
-      payload: {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'hello' }],
-          },
-        ],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -1748,21 +1610,12 @@ describe('gemini native proxy routes', () => {
       throw new Error('record success failed');
     });
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse',
+    const response = await app.inject(clientPost('geminiStream', 'gemini-2.5-flash', {
+      text: 'hello',
       headers: {
         'x-goog-api-key': 'sk-managed-gemini',
       },
-      payload: {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'hello' }],
-          },
-        ],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -1801,16 +1654,12 @@ describe('gemini native proxy routes', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-flash:generateContent',
+    const response = await app.inject(clientPost('gemini', 'gemini-2.5-flash', {
+      text: 'hello',
       headers: {
         'x-goog-api-key': 'sk-managed-gemini',
       },
-      payload: {
-        contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -1852,16 +1701,12 @@ describe('gemini native proxy routes', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-flash:generateContent',
+    const response = await app.inject(clientPost('gemini', 'gemini-2.5-flash', {
+      text: 'hello',
       headers: {
         'x-goog-api-key': 'sk-managed-gemini',
       },
-      payload: {
-        contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -1898,16 +1743,12 @@ describe('gemini native proxy routes', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-flash:generateContent',
+    const response = await app.inject(clientPost('gemini', 'gemini-2.5-flash', {
+      text: 'hello',
       headers: {
         'x-goog-api-key': 'sk-managed-gemini',
       },
-      payload: {
-        contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -1941,16 +1782,12 @@ describe('gemini native proxy routes', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-flash:generateContent',
+    const response = await app.inject(clientPost('gemini', 'gemini-2.5-flash', {
+      text: 'hello',
       headers: {
         'x-goog-api-key': 'sk-managed-gemini',
       },
-      payload: {
-        contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -1989,16 +1826,12 @@ describe('gemini native proxy routes', () => {
         headers: { 'content-type': 'text/event-stream; charset=utf-8' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse',
+    const response = await app.inject(clientPost('geminiStream', 'gemini-2.5-flash', {
+      text: 'hello',
       headers: {
         'x-goog-api-key': 'sk-managed-gemini',
       },
-      payload: {
-        contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -2020,12 +1853,10 @@ describe('gemini native proxy routes', () => {
     { query: '', status: 503, type: 'text/event-stream', body: '{"error":{"message":"busy"}}', transport: 'sse', streamEndReason: 'upstream_error' },
   ])('records the native Gemini reply transport for $status $type $query $body', async ({ query, status, type, body, transport, streamEndReason }) => {
     fetchMock.mockResolvedValueOnce(new Response(body, { status, headers: { 'content-type': type } }));
-    const response = await app.inject({
-      method: 'POST',
+    const response = await app.inject(clientPost('geminiStream', 'gemini-2.5-flash', {
       url: '/v1beta/models/gemini-2.5-flash:streamGenerateContent' + query,
       headers: { 'x-goog-api-key': 'synthetic' },
-      payload: { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
-    });
+    }));
     expect(response.statusCode).toBe(status);
     expect(response.headers['content-type']).toContain(type);
     expect(dbInsertValuesMock).toHaveBeenCalledTimes(1);
@@ -2037,12 +1868,11 @@ describe('gemini native proxy routes', () => {
 
   it('上游没有 SSE 正文时用 HTTP 502 返回错误，保留两端传输方式', async () => {
     fetchMock.mockResolvedValueOnce(new Response(null, { headers: { 'content-type': 'text/event-stream' } }));
-    const response = await app.inject({
-      method: 'POST',
+    const response = await app.inject(clientPost('geminiStream', 'gemini-2.5-flash', {
       url: '/v1beta/models/gemini-2.5-flash:streamGenerateContent',
+      text: 'hello',
       headers: { 'x-goog-api-key': 'synthetic' },
-      payload: { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
-    });
+    }));
     expect(response.statusCode).toBe(502);
     expect(response.headers['content-type']).toContain('application/json');
     expect(dbInsertValuesMock).toHaveBeenCalledTimes(1);
@@ -2072,11 +1902,10 @@ describe('gemini native proxy routes', () => {
       status: reason === 'timeout' ? 200 : status, headers: { 'content-type': 'text/event-stream' },
     }));
     const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse',
+      ...clientPost('geminiStream', 'gemini-2.5-flash', {
+        headers: { 'x-goog-api-key': 'synthetic', 'x-metapi-tester-request': '1', 'x-metapi-tester-forced-channel-id': '11' },
+      }),
       remoteAddress: '127.0.0.1',
-      headers: { 'x-goog-api-key': 'synthetic', 'x-metapi-tester-request': '1', 'x-metapi-tester-forced-channel-id': '11' },
-      payload: { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
     });
     expect(response.statusCode).toBe(status);
     expect(response.headers['content-type']).toContain('application/json');
@@ -2092,12 +1921,10 @@ describe('gemini native proxy routes', () => {
   it('Gemini 已输出 SSE 后收到错误帧，记录流中断原因', async () => {
     const body = 'data: {"candidates":[]}\n\ndata: {"error":{"code":502,"message":"upstream broke"}}\n\n';
     fetchMock.mockResolvedValueOnce(new Response(body, { headers: { 'content-type': 'text/event-stream' } }));
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse',
+    const response = await app.inject(clientPost('geminiStream', 'gemini-2.5-flash', {
+      text: 'hello',
       headers: { 'x-goog-api-key': 'synthetic' },
-      payload: { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
-    });
+    }));
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
     expect(response.body).toBe(body);
@@ -2109,12 +1936,10 @@ describe('gemini native proxy routes', () => {
 
   it('records HTTP for an unavailable channel even when Gemini requests a stream', async () => {
     selectChannelMock.mockReturnValue(null);
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse',
+    const response = await app.inject(clientPost('geminiStream', 'gemini-2.5-flash', {
+      text: 'hello',
       headers: { 'x-goog-api-key': 'synthetic' },
-      payload: { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
-    });
+    }));
     expect(response.statusCode).toBe(503);
     expect(parseProxyLogMetadata(dbInsertValuesMock.mock.calls[0][0].errorMessage).protocol)
       .toMatchObject({ downstreamTransport: 'http', dispatchCount: 0, streamEndReason: null });
@@ -2150,16 +1975,12 @@ describe('gemini native proxy routes', () => {
         headers: { 'content-type': 'text/event-stream; charset=utf-8' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse',
+    const response = await app.inject(clientPost('geminiStream', 'gemini-2.5-flash', {
+      text: 'hello',
       headers: {
         'x-goog-api-key': 'sk-managed-gemini',
       },
-      payload: {
-        contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(dbInsertMock).toHaveBeenCalledTimes(2);

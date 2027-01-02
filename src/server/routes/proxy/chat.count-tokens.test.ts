@@ -1,3 +1,4 @@
+import { clientPost } from '../../test-fixtures/clientPost.js';
 import { logValues } from '../../test-fixtures/proxyAccountingMock.js';
 import { fetchMock, postedJson } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -158,11 +159,7 @@ describe('claude count_tokens proxy route', () => {
     using _lookup = vi.spyOn(proxyChannelCoordinator, 'getStickyChannelId').mockReturnValueOnce(55).mockReturnValue(null);
     fetchMock.mockResolvedValue(Response.json({ input_tokens: 42 }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages/count_tokens',
-      payload: { model: 'claude-opus-4-6', messages: [{ role: 'user', content: 'ping' }] },
-    });
+    const response = await app.inject(clientPost('countMessages', 'claude-opus-4-6', { text: 'ping' }));
 
     expect(response.statusCode).toBe(200);
     expect(safeUpdateSurfaceProxyDebugSelectionMock).toHaveBeenCalledWith(
@@ -178,22 +175,8 @@ describe('claude count_tokens proxy route', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages/count_tokens',
-      payload: {
-        model: 'claude-opus-4-6',
-        tools: [
-          { name: 'lookup', input_schema: { type: 'object' } },
-        ],
-        messages: [
-          {
-            role: 'user',
-            content: [{ type: 'text', text: 'count these tokens' }],
-          },
-        ],
-      },
-    });
+    const request = clientPost('countMessagesTool', 'claude-opus-4-6');
+    const response = await app.inject(request);
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({ input_tokens: 42 });
@@ -201,7 +184,7 @@ describe('claude count_tokens proxy route', () => {
 
     const { url: targetUrl, headers, body: forwardedBody } = postedJson();
     expect(targetUrl).toBe('https://api.anthropic.com/v1/messages/count_tokens?beta=true');
-    expect(headers['anthropic-version']).toBe('2023-06-01');
+    expect(headers['anthropic-version']).toBe(request.headers['anthropic-version']);
     expect(headers['anthropic-beta']).toContain('claude-code-20250219');
     expect(headers['anthropic-beta']).toContain('token-counting-2024-11-01');
     expect(headers['Accept-Encoding']).toBe('gzip, deflate, br, zstd');
@@ -227,7 +210,7 @@ describe('claude count_tokens proxy route', () => {
     ]);
   });
 
-  it('supports /v1/messages/count_tokens for openai-platform gateways that expose Claude messages endpoints', async () => {
+  it.each(['2023-06-01', undefined])('兼容网关计数接受 Claude Code 的版本头和省略版本头的请求 (%s)', async (version) => {
     selectChannelMock.mockReturnValue({
       channel: { id: 12, routeId: 23 },
       site: { name: 'gateway-site', url: 'https://gateway.example.com', platform: 'openai' },
@@ -243,19 +226,10 @@ describe('claude count_tokens proxy route', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages/count_tokens',
-      payload: {
-        model: 'claude-sonnet-4-5-20250929',
-        messages: [
-          {
-            role: 'user',
-            content: [{ type: 'text', text: 'count through a compatible gateway' }],
-          },
-        ],
-      },
-    });
+    const request = clientPost('countMessages', 'claude-sonnet-4-5-20250929');
+    if (version) request.headers['anthropic-version'] = version;
+    else delete request.headers['anthropic-version'];
+    const response = await app.inject(request);
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({ input_tokens: 9 });
@@ -277,19 +251,7 @@ describe('claude count_tokens proxy route', () => {
       actualModel: 'gpt-5.4',
     });
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages/count_tokens',
-      payload: {
-        model: 'gpt-5.4',
-        messages: [
-          {
-            role: 'user',
-            content: [{ type: 'text', text: 'count through codex' }],
-          },
-        ],
-      },
-    });
+    const response = await app.inject(clientPost('countMessages', 'gpt-5.4'));
 
     expect(response.statusCode).toBe(503);
     expect(response.json()).toEqual({

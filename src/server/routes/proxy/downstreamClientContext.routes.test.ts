@@ -1,3 +1,4 @@
+import { clientPost } from '../../test-fixtures/clientPost.js';
 import { logValues } from '../../test-fixtures/proxyAccountingMock.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -118,18 +119,12 @@ describe('downstream client context route logging', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2', {
       headers: {
         originator: 'codex_cli_rs',
         Session_id: 'codex-session-123',
       },
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(400);
     expect(logValues).toHaveBeenCalled();
@@ -150,18 +145,12 @@ describe('downstream client context route logging', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses/compact',
+    const response = await app.inject(clientPost('compactText', 'gpt-5.2', {
       headers: {
         'x-stainless-lang': 'typescript',
         Session_id: 'codex-session-compact',
       },
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(400);
     expect(logValues).toHaveBeenCalled();
@@ -182,18 +171,13 @@ describe('downstream client context route logging', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
+    const response = await app.inject(clientPost('messagesText', 'claude-opus-4-6', {
       payload: {
-        model: 'claude-opus-4-6',
-        max_tokens: 256,
-        messages: [{ role: 'user', content: 'hello' }],
         metadata: {
           user_id: 'user_20836b5653ed68aa981604f502c0a491397f6053826a93c953423632578d38ad_account__session_f25958b8-e75c-455d-8b40-f006d87cc2a4',
         },
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(400);
     expect(logValues).toHaveBeenCalled();
@@ -214,9 +198,7 @@ describe('downstream client context route logging', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
+    const response = await app.inject(clientPost('messagesText', 'claude-opus-4-6', {
       headers: {
         'user-agent': 'claude-cli/2.1.63 (external, cli)',
         'anthropic-beta': 'claude-code-20250219,oauth-2025-04-20',
@@ -224,12 +206,7 @@ describe('downstream client context route logging', () => {
         'x-app': 'cli',
         'x-stainless-lang': 'js',
       },
-      payload: {
-        model: 'claude-opus-4-6',
-        max_tokens: 256,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(400);
     expect(logValues).toHaveBeenCalled();
@@ -250,18 +227,13 @@ describe('downstream client context route logging', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
+    const response = await app.inject(clientPost('messagesText', 'claude-opus-4-6', {
       payload: {
-        model: 'claude-opus-4-6',
-        max_tokens: 256,
-        messages: [{ role: 'user', content: 'hello' }],
         metadata: {
           user_id: 'user_123',
         },
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(400);
     expect(logValues).toHaveBeenCalled();

@@ -1,3 +1,4 @@
+import { clientPost } from '../../test-fixtures/clientPost.js';
 import '../../test-fixtures/proxyAccountingMock.js';
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
@@ -170,14 +171,7 @@ describe('chat proxy site api endpoint rotation', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-4o-mini',
-        messages: [{ role: 'user', content: 'hi' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatText', 'gpt-4o-mini', { text: 'hi' }));
 
     expect(response.statusCode).toBe(200);
     expect(response.json()?.choices?.[0]?.message?.content).toBe('ok via api-b');
