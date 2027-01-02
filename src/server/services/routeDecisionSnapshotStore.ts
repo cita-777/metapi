@@ -1,4 +1,4 @@
-import { eq, inArray } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 
@@ -32,27 +32,6 @@ export async function saveRouteDecisionSnapshots(entries: Array<{ routeId: numbe
   for (const entry of entries) {
     await saveRouteDecisionSnapshot(entry.routeId, entry.snapshot);
   }
-}
-
-export async function clearRouteDecisionSnapshot(routeId: number): Promise<void> {
-  await clearRouteDecisionSnapshots([routeId]);
-}
-
-export async function clearRouteDecisionSnapshots(routeIds: number[]): Promise<void> {
-  const normalizedRouteIds = Array.from(new Set(
-    routeIds
-      .map((routeId) => Math.trunc(routeId))
-      .filter((routeId) => routeId > 0),
-  ));
-  if (normalizedRouteIds.length === 0) return;
-
-  await db.update(schema.tokenRoutes)
-    .set({
-      decisionSnapshot: null,
-      decisionRefreshedAt: null,
-    })
-    .where(inArray(schema.tokenRoutes.id, normalizedRouteIds))
-    .run();
 }
 
 export async function clearAllRouteDecisionSnapshots(): Promise<void> {

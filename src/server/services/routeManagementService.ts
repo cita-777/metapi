@@ -9,7 +9,7 @@ import {
   type OAuthRouteUnitMemberDetail, type OAuthRouteUnitSummary,
 } from './oauth/routeUnitService.js';
 import { parseRouteDecisionSnapshot } from './routeDecisionSnapshotStore.js';
-import { getRouteWithSources, isExplicitGroupRoute, listRoutesWithSources, type RouteWithSources } from './routeGroupSources.js';
+import { getRouteWithSources, isExplicitGroupRoute, listRoutesWithSources, loadEnabledGroupSources, type RouteWithSources } from './routeGroupSources.js';
 import { normalizeRouteRoutingStrategy } from './routeRoutingStrategy.js';
 
 async function fetchChannelsForRouteRows(
@@ -24,19 +24,8 @@ async function fetchChannelsForRouteRows(
   const explicitSourceRouteIds = Array.from(new Set(routes
     .filter((route) => isExplicitGroupRoute(route))
     .flatMap((route) => route.sourceRouteIds)));
-  const explicitSourceRoutes = explicitSourceRouteIds.length > 0
-    ? (await db.select({
-      id: schema.tokenRoutes.id,
-      modelPattern: schema.tokenRoutes.modelPattern,
-      routeMode: schema.tokenRoutes.routeMode,
-      enabled: schema.tokenRoutes.enabled,
-    }).from(schema.tokenRoutes)
-      .where(inArray(schema.tokenRoutes.id, explicitSourceRouteIds))
-      .all())
-    : [];
-  const enabledExplicitSourceRouteIds = new Set(explicitSourceRoutes
-    .filter((route) => route.enabled && !isExplicitGroupRoute(route) && isExactTokenRouteModelPattern(route.modelPattern))
-    .map((route) => route.id));
+  const explicitSourceRoutes = await loadEnabledGroupSources(explicitSourceRouteIds);
+  const enabledExplicitSourceRouteIds = new Set(explicitSourceRoutes.map((route) => route.id));
   const actualRouteIds = Array.from(new Set([
     ...routes.filter((route) => !isExplicitGroupRoute(route)).map((route) => route.id),
     ...enabledExplicitSourceRouteIds,
@@ -118,6 +107,7 @@ async function fetchChannelsForRouteRows(
             accountId: member.account.id,
             username: member.account.username,
             siteName: member.site.name,
+            cooldownUntil: member.member.cooldownUntil,
           })),
         }
         : null,

@@ -46,7 +46,7 @@ const channel = z.strictObject({
   }).nullable(),
   routeUnit: z.strictObject({
     id, name: z.string(), strategy: z.string(), memberCount: count,
-    members: z.array(z.strictObject({ accountId: id, username: text, siteName: z.string() })),
+    members: z.array(z.strictObject({ accountId: id, username: text, siteName: z.string(), cooldownUntil: text.optional() })),
   }).nullable(),
 });
 export const channelsSchema = z.array(channel);

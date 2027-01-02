@@ -21,7 +21,6 @@ import { isAccountTokenCurrentIdentity, isAccountTokenModelAllowed } from './acc
 import { db, schema } from '../db/index.js';
 import { forUpdate } from '../db/dialectQueries.js';
 import {
-  clearRuntimeHealthStatesForChannels,
   ensureSiteRuntimeHealthStateLoaded,
   getSiteRuntimeHealthDetails,
   isUsageLimitRateLimitFailure,
@@ -2058,42 +2057,6 @@ export class TokenRouter {
     }
 
     recordSiteRuntimeSuccess(account.siteId, latencyMs, modelName);
-  }
-
-  /**
-   * Clear persisted failure and cooldown state for the given channels.
-   */
-  async clearChannelFailureState(channelIds: number[]): Promise<number> {
-    const normalizedChannelIds = Array.from(new Set(
-      channelIds
-        .filter((channelId): channelId is number => Number.isFinite(channelId) && channelId > 0)
-        .map((channelId) => Math.trunc(channelId)),
-    ));
-    if (normalizedChannelIds.length === 0) return 0;
-
-    await ensureSiteRuntimeHealthStateLoaded();
-    const runtimeHealthRows = await db.select({
-      siteId: schema.accounts.siteId,
-      sourceModel: schema.routeChannels.sourceModel,
-      routeModelPattern: schema.tokenRoutes.modelPattern,
-    }).from(schema.routeChannels)
-      .innerJoin(schema.accounts, eq(schema.routeChannels.accountId, schema.accounts.id))
-      .innerJoin(schema.tokenRoutes, eq(schema.routeChannels.routeId, schema.tokenRoutes.id))
-      .where(inArray(schema.routeChannels.id, normalizedChannelIds))
-      .all();
-
-    const result = await db.update(schema.routeChannels).set({
-      failCount: 0,
-      lastFailAt: null,
-      consecutiveFailCount: 0,
-      cooldownLevel: 0,
-      cooldownUntil: null,
-    }).where(inArray(schema.routeChannels.id, normalizedChannelIds)).run();
-
-    await clearRuntimeHealthStatesForChannels(runtimeHealthRows);
-
-    invalidateTokenRouterCache();
-    return Number(result?.changes || normalizedChannelIds.length);
   }
 
   /**

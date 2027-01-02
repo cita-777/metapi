@@ -498,6 +498,25 @@ describe('路由操作', () => {
     expect(changes()).toEqual(['POST /api/trpc/routes.clearCooldown']);
   });
 
+  it('共享池只有部分成员冷却时也能从路由清除，并提示影响范围', async () => {
+    serve([route({ ...one, channels: channels(7, {
+      oauthRouteUnitId: 8,
+      routeUnit: {
+        id: 8, name: 'Pool', strategy: 'round_robin', memberCount: 2,
+        members: [
+          { accountId: 1, username: 'A', siteName: 'test', cooldownUntil: null },
+          { accountId: 2, username: 'B', siteName: 'test', cooldownUntil: '2099-01-01T00:00:00Z' },
+        ],
+      },
+    }) })]);
+    server.on({ 'POST /api/trpc/routes.clearCooldown': rpc({ clearedChannels: 1 }) });
+    renderPage(<RoutesPage />);
+    await list(1);
+    await chooseFromMenu('model-a', '清除冷却（含共享池）');
+    expect(await screen.findByText('冷却已清除')).toBeTruthy();
+    expect(changes()).toEqual(['POST /api/trpc/routes.clearCooldown']);
+  });
+
   it('查看模型跳到模型详情', async () => {
     serve([one], { models: [marketplaceModel('model-a', { routeIds: [7] })] });
     const { address } = renderPage(<RoutesPage />);

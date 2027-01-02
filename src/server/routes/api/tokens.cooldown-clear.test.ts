@@ -16,12 +16,12 @@ describe('routes.clearCooldown', () => {
     return seedId;
   };
 
-  const seedAccountWithToken = async () => {
+  const seedAccountWithToken = async (platform = 'new-api') => {
     const id = nextId();
     const site = await db.insert(schema.sites).values({
       name: `cooldown-site-${id}`,
       url: `https://cooldown-site-${id}.example.com`,
-      platform: 'new-api',
+      platform,
       status: 'active',
     }).returning().get();
 
@@ -54,6 +54,8 @@ describe('routes.clearCooldown', () => {
     await db.delete(schema.routeGroupSources).run();
     await db.delete(schema.routeChannels).run();
     await db.delete(schema.tokenRoutes).run();
+    await db.delete(schema.oauthRouteUnitMembers).run();
+    await db.delete(schema.oauthRouteUnits).run();
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
@@ -159,6 +161,47 @@ describe('routes.clearCooldown', () => {
       cooldownLevel: 0,
       cooldownUntil: null,
     });
+  });
+
+  it('清除共享池成员的冷却后，其他引用路由与群组立即恢复，独立通道不受影响', async () => {
+    const { site, account, token } = await seedAccountWithToken('codex');
+    const pool = await db.insert(schema.oauthRouteUnits).values({
+      siteId: site.id, provider: 'codex', name: 'Shared',
+    }).returning().get();
+    const cooldownUntil = '2099-01-01T00:00:00.000Z';
+    await db.insert(schema.oauthRouteUnitMembers).values({
+      unitId: pool.id, accountId: account.id, cooldownUntil,
+      failCount: 4, consecutiveFailCount: 2, cooldownLevel: 1, successCount: 5,
+    }).run();
+    const create = (modelPattern: string, routeMode = 'pattern') =>
+      db.insert(schema.tokenRoutes).values({ modelPattern, displayName: modelPattern, routeMode, decisionSnapshot: '{}' }).returning().get();
+    const source = await create('source-model');
+    const sibling = await create('sibling-model');
+    const group = await create('shared-group', 'explicit_group');
+    const independent = await create('independent');
+    await db.insert(schema.routeGroupSources).values({ groupRouteId: group.id, sourceRouteId: sibling.id }).run();
+    await db.insert(schema.routeChannels).values([
+      ...[source, sibling].map(route => ({ routeId: route.id, accountId: account.id, oauthRouteUnitId: pool.id })),
+      { routeId: independent.id, accountId: account.id, tokenId: token.id, cooldownUntil },
+    ]).run();
+    const { tokenRouter, invalidateTokenRouterCache } = await import('../../services/tokenRouter.js');
+    invalidateTokenRouterCache();
+    expect(await tokenRouter.previewSelectedChannel(group.modelPattern)).toBeNull();
+    const before = await app.inject({ url: `/api/trpc/routes.channels?input=${source.id}` });
+
+    const response = await app.inject({
+      method: 'POST', url: '/api/trpc/routes.clearCooldown', payload: JSON.stringify(source.id),
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(response.json().result.data).toEqual({ clearedChannels: 1 });
+    expect((await tokenRouter.previewSelectedChannel(group.modelPattern))?.account.id).toBe(account.id);
+    expect(before.json().result.data[0].routeUnit.members[0].cooldownUntil).toBe(cooldownUntil);
+    expect(await db.select().from(schema.oauthRouteUnitMembers).where(eq(schema.oauthRouteUnitMembers.unitId, pool.id)).get())
+      .toMatchObject({ cooldownUntil: null, failCount: 0, consecutiveFailCount: 0, cooldownLevel: 0, successCount: 5 });
+    const retained = await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.routeId, independent.id)).get();
+    expect(retained?.cooldownUntil).toBe(cooldownUntil);
+    const snapshots = await db.select().from(schema.tokenRoutes).all();
+    expect(snapshots.filter(row => row.decisionSnapshot).map(row => row.id)).toEqual([independent.id]);
   });
 
   it('only clears cooldown for explicit-group source routes that are enabled exact routes', async () => {

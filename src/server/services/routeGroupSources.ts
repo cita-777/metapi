@@ -1,7 +1,7 @@
 import { eq, inArray } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { normalizeTokenRouteMode, type RouteMode } from '../../shared/tokenRouteContract.js';
-import { clearRouteDecisionSnapshots } from './routeDecisionSnapshotStore.js';
+import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
 
 export type RouteWithSources = typeof schema.tokenRoutes.$inferSelect & {
   routeMode: RouteMode;
@@ -12,11 +12,13 @@ export function isExplicitGroupRoute(route: Pick<typeof schema.tokenRoutes.$infe
   return normalizeTokenRouteMode(route.routeMode) === 'explicit_group';
 }
 
-type SourceIdMode = 'stored' | 'cooldown';
-
-export function normalizeSourceRouteIds(routeIds: number[], mode: SourceIdMode): number[] {
-  const positiveIds = routeIds.filter((id) => Number.isFinite(id) && id > 0);
-  return [...new Set(mode === 'cooldown' ? positiveIds.map(Math.trunc) : positiveIds)];
+// 合并路由的管理视图和清除冷却操作必须使用同一批可见来源。
+export async function loadEnabledGroupSources(sourceIds: number[], database = db) {
+  if (!sourceIds.length) return [];
+  const { id, modelPattern, routeMode, enabled } = schema.tokenRoutes;
+  const routes = await database.select({ id, modelPattern, routeMode, enabled })
+    .from(schema.tokenRoutes).where(inArray(id, sourceIds)).all();
+  return routes.filter(route => route.enabled && !isExplicitGroupRoute(route) && isExactTokenRouteModelPattern(route.modelPattern));
 }
 
 function decorateRoutesWithSources(
@@ -30,12 +32,11 @@ function decorateRoutesWithSources(
   }));
 }
 
-async function loadRouteSourceIdsMap(routeIds: number[], mode: SourceIdMode = 'stored'): Promise<Map<number, number[]>> {
-  const normalizedRouteIds = normalizeSourceRouteIds(routeIds, mode);
-  if (normalizedRouteIds.length === 0) return new Map();
+async function loadRouteSourceIdsMap(routeIds: number[], database = db): Promise<Map<number, number[]>> {
+  if (routeIds.length === 0) return new Map();
 
-  const rows = await db.select().from(schema.routeGroupSources)
-    .where(inArray(schema.routeGroupSources.groupRouteId, normalizedRouteIds))
+  const rows = await database.select().from(schema.routeGroupSources)
+    .where(inArray(schema.routeGroupSources.groupRouteId, routeIds))
     .all();
   const sourceRouteIdsByRouteId = new Map<number, number[]>();
   for (const row of rows) {
@@ -44,8 +45,7 @@ async function loadRouteSourceIdsMap(routeIds: number[], mode: SourceIdMode = 's
     else sourceRouteIdsByRouteId.set(row.groupRouteId, [row.sourceRouteId]);
   }
   for (const [routeId, sourceRouteIds] of sourceRouteIdsByRouteId.entries()) {
-    const ids = mode === 'cooldown' ? normalizeSourceRouteIds(sourceRouteIds, mode) : [...new Set(sourceRouteIds)];
-    sourceRouteIdsByRouteId.set(routeId, ids);
+    sourceRouteIdsByRouteId.set(routeId, [...new Set(sourceRouteIds)]);
   }
   return sourceRouteIdsByRouteId;
 }
@@ -56,26 +56,9 @@ export async function listRoutesWithSources(): Promise<RouteWithSources[]> {
   return decorateRoutesWithSources(routes, sourceRouteIdsByRouteId);
 }
 
-export async function getRouteWithSources(routeId: number, mode: SourceIdMode = 'stored'): Promise<RouteWithSources | null> {
-  const route = await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, routeId)).get();
+export async function getRouteWithSources(routeId: number, database = db): Promise<RouteWithSources | null> {
+  const route = await database.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, routeId)).get();
   if (!route) return null;
-  const sourceRouteIdsByRouteId = await loadRouteSourceIdsMap([routeId], mode);
+  const sourceRouteIdsByRouteId = await loadRouteSourceIdsMap([routeId], database);
   return decorateRoutesWithSources([route], sourceRouteIdsByRouteId)[0];
-}
-
-export async function clearDependentExplicitGroupSnapshotsBySourceRouteIds(sourceRouteIds: number[], mode: SourceIdMode = 'stored'): Promise<void> {
-  const normalizedSourceRouteIds = normalizeSourceRouteIds(sourceRouteIds, mode);
-  if (normalizedSourceRouteIds.length === 0) return;
-
-  const rows = await db.select({ groupRouteId: schema.routeGroupSources.groupRouteId })
-    .from(schema.routeGroupSources)
-    .where(inArray(schema.routeGroupSources.sourceRouteId, normalizedSourceRouteIds))
-    .all();
-  const dependentRouteIds: number[] = Array.from(new Set(
-    rows
-      .map((row) => mode === 'cooldown' ? row.groupRouteId : Number(row.groupRouteId))
-      .filter((routeId): routeId is number => Number.isFinite(routeId) && routeId > 0),
-  ));
-  if (dependentRouteIds.length === 0) return;
-  await clearRouteDecisionSnapshots(dependentRouteIds);
 }

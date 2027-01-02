@@ -883,6 +883,8 @@ export const routingTranslations: Record<string, string> = {
   '路由已复制': 'Route copied',
   '账号 {0}': 'Account {0}',
   '清除冷却': 'Clear cooldown',
+  '清除冷却（含共享池）': 'Clear cooldown incl. shared pools',
+  '所选路由': 'selected routes',
   '导出': 'Export',
   '路由已导出': 'Route exported',
   '应用不能再通过它调用对应的模型。连接和模型不受影响。': 'Apps can no longer call the matching models through this route. Connections and models aren\'t affected.',
