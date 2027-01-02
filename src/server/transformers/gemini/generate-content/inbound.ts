@@ -176,7 +176,7 @@ function normalizeCountTokensRequest(body: unknown, actualModel: string, interna
   const nested = isRecord(value) ? value : null;
   // 两种输入互斥，指定完整生成请求时忽略外层 contents。模型始终取自已授权的路由。
   const request = normalizeRequest(nested ?? body, actualModel);
-  if (nested || request.model !== undefined) {
+  if (internalUpstream || nested || request.model !== undefined) {
     request.model = countTokensModelName(request.model, actualModel);
   }
   return nested && !internalUpstream ? { [key]: request } : request;

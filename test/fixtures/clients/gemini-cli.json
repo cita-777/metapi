@@ -1,0 +1,58 @@
+{
+  "/v1internal:countTokens": {
+    "method": "POST",
+    "body": {
+      "request": {
+        "model": "models/team:default",
+        "contents": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Reply only OK"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "/v1internal:generateContent": {
+    "method": "POST",
+    "body": {
+      "model": "team:default",
+      "user_prompt_id": "turn-1",
+      "request": {
+        "contents": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Reply only OK"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "/v1internal:streamGenerateContent?alt=sse": {
+    "method": "POST",
+    "body": {
+      "model": "team:default",
+      "user_prompt_id": "turn-1",
+      "request": {
+        "contents": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Reply only OK"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

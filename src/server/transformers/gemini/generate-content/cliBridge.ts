@@ -1,4 +1,12 @@
-import { isRecord } from '../../../shared/values.js';
+import { asTrimmedString, isRecord } from '../../../shared/values.js';
+
+export function geminiCliRequestedModel(body: unknown, countTokens: boolean): string {
+  if (!isRecord(body)) return '';
+  // Code Assist 计数只发 request.model。生成和已有的顶层模型仍使用原来的选路依据。
+  if (!countTokens || body.model !== undefined) return asTrimmedString(body.model);
+  const resource = isRecord(body.request) ? asTrimmedString(body.request.model) : '';
+  return resource.startsWith('models/') ? resource.slice('models/'.length).trim() : '';
+}
 
 export function wrapGeminiCliRequest(input: {
   modelName: string;

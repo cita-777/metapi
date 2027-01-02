@@ -4,6 +4,7 @@ import Fastify from 'fastify';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { parseProxyLogMessageMeta } from '../../services/proxyLogMessage.js';
 import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
+import cliRequests from '../../../../test/fixtures/clients/gemini-cli.json' with { type: 'json' };
 
 const harness = useProxyConformance();
 const upstream = Fastify({ forceCloseConnections: true });
@@ -433,6 +434,27 @@ it.each(routes)('$platform 计数只使用嵌套请求，按授权路由替换�
   expect(parseProxyLogMessageMeta(attempts[0].errorMessage ?? '').usageSource).toBe('unknown');
 });
 
+const cliCount = cliRequests['/v1internal:countTokens'];
+it.each(['gemini', 'antigravity'])('Gemini CLI 计数经 %s 按 request.model 选路，只向上游传实际模型', async platform => {
+  seen.length = 0;
+  replyBody = count;
+  const model = cliRequests['/v1internal:generateContent'].body.model;
+  const created = await harness.fixture(platform, [{ url, sourceModel }], model);
+  const response = await fetch(harness.address + '/v1internal:countTokens', {
+    method: cliCount.method, headers: { authorization: 'Bearer ' + created.key.key, 'content-type': 'application/json' },
+    body: JSON.stringify(cliCount.body),
+  });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual(count);
+  const { contents } = cliCount.body.request;
+  expect(seen).toEqual([platform === 'gemini'
+    ? { path: `/v1beta/models/${sourceModel}:countTokens`, body: { contents } }
+    : { path: '/v1internal:countTokens', body: { request: { model: 'models/' + sourceModel, contents } } }]);
+  expect(await created.logs()).toMatchObject([{
+    modelRequested: model, modelActual: sourceModel, status: 'success', totalTokens: null, estimatedCost: null,
+  }]);
+});
+
 it('嵌套模型不能授权其他路径，普通 contents 计数仍使用原有结构', async () => {
   const allowed = await fixture('gemini', count);
   const missing = await post('/v1internal:countTokens', allowed.key.key, {
@@ -440,7 +462,13 @@ it('嵌套模型不能授权其他路径，普通 contents 计数仍使用原有
   });
   expect(missing.status).toBe(400);
   expect(seen).toEqual([]);
+  const generation = await post('/v1internal:generateContent', allowed.key.key, cliCount.body);
+  expect(generation.status).toBe(400);
   const other = await fixture('gemini', count);
+  const cliDenied = await post('/v1internal:countTokens', allowed.key.key, {
+    request: { ...cliCount.body.request, model: 'models/' + other.model },
+  });
+  expect(cliDenied.status).toBe(503);
   const path = `/v1beta/models/${other.model}:countTokens`;
   const denied = await post(path, allowed.key.key, { generateContentRequest: { model: allowed.model, ...request } });
   expect(denied.status).toBe(503);
