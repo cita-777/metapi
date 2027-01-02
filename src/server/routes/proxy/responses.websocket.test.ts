@@ -1,3 +1,4 @@
+import { responseFrame, responsePreview, responseTurn } from '../../../../test/fixtures/clients/index.mjs';
 import { logValues, resolveUsage } from '../../test-fixtures/proxyAccountingMock.js';
 import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
@@ -18,7 +19,7 @@ import {
 } from '../../proxy-core/logicalRequestLifecycle.js';
 import * as websocketSurface from '../../proxy-core/surfaces/responsesWebsocketSurface.js';
 import {
-  isTurnTerminal, messageBody, waitForSocketMessageMatching, waitForSocketMessages,
+  isTurnTerminal, messageBody, sendResponseTurn, waitForSocketMessageMatching, waitForSocketMessages,
 } from '../../test-fixtures/responsesWebsocket.js';
 import { prepareWebsocketTurn } from '../../proxy-core/responsesContinuation.js';
 import { proxyChannelCoordinator } from '../../services/proxyChannelCoordinator.js';
@@ -246,6 +247,8 @@ describe('responses websocket transport', () => {
   let upstreamSiteUrl: string;
   let upstreamConnectionCount: number;
   let upstreamUpgradeHeaders: Record<string, string>;
+  let upstreamPath: string | undefined;
+  let upstreamFrames: string[];
   let upstreamRequests: Record<string, unknown>[];
   let upstreamMessageHandler: (socket: WebSocket, parsed: Record<string, unknown>, requestIndex: number) => void;
   let rejectedUpgradeServer: Server;
@@ -269,11 +272,13 @@ describe('responses websocket transport', () => {
     upstreamServer = new WebSocketServer({ port: 0, host: '127.0.0.1' });
     upstreamServer.on('connection', (socket, request) => {
       upstreamConnectionCount += 1;
+      upstreamPath = request.url;
       upstreamUpgradeHeaders = Object.fromEntries(
         Object.entries(request.headers)
           .map(([key, value]) => [key, Array.isArray(value) ? value[0] || '' : value || '']),
       );
       socket.on('message', (payload) => {
+        upstreamFrames.push(String(payload));
         const parsed = messageBody.parse(JSON.parse(String(payload)));
         upstreamRequests.push(parsed);
         upstreamMessageHandler(socket, parsed, upstreamRequests.length);
@@ -326,6 +331,7 @@ describe('responses websocket transport', () => {
     upstreamConnectionCount = 0;
     upstreamUpgradeHeaders = {};
     upstreamRequests = [];
+    upstreamFrames = [];
     withConfig({
       codexUpstreamWebsocketEnabled: true,
       openAiServiceTierRules: undefined,
@@ -529,6 +535,127 @@ describe('responses websocket transport', () => {
     expect(messages[3]).toHaveProperty('response.output.0.content.0.text', 'pong');
     expect(fetchMock).toHaveBeenCalledTimes(0);
     expect(upstreamConnectionCount).toBe(1);
+  });
+
+  function selectNativeChannel() {
+    const channel = createSelectedChannel({ sitePlatform: 'openai', siteUrl: new URL(upstreamSiteUrl).origin });
+    const selected = { ...channel, site: { ...channel.site, preserveOriginalContent: true } };
+    selectChannelMock.mockReturnValue(selected);
+    previewSelectedChannelMock.mockResolvedValue(selected);
+    return selected;
+  }
+
+  it('仅映射模型时保留其他字节，命中服务等级策略则按策略去掉字段', async () => {
+    const { actualModel } = selectNativeChannel();
+    const socket = createClientSocket(baseUrl);
+    await waitForSocketOpen(socket);
+    const alias = 'requested';
+    const frame = responseFrame('websocketPriority', alias);
+    const send = async () => {
+      const terminal = waitForSocketMessageMatching(socket, isTurnTerminal);
+      socket.send(JSON.stringify(frame, null, 2));
+      expect((await terminal).type).toBe('response.completed');
+    };
+    await send();
+    expect(upstreamFrames[0]).toBe(JSON.stringify({ ...frame, model: actualModel }, null, 2));
+    config.openAiServiceTierRules = [{ action: 'filter', tiers: ['priority'], platforms: ['openai'] }];
+    await send();
+    expect(upstreamRequests[1]).not.toHaveProperty('service_tier');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('同协议 WebSocket 先按当前调用者解析本地文件，文件不存在时不派发', async () => {
+    const { actualModel } = selectNativeChannel();
+    const lookup = vi.spyOn(await import('../../services/proxyFileStore.js'), 'getProxyFileByPublicIdForOwner')
+      .mockResolvedValue(null);
+    onTestFinished(() => lookup.mockRestore());
+    const socket = createClientSocket(baseUrl);
+    await waitForSocketOpen(socket);
+    const terminal = waitForSocketMessageMatching(socket, isTurnTerminal);
+    socket.send(JSON.stringify(responseFrame('websocketFile', actualModel)));
+    expect(await terminal).toMatchObject({ type: 'error', status: 404 });
+    expect(lookup).toHaveBeenCalledWith('file-metapi-deleted', { ownerType: 'global_proxy_token', ownerId: 'global' });
+    expect(upstreamConnectionCount).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('共用会话 ID 的两个客户端各自握手，关闭其中一个不影响另一个', async () => {
+    const { actualModel } = selectNativeChannel();
+    const connect = (agent: string) => createClientSocket(baseUrl, { 'session-id': 'conversation', 'User-Agent': agent });
+    const first = connect('first');
+    const second = connect('second');
+    await Promise.all([waitForSocketOpen(first), waitForSocketOpen(second)]);
+    await sendResponseTurn(first, actualModel);
+    expect(upstreamUpgradeHeaders['user-agent']).toBe('first');
+    await sendResponseTurn(second, actualModel);
+    expect(upstreamUpgradeHeaders['user-agent']).toBe('second');
+    await terminateClientSocket(first);
+    await sendResponseTurn(second, actualModel, 'Reply only OK', 'resp_upstream_2');
+    expect(upstreamConnectionCount).toBe(2);
+    expect(upstreamRequests[2].previous_response_id).toBe('resp_upstream_2');
+  });
+
+  it('失败帧已含用量时只结算一次，不换地址或改走 HTTP 重发', async () => {
+    const { actualModel } = selectNativeChannel();
+    siteApiEndpointRows = [{ id: 901, siteId: 44, url: upstreamSiteUrl, enabled: true, sortOrder: 0 }];
+    const failure = JSON.stringify({
+      type: 'error', status: 503, error: { message: 'unavailable' },
+      usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
+    }, null, 2);
+    upstreamMessageHandler = (upstream) => upstream.send(failure);
+    const socket = createClientSocket(baseUrl);
+    await waitForSocketOpen(socket);
+    const received = once(socket, 'message');
+    expect((await sendResponseTurn(socket, actualModel)).type).toBe('error');
+    expect(String((await received)[0])).toBe(failure);
+    expect(upstreamRequests).toHaveLength(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(1));
+    expect(logValues.mock.calls[0][0]).toMatchObject({ totalTokens: 4, status: 'failed' });
+  });
+
+  it('同协议 API Key 保留预览、续接与上游事件的原文，握手只沿用允许的客户端字段', async () => {
+    const channel = selectNativeChannel();
+    const socket = createClientSocket(baseUrl, {
+      'X-Stainless-Lang': 'js', 'X-Codex-Exclude': 'field', 'X-Metapi-Internal': 'private', Cookie: 'private',
+    });
+    await waitForSocketOpen(socket);
+    const responses: string[] = [];
+    upstreamMessageHandler = (ws, _, index) => {
+      const created = { type: 'response.created', response: { id: 'resp_' + index, status: 'in_progress' } };
+      const completed = {
+        type: 'response.completed',
+        response: { id: 'resp_' + index, status: 'completed', output: [],
+          ...(index === 2 ? { usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 } } : {}) },
+      };
+      for (const event of [created, completed]) {
+        responses.push(JSON.stringify(event, null, 2));
+        ws.send(responses.at(-1)!);
+      }
+    };
+    const received: string[] = [];
+    socket.on('message', (bytes) => received.push(String(bytes)));
+    const frames = [responsePreview(channel.actualModel), responseTurn(channel.actualModel, 'Reply only OK', 'resp_1')]
+      .map((turn) => JSON.stringify(turn, null, 2));
+    for (const frame of frames) {
+      const terminal = waitForSocketMessageMatching(socket, isTurnTerminal);
+      socket.send(frame);
+      expect((await terminal).type).toBe('response.completed');
+    }
+    socket.close();
+    expect(upstreamConnectionCount).toBe(1);
+    expect(upstreamPath).toBe('/v1/responses');
+    expect(upstreamFrames).toEqual(frames);
+    expect(received).toEqual(responses);
+    expect(upstreamUpgradeHeaders).toMatchObject({
+      authorization: 'Bearer ' + channel.tokenValue, 'x-stainless-lang': 'js', 'x-codex-exclude': 'field',
+    });
+    for (const name of ['cookie', 'x-metapi-internal', 'openai-beta', 'originator', 'content-type', 'session_id']) {
+      expect(upstreamUpgradeHeaders).not.toHaveProperty(name);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(2));
+    expect(logValues.mock.calls.map(([row]) => row.totalTokens)).toEqual([null, 4]);
   });
 
   it('uses the configured site api endpoint pool for codex websocket transport', async () => {

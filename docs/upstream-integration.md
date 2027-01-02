@@ -437,7 +437,9 @@ Kimi 国内站的可用余额和 DeepSeek 的人民币余额会按设置的汇�
 
 如果上游能直接处理客户端的扩展字段、工具或思考签名，可在 V2g 的站点编辑器中展开「代理和请求头」，开启「同协议时保留原始内容」。开关默认关闭。1.x 编辑器不显示这个开关，保存站点时会保留原有设置。
 
-仅适用于普通 API Key 的同协议 HTTP 调用。支持 Chat、Responses、Messages 和公开 Gemini，也支持 Responses compact 以及 Messages 和 Gemini 的计数请求。登录类连接和 WebSocket 仍按常规方式处理。
+这个开关适用于普通 API Key 的同协议调用。支持 Chat、Responses、Messages 和公开 Gemini，也支持 Responses compact 以及 Messages 和 Gemini 的计数请求。登录类连接仍按常规方式处理。
+
+客户端通过 WebSocket 调用 `/v1/responses` 时，在「设置 → 路由与请求 → 高级设置」开启「Responses 上游使用 WebSocket」。上游也需支持 WebSocket。Metapi 为每个客户端单独连接上游，保留符合条件的 `response.create` 消息和上游事件。需要重建历史时会重新生成请求。账号禁用 WebSocket、配置了出站代理或上游拒绝升级时，Metapi 仍可通过 HTTP 转发。已发送并且结果不明确的请求不会自动重发。
 
 **请求和响应分别判断是否保留原文。** 即使请求经过改写或兼容重发，响应仍可原样返回。
 

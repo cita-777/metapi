@@ -124,6 +124,15 @@ export async function resolveOpenAiBodyInputFiles(
   return { ...cloneJsonValue(fields), messages: resolved };
 }
 
+// WebSocket 的续接失败时也可能用本地历史重发。含有本地文件的轮次统一交给带所有者校验的 HTTP 流程。
+export function hasLocalResponsesFile(input: unknown[]): boolean {
+  const local = (part: unknown) => isRecord(part)
+    && normalizeInputFileBlock(part)?.fileId?.startsWith(LOCAL_PROXY_FILE_ID_PREFIX);
+  return input.some((item) => isRecord(item) && (
+    local(item) || (Array.isArray(item.content) ? item.content.some(local) : local(item.content))
+  ));
+}
+
 export async function resolveResponsesBodyInputFiles(
   body: Record<string, unknown>,
   owner: ProxyResourceOwner,

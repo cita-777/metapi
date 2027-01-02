@@ -62,8 +62,8 @@ export class ProxyDispatchTrace {
     if (last?.transport === 'http') last.transport = 'sse';
   }
 
-  websocket(path: string, reason?: ProxyRetryReason) {
-    this.append(path, 'websocket', reason);
+  websocket(path: string, reason?: ProxyRetryReason, requestBody?: RequestBodyMode) {
+    this.append(path, 'websocket', reason, requestBody);
   }
 
   take(path: string, transport: ProxyTransport, end: StreamEndReason | null): ProxyProtocolObservation | undefined {

@@ -1,7 +1,8 @@
 import { on } from 'node:events';
 import { errorMessage } from '../../shared/errors.js';
-import { asTrimmedString, isRecord } from '../../shared/values.js';
+import { asTrimmedString, isRecord, parseJsonSafe } from '../../shared/values.js';
 import { asFiniteNumber } from '../../shared/numbers.js';
+import { hasProxyUsagePayload } from '../../services/proxyUsageParser.js';
 import type { IncomingMessage } from 'node:http';
 import WebSocket from 'ws';
 import { awaitRequestOperation, combineRequestSignal } from '../logicalRequestLifecycle.js';
@@ -13,6 +14,7 @@ import {
 import {
   buildCodexWebsocketHandshakeHeaders,
   buildCodexWebsocketRequestBody,
+  finishWebsocketHandshake,
   toCodexWebsocketUrl,
 } from './codexWebsocketHeaders.js';
 import {
@@ -83,6 +85,7 @@ export class CodexWebsocketRuntimeError extends Error {
   status?: number;
   payload?: unknown;
   readonly outputStarted: boolean;
+  readonly originalFrame?: string;
 
   constructor(
     message: string,
@@ -91,6 +94,7 @@ export class CodexWebsocketRuntimeError extends Error {
       status?: number;
       payload?: unknown;
       outputStarted?: boolean;
+      originalFrame?: string;
     },
   ) {
     super(message);
@@ -99,16 +103,7 @@ export class CodexWebsocketRuntimeError extends Error {
     this.status = options?.status;
     this.payload = options?.payload;
     this.outputStarted = options?.outputStarted ?? false;
-  }
-}
-
-function tryParseJson(raw: string): unknown {
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    return undefined;
+    this.originalFrame = options?.originalFrame;
   }
 }
 
@@ -166,7 +161,7 @@ async function waitForSocketOpen(socket: WebSocket, signal?: AbortSignal): Promi
           body.trim() || response.statusMessage || `upstream websocket upgrade failed with status ${response.statusCode || 502}`,
           {
             status: response.statusCode || 502,
-            payload: tryParseJson(body),
+            payload: parseJsonSafe(body),
           },
         ));
       });
@@ -228,7 +223,12 @@ async function ensureSessionSocket(
   }
 
   input.signal?.throwIfAborted();
-  const nextSocket = new WebSocket(requestUrl, {
+  const { handshake } = input;
+  const nextSocket = new WebSocket(requestUrl, handshake ? {
+    headers: input.headers,
+    perMessageDeflate: handshake.perMessageDeflate,
+    finishRequest: (request) => finishWebsocketHandshake(request, handshake.order),
+  } : {
     headers: buildCodexWebsocketHandshakeHeaders(input.headers),
   });
   try {
@@ -279,13 +279,13 @@ async function sendSessionRequestAttempt(
     lowWaterMark: 1,
     signal: input.signal,
   });
-  const forward = input.onIntermediateEvent;
+  const forward = input.onEvent;
   const onAbort = () => socket.terminate();
   input.signal?.addEventListener('abort', onAbort, { once: true });
   try {
     await new Promise<void>((resolve, reject) => {
-      const payload = JSON.stringify(buildCodexWebsocketRequestBody(input.body));
-      input.onDispatch?.(input.recovered, input.body);
+      const payload = input.originalFrame ?? JSON.stringify(buildCodexWebsocketRequestBody(input.body));
+      input.onDispatch?.(input.recovered, input.body, input.originalFrame !== undefined);
       socket.send(payload, (error) => {
         if (error) reject(error);
         else resolve();
@@ -294,22 +294,25 @@ async function sendSessionRequestAttempt(
 
     for await (const [payload] of messages) {
       input.signal?.throwIfAborted();
-      const parsed = tryParseJson(String(payload));
+      const text = String(payload);
+      const parsed = parseJsonSafe(text);
       if (!isRecord(parsed)) continue;
-      if (!isTerminalEvent(parsed) && forward) {
-        outputStarted = true;
-        await awaitRequestOperation(() => forward(parsed), input.signal);
-        continue;
-      }
-      events.push(parsed);
-      if (!isTerminalEvent(parsed)) continue;
-      if (isRuntimeErrorEvent(parsed) || isResponsesPreviousResponseNotFoundError({
+      const terminal = isTerminalEvent(parsed);
+      if (terminal && (isRuntimeErrorEvent(parsed) || isResponsesPreviousResponseNotFoundError({
         payload: parsed, rawErrText: extractTerminalErrorMessage(parsed),
-      })) {
+      }))) {
+        events.push(parsed);
         throw new CodexWebsocketRuntimeError(extractTerminalErrorMessage(parsed), {
-          events, outputStarted, status: extractFailureTerminalStatus(parsed), payload: parsed,
+          events, outputStarted, status: extractFailureTerminalStatus(parsed), payload: parsed, originalFrame: text,
         });
       }
+      if (forward) {
+        outputStarted = true;
+        await awaitRequestOperation(() => forward(parsed, text), input.signal);
+      } else {
+        events.push(parsed);
+      }
+      if (!terminal) continue;
       rememberCodexSessionResponseId(session.sessionId, parsed);
       return { events, reusedSession };
     }
@@ -341,6 +344,7 @@ async function sendSessionRequest(
         ...input,
         recovered: previousResponseRecoveryTried,
         body: currentBody,
+        originalFrame: !previousResponseRecoveryTried && currentBody === input.body ? input.originalFrame : undefined,
       });
     } catch (error) {
       if (
@@ -354,7 +358,7 @@ async function sendSessionRequest(
       }
 
       clearCodexSessionResponseId(session.sessionId, asTrimmedString(currentBody.previous_response_id));
-      if (previousResponseRecoveryTried || error.outputStarted) throw error;
+      if (previousResponseRecoveryTried || error.outputStarted || hasProxyUsagePayload(error.payload)) throw error;
       const fullInput = responsesRecoveryInput(currentBody, continuation?.turn, input.body);
       const retry = fullInput && continuation ? continuation.rebuild(fullInput) : currentBody;
       currentBody = stripResponsesPreviousResponseId(retry).body;

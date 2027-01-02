@@ -120,6 +120,10 @@ try {
   for (const [name, turn] of [
     ['websocket', { input: messages }],
     ['preview', { generate: false, input: [] }],
+    ['websocketFile', { input: [{ role: 'user', content: [
+      { type: 'input_file', file_id: 'file-metapi-deleted' }, { type: 'input_text', text: input },
+    ] }] }],
+    ['websocketPriority', { input: messages, service_tier: 'priority' }],
   ]) {
     const frame = once(socket, 'message');
     client.send({ type: 'response.create', model, ...turn });

@@ -411,6 +411,17 @@ export function hasAssistantToolCallHistory(body: Record<string, unknown>): bool
   ));
 }
 
+export function resolveUpstreamEndpointPath(endpoint: UpstreamEndpoint, platform?: string, siteUrl?: string) {
+  const sitePlatform = normalizePlatformAlias(platform);
+  if (sitePlatform === 'gemini') {
+    const prefix = /\/openai(?:\/|$)/i.test(siteUrl?.trim() ?? '') ? '' : '/v1beta/openai';
+    return prefix + (endpoint === 'responses' ? '/responses' : '/chat/completions');
+  }
+  if (sitePlatform === 'codex') return '/responses';
+  if (sitePlatform === 'claude' || endpoint === 'messages') return '/v1/messages';
+  return endpoint === 'responses' ? '/v1/responses' : '/v1/chat/completions';
+}
+
 export function buildUpstreamEndpointRequest(input: {
   endpoint: UpstreamEndpoint;
   modelName: string;
@@ -463,43 +474,6 @@ export function buildUpstreamEndpointRequest(input: {
     return stream
       ? `/v1beta/models/${encodedModel}:streamGenerateContent?alt=sse`
       : `/v1beta/models/${encodedModel}:generateContent`;
-  };
-
-  const resolveGeminiEndpointPath = (endpoint: UpstreamEndpoint): string => {
-    const normalizedSiteUrl = input.siteUrl?.trim().toLowerCase() ?? '';
-    const openAiCompatBase = /\/openai(?:\/|$)/.test(normalizedSiteUrl);
-    if (openAiCompatBase) {
-      return endpoint === 'responses'
-        ? '/responses'
-        : '/chat/completions';
-    }
-    return endpoint === 'responses'
-      ? '/v1beta/openai/responses'
-      : '/v1beta/openai/chat/completions';
-  };
-
-  const resolveEndpointPath = (endpoint: UpstreamEndpoint): string => {
-    if (isGeminiUpstream) {
-      return resolveGeminiEndpointPath(endpoint);
-    }
-
-    if (sitePlatform === 'openai') {
-      if (endpoint === 'messages') return '/v1/messages';
-      if (endpoint === 'responses') return '/v1/responses';
-      return '/v1/chat/completions';
-    }
-
-    if (sitePlatform === 'codex') {
-      return '/responses';
-    }
-
-    if (sitePlatform === 'claude') {
-      return '/v1/messages';
-    }
-
-    if (endpoint === 'messages') return '/v1/messages';
-    if (endpoint === 'responses') return '/v1/responses';
-    return '/v1/chat/completions';
   };
 
   const downstreamHeaders = withoutConnectionHeaders(input.downstreamHeaders);
@@ -671,7 +645,7 @@ export function buildUpstreamEndpointRequest(input: {
     });
 
     return {
-      path: resolveEndpointPath('messages'),
+      path: resolveUpstreamEndpointPath('messages', sitePlatform, input.siteUrl),
       headers,
       body: configuredClaudeBody,
       runtime,
@@ -739,7 +713,7 @@ export function buildUpstreamEndpointRequest(input: {
       sitePlatform,
     });
     return {
-      path: resolveEndpointPath('responses'),
+      path: resolveUpstreamEndpointPath('responses', sitePlatform, input.siteUrl),
       headers,
       body: applyResponsesStorePolicy(configuredResponsesBody, sitePlatform),
       runtime,
@@ -763,7 +737,7 @@ export function buildUpstreamEndpointRequest(input: {
       : chatBody,
   );
   return {
-    path: resolveEndpointPath('chat'),
+    path: resolveUpstreamEndpointPath('chat', sitePlatform, input.siteUrl),
     headers,
     body: configuredChatBody,
     runtime,
