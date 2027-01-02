@@ -1,4 +1,4 @@
-import { readdirSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -62,19 +62,38 @@ it('工作台与聚合不加载服务端或数据库，聚合独立于界面，�
 
 it('聚合不访问浏览器，页面通过会话传输请求，不在浏览器存业务数据，兼容局域网 HTTP', () => {
   const scripts = [...reachable].filter(file => /\.[cm]?[jt]sx?$/.test(file));
+  const requestNames = ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource'];
+  const pageNames = ['clipboard', 'subtle', 'randomUUID'];
+  const globals = ['window', 'document', 'self', 'navigator', 'localStorage', 'sessionStorage'];
+  // 翻译和注释里的 fetch 等词很常见。先找可用作引用的语法节点，再解析符号和跨模块别名。
+  const candidates = new Set(scripts.filter(file => {
+    if (file === transport) return false;
+    const code = readFileSync(resolve(root, file), 'utf8');
+    const names = [
+      ...requestNames,
+      ...(file.startsWith(workbench) ? ['setItem', ...pageNames] : []),
+      ...(aggregation.has(file) ? globals : []),
+    ];
+    if (!names.some(name => code.includes(name))) return false;
+    function references(node: ts.Node): boolean {
+      if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) {
+        if (!names.includes(node.text)) return false;
+        // 普通对象的字段名与文案都不是访问。保留 as const 中可用作计算属性的字面量。
+        if (!ts.isPropertyAssignment(node.parent)) return true;
+        return node.parent.initializer === node && (ts.isIdentifier(node)
+          || !!ts.findAncestor(node, n => ts.isAsExpression(n) || ts.isSatisfiesExpression(n)));
+      }
+      return ts.forEachChild(node, references) || false;
+    }
+    return references(ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true));
+  }));
+  if (!candidates.size) return;
   // 保留可达模块间的别名。独立打包的 JS 文件也不应互相覆盖全局声明。
   const program = ts.createProgram(scripts.map(file => resolve(root, file)), {
     noResolve: true, types: [], allowJs: true, target: ts.ScriptTarget.ESNext, lib: ['lib.es5.d.ts', 'lib.dom.d.ts'],
     moduleDetection: ts.ModuleDetectionKind.Force, moduleResolution: ts.ModuleResolutionKind.Bundler,
     jsx: ts.JsxEmit.Preserve, paths: { '@/*': [resolve(root, workbench, '*')] },
   });
-  const candidates = new Set(scripts.filter(file => {
-    if (file === transport) return false;
-    const code = program.getSourceFile(resolve(root, file))!.text;
-    return /\b(fetch|XMLHttpRequest|WebSocket|EventSource)\b/.test(code)
-      || (file.startsWith(workbench) && /\b(setItem|clipboard|subtle|randomUUID)\b/.test(code))
-      || (aggregation.has(file) && /\b(window|document|self|navigator|localStorage|sessionStorage)\b/.test(code));
-  }));
   const checker = program.getTypeChecker();
   const browser = (node: ts.Node | undefined) => node && program.isSourceFileDefaultLibrary(node.getSourceFile());
   for (const file of scripts) {
@@ -82,8 +101,8 @@ it('聚合不访问浏览器，页面通过会话传输请求，不在浏览器�
     if (file === transport || !(candidates.has(file) || modules[file].imports.some(edge => candidates.has(edge.path)))) continue;
     const page = file.startsWith(workbench);
     const restricted = new Set([
-      ...(aggregation.has(file) ? ['window', 'document', 'self', 'fetch', 'navigator', 'localStorage', 'sessionStorage'] : []),
-      ...(page ? ['clipboard', 'subtle', 'randomUUID'] : []),
+      ...(aggregation.has(file) ? ['fetch', ...globals] : []),
+      ...(page ? pageNames : []),
     ]);
     function checkReference(name: string, symbol?: ts.Symbol) {
       if (restricted.has(name) && symbol?.declarations?.some(browser)) assert.fail(file + ' 直接使用了 ' + name);
@@ -95,7 +114,7 @@ it('聚合不访问浏览器，页面通过会话传输请求，不在浏览器�
         if (declaration && browser(declaration)) {
           const name = ts.isNewExpression(node)
             ? checker.getTypeAtLocation(node).symbol?.name : declaration.name?.getText();
-          if (name && ['fetch', 'WebSocket', 'XMLHttpRequest', 'EventSource'].includes(name)) {
+          if (name && requestNames.includes(name)) {
             assert.fail(file + ' 直接使用了 ' + name);
           }
           if (page && name === 'setItem') assert.fail(file + ' 直接写入浏览器存储');
