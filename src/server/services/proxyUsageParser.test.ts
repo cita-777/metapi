@@ -285,6 +285,26 @@ describe('proxyUsageParser', () => {
     });
   });
 
+  it.each([0, undefined])('从总量推导输入时只计算一次缓存（普通输入 %s）', (input_tokens) => {
+    const usage = {
+      input_tokens, output_tokens: 1, total_tokens: 13,
+      cache_read_input_tokens: 5, cache_creation_input_tokens: 7,
+    };
+    expect(parseProxyUsage({ usage })).toMatchObject({
+      promptTokens: 12, completionTokens: 1, totalTokens: 13, promptTokensIncludeCache: true,
+    });
+  });
+
+  it('总量已含单列的缓存时，不把缓存算作输出', () => {
+    const usage = {
+      input_tokens: 3, output_tokens: 0, total_tokens: 15,
+      cache_read_input_tokens: 5, cache_creation_input_tokens: 7,
+    };
+    expect(readDirectUsage({ usage })).toMatchObject({
+      promptTokens: 3, completionTokens: 0, totalTokens: 15, promptTokensIncludeCache: false,
+    });
+  });
+
   it('merges usage snapshots by keeping richer values', () => {
     const merged = mergeProxyUsage(
       {
