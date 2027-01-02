@@ -128,6 +128,8 @@ describe('Codex 主动读取额度', () => {
       server.closeAllConnections();
       server.close();
     }
+    // 系统可能把端口分给下一个用例，临时站点和它的账号、地址也要随服务一起清理。
+    await database.db.delete(database.schema.sites).run();
   });
 
   async function listen(server: ReturnType<typeof createServer>) {
