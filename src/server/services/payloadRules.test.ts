@@ -1,5 +1,29 @@
 import { describe, expect, it } from 'vitest';
-import { createEmptyPayloadRulesConfig, parsePayloadRulesConfigInput } from './payloadRules.js';
+import { clientRequest } from '../../../test/fixtures/clients/index.mjs';
+import { applyPayloadRules, createEmptyPayloadRulesConfig, normalizePayloadRulesConfig, parsePayloadRulesConfigInput } from './payloadRules.js';
+
+it('同一正文可再次选路，默认、覆盖和过滤按顺序生效且不改动客户端历史', () => {
+  const modelName = 'gemini-3.1-pro-preview';
+  const { body } = clientRequest('geminiHistory', modelName);
+  const models = [{ name: modelName }];
+  const rules = normalizePayloadRulesConfig({
+    default: [{ models, params: { 'generationConfig.temperature': 0.25, 'generationConfig.thinkingConfig.thinkingBudget': 1 } }],
+    defaultRaw: [{ models, params: { 'generationConfig.temperature': '0.75' } }],
+    override: [{ models, params: { 'contents.0.parts.0.text': 'short', 'generationConfig.topP': 0.3 } }],
+    overrideRaw: [{ models, params: { 'generationConfig.topP': '0.5' } }],
+    filter: [{ models, params: ['contents.0.parts.1', 'contents.1', 'contents.1.parts.0.functionResponse.id'] }],
+  });
+  const original = structuredClone(body);
+  const changed = applyPayloadRules({ rules, modelName, payload: body });
+  expect(changed.generationConfig).toEqual({ ...original.generationConfig, temperature: 0.25, topP: 0.5 });
+  expect(changed.contents).toMatchObject([
+    { parts: [{ text: 'short' }] },
+    { parts: [{ functionResponse: { name: 'read' } }] },
+  ]);
+  expect(changed).not.toHaveProperty('contents.1.parts.0.functionResponse.id');
+  expect(body).toEqual(original);
+  expect(applyPayloadRules({ rules, modelName: 'other', payload: body })).toEqual(original);
+});
 
 describe('parsePayloadRulesConfigInput', () => {
   it('accepts CPA-style dashed raw keys and normalizes them to camelCase sections', () => {

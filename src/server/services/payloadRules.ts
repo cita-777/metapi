@@ -58,11 +58,14 @@ type PayloadRulesParseFailure = {
 export type PayloadRulesParseResult = PayloadRulesParseSuccess | PayloadRulesParseFailure;
 
 function toPathSegments(path: string): string[] {
-  const normalized = path.trim().replace(/^\.+/, '');
-  return normalized
-    .split('.')
-    .map((segment) => segment.trim())
-    .filter((segment) => segment.length > 0);
+  const segments = path.split('.');
+  let count = 0;
+  for (const part of segments) {
+    const name = part.trim();
+    if (name) segments[count++] = name;
+  }
+  segments.length = count;
+  return segments;
 }
 
 function parseIndexSegment(segment: string): number | null {
@@ -71,8 +74,7 @@ function parseIndexSegment(segment: string): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function hasPath(target: unknown, path: string): boolean {
-  const segments = toPathSegments(path);
+function hasPath(target: unknown, segments: string[]): boolean {
   if (segments.length <= 0) return false;
 
   let current: unknown = target;
@@ -89,69 +91,51 @@ function hasPath(target: unknown, path: string): boolean {
   return true;
 }
 
-function setPath(target: Record<string, unknown>, path: string, value: unknown): void {
-  const segments = toPathSegments(path);
-  if (segments.length <= 0) return;
+const VALUE_SECTIONS = ['default', 'defaultRaw', 'override', 'overrideRaw'] as const;
+const REMOVE = Symbol('remove');
 
-  let current: unknown = target;
-  for (let index = 0; index < segments.length; index += 1) {
-    const segment = segments[index];
-    const nextSegment = segments[index + 1];
-    const segmentIndex = parseIndexSegment(segment);
-    const isLast = index === segments.length - 1;
-
-    if (segmentIndex !== null) {
-      if (!Array.isArray(current)) return;
-      while (current.length <= segmentIndex) current.push(undefined);
-      if (isLast) {
-        current[segmentIndex] = cloneJsonValue(value);
-        return;
-      }
-      if (!isRecord(current[segmentIndex]) && !Array.isArray(current[segmentIndex])) {
-        current[segmentIndex] = parseIndexSegment(nextSegment) !== null ? [] : {};
-      }
-      current = current[segmentIndex];
-      continue;
-    }
-
-    if (!isRecord(current)) return;
-    if (isLast) {
-      current[segment] = cloneJsonValue(value);
+// 只复制本次改写经过的容器。其余子树只读，后续规则按照写入顺序看到此前的改动。
+function editPath(target: Record<string, unknown>, segments: string[], value: unknown, owned: Set<object>): void {
+  let current: Record<string, unknown> | unknown[] = target;
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i];
+    const index = parseIndexSegment(segment);
+    if (Array.isArray(current) !== (index !== null)) return;
+    const key = index ?? segment;
+    const last = i === segments.length - 1;
+    if (last && value === REMOVE) {
+      if (Array.isArray(current)) current.splice(Number(key), 1);
+      else delete current[key];
       return;
     }
-    if (!isRecord(current[segment]) && !Array.isArray(current[segment])) {
-      current[segment] = parseIndexSegment(nextSegment) !== null ? [] : {};
+
+    let next: Record<string, unknown> | unknown[] | undefined;
+    if (!last) {
+      const previous: unknown = Object.hasOwn(current, key) ? Reflect.get(current, key) : undefined;
+      if (Array.isArray(previous) || isRecord(previous)) {
+        if (owned.has(previous)) {
+          current = previous;
+          continue;
+        }
+        next = Array.isArray(previous) ? previous.slice() : { ...previous };
+      } else {
+        if (value === REMOVE) return;
+        next = parseIndexSegment(segments[i + 1]) === null ? {} : [];
+      }
+      owned.add(next);
     }
-    current = current[segment];
+    const field = next ?? cloneJsonValue(value);
+    if (Array.isArray(current)) {
+      const position = Number(key);
+      const length = current.length;
+      current[position] = field;
+      if (position > length) current.fill(undefined, length, position);
+    } else if (key === '__proto__') {
+      Object.defineProperty(current, key, { value: field, writable: true, configurable: true, enumerable: true });
+    } else current[key] = field;
+    if (!next) return;
+    current = next;
   }
-}
-
-function deletePath(target: Record<string, unknown>, path: string): void {
-  const segments = toPathSegments(path);
-  if (segments.length <= 0) return;
-
-  let current: unknown = target;
-  for (let index = 0; index < segments.length - 1; index += 1) {
-    const segment = segments[index];
-    const segmentIndex = parseIndexSegment(segment);
-    if (segmentIndex !== null) {
-      if (!Array.isArray(current) || segmentIndex >= current.length) return;
-      current = current[segmentIndex];
-      continue;
-    }
-    if (!isRecord(current) || !Object.prototype.hasOwnProperty.call(current, segment)) return;
-    current = current[segment];
-  }
-
-  const lastSegment = segments[segments.length - 1];
-  const lastIndex = parseIndexSegment(lastSegment);
-  if (lastIndex !== null) {
-    if (!Array.isArray(current) || lastIndex >= current.length) return;
-    current.splice(lastIndex, 1);
-    return;
-  }
-  if (!isRecord(current)) return;
-  delete current[lastSegment];
 }
 
 function normalizePayloadRuleModels(value: unknown): PayloadRuleModel[] {
@@ -209,7 +193,7 @@ function modelRuleMatches(rule: PayloadRuleModel, protocols: string[], candidate
 }
 
 function parseRawRuleValue(value: unknown): unknown {
-  if (typeof value !== 'string') return cloneJsonValue(value);
+  if (typeof value !== 'string') return value;
   const trimmed = value.trim();
   if (!trimmed) return undefined;
   try {
@@ -411,13 +395,6 @@ type PayloadRuleContext = {
 };
 
 function payloadRuleMatcher(input: PayloadRuleContext) {
-  const candidates = Array.from(new Set(
-    [input.modelName, input.requestedModel]
-      .map((value) => value?.trim() ?? '')
-      .filter((value) => value.length > 0),
-  ));
-  if (candidates.length <= 0) return null;
-
   const rules = input.rules;
   const hasAnyRules = rules.default.length > 0
     || rules.defaultRaw.length > 0
@@ -425,6 +402,13 @@ function payloadRuleMatcher(input: PayloadRuleContext) {
     || rules.overrideRaw.length > 0
     || rules.filter.length > 0;
   if (!hasAnyRules) return null;
+
+  const candidates = Array.from(new Set(
+    [input.modelName, input.requestedModel]
+      .map((value) => value?.trim() ?? '')
+      .filter((value) => value.length > 0),
+  ));
+  if (candidates.length <= 0) return null;
 
   const raw = input.protocol?.trim().toLowerCase() ?? '';
   const protocols = [raw, normalizePlatformAlias(raw)];
@@ -444,60 +428,34 @@ export function applyPayloadRules(input: PayloadRuleContext & { payload: Record<
   const matches = payloadRuleMatcher(input);
   if (!matches) return input.payload;
   const { rules } = input;
-  const original = cloneJsonValue(input.payload);
-  const output = cloneJsonValue(input.payload);
+  const original = input.payload;
+  let output: Record<string, unknown> | undefined;
   const appliedDefaults = new Set<string>();
-
-  for (const rule of rules.default) {
-    if (!matches(rule.models)) continue;
-    for (const [path, value] of Object.entries(rule.params)) {
-      const normalizedPath = path.trim();
-      if (!normalizedPath || hasPath(original, normalizedPath) || appliedDefaults.has(normalizedPath)) continue;
-      setPath(output, normalizedPath, value);
-      appliedDefaults.add(normalizedPath);
-    }
-  }
-
-  for (const rule of rules.defaultRaw) {
-    if (!matches(rule.models)) continue;
-    for (const [path, value] of Object.entries(rule.params)) {
-      const normalizedPath = path.trim();
-      if (!normalizedPath || hasPath(original, normalizedPath) || appliedDefaults.has(normalizedPath)) continue;
-      const parsed = parseRawRuleValue(value);
-      if (parsed === undefined) continue;
-      setPath(output, normalizedPath, parsed);
-      appliedDefaults.add(normalizedPath);
-    }
-  }
-
-  for (const rule of rules.override) {
-    if (!matches(rule.models)) continue;
-    for (const [path, value] of Object.entries(rule.params)) {
-      const normalizedPath = path.trim();
-      if (!normalizedPath) continue;
-      setPath(output, normalizedPath, value);
-    }
-  }
-
-  for (const rule of rules.overrideRaw) {
-    if (!matches(rule.models)) continue;
-    for (const [path, value] of Object.entries(rule.params)) {
-      const normalizedPath = path.trim();
-      if (!normalizedPath) continue;
-      const parsed = parseRawRuleValue(value);
-      if (parsed === undefined) continue;
-      setPath(output, normalizedPath, parsed);
+  const owned = new Set<object>();
+  for (const section of VALUE_SECTIONS) {
+    const defaults = section === 'default' || section === 'defaultRaw';
+    const raw = section === 'defaultRaw' || section === 'overrideRaw';
+    for (const rule of rules[section]) {
+      if (!matches(rule.models)) continue;
+      for (const [key, value] of Object.entries(rule.params)) {
+        const path = key.trim();
+        if (!path || (defaults && appliedDefaults.has(path))) continue;
+        const segments = toPathSegments(path);
+        if (defaults && hasPath(original, segments)) continue;
+        const parsed = raw ? parseRawRuleValue(value) : value;
+        if (raw && parsed === undefined) continue;
+        editPath(output ??= { ...original }, segments, parsed, owned);
+        if (defaults) appliedDefaults.add(path);
+      }
     }
   }
 
   for (const rule of rules.filter) {
     if (!matches(rule.models)) continue;
     for (const path of rule.params) {
-      const normalizedPath = path.trim();
-      if (!normalizedPath) continue;
-      deletePath(output, normalizedPath);
+      if (path.trim()) editPath(output ??= { ...original }, toPathSegments(path), REMOVE, owned);
     }
   }
 
-  return output;
+  return output ?? original;
 }
