@@ -1,12 +1,12 @@
 import { ensureResponseId } from './responseId.js';
-import { openAiUsageDetails } from '../usage.js';
+import { buildResponsesUsage } from '../usage.js';
 import { asTrimmedString, isNonNullObject, cloneJsonValue } from '../../../shared/values.js';
 import {
   normalizeStopReason,
   normalizeUpstreamFinalResponse,
   orderedContentBlocks,
   stringifyToolInput,
-  type NormalizedFinalResponse,
+  type NormalizedFinalResponse, type UsageCounts,
 } from '../../shared/normalized.js';
 import { decodeOpenAiEncryptedReasoning } from '../../shared/reasoningTransport.js';
 import { decodeResponsesMcpCompatToolCall } from './mcpCompatibility.js';
@@ -38,10 +38,7 @@ function ensureFunctionCallId(rawId: string): string {
   return trimmed.startsWith('call_') ? trimmed : `call_${trimmed}`;
 }
 
-export type ResponsesUsageSummary = {
-  promptTokens: number;
-  completionTokens: number;
-  totalTokens: number;
+export type ResponsesUsageSummary = UsageCounts & {
   upstreamUsagePresent?: boolean;
   inputTokensDetails?: Record<string, unknown>;
   outputTokensDetails?: Record<string, unknown>;
@@ -262,10 +259,7 @@ function buildResponsesUsagePayload(
   },
 ): Record<string, unknown> {
   return {
-    input_tokens: usage.promptTokens,
-    output_tokens: usage.completionTokens,
-    total_tokens: usage.totalTokens,
-    ...openAiUsageDetails(usage, 'responses'),
+    ...buildResponsesUsage(usage),
     ...(usage.inputTokensDetails ?? syntheticUsageDetails.inputTokensDetails
       ? { input_tokens_details: cloneJsonValue(usage.inputTokensDetails ?? syntheticUsageDetails.inputTokensDetails) }
       : {}),

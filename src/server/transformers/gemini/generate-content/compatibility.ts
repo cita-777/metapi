@@ -4,7 +4,7 @@ import { toChatToolResult } from '../../canonical/toolResults.js';
 import { toOpenAiChatFileBlock } from '../../shared/inputFile.js';
 import {
   accumulateToolCallDelta, createStreamTransformContext, normalizeUpstreamStreamEvent, orderedContentBlocks, orderedStreamEvents, pullSseEventsWithDone,
-  type NormalizedFinalResponse, type NormalizedStreamEvent,
+  usageIncludingCache, type NormalizedFinalResponse, type NormalizedStreamEvent, type NormalizedUsage,
 } from '../../shared/normalized.js';
 import { classifyResponsesStreamEvent, createProxyStreamLifecycle } from '../../shared/protocolLifecycle.js';
 import { flushThinkTagDelta } from '../../shared/thinkTagParser.js';
@@ -337,16 +337,14 @@ function mapFinishReason(finishReason: string): string {
   return normalized.toUpperCase().replace(/[^A-Z0-9_]+/g, '_');
 }
 
-type CompatibleUsage = {
-  promptTokens?: number | null;
-  completionTokens?: number | null;
-  totalTokens?: number | null;
+type CompatibleUsage = NormalizedUsage & {
   reasoningTokens?: number;
   reportedCache?: { read?: number };
 };
 
 function buildUsageMetadata(usage?: CompatibleUsage): Record<string, number> | undefined {
   if (!usage) return undefined;
+  usage = usageIncludingCache(usage);
   const metadata: Record<string, number> = {};
   if (typeof usage.promptTokens === 'number' && Number.isFinite(usage.promptTokens)) {
     metadata.promptTokenCount = usage.promptTokens;

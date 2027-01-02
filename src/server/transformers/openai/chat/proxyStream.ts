@@ -6,7 +6,10 @@ import { anthropicMessagesTransformer } from '../../anthropic/messages/index.js'
 import { createGeminiStreamNormalizer } from '../../gemini/generate-content/streamBridge.js';
 import { classifyResponsesStreamEvent, createProxyStreamLifecycle, createUpstreamStreamCompletion, finalResponseFailure } from '../../shared/protocolLifecycle.js';
 import { hasChatRefusalOrAudio } from '../../shared/messageText.js';
-import { normalizeStopReason, orderedStreamEvents, type DownstreamFormat, type ParsedSseEvent, type StreamTransformContext } from '../../shared/normalized.js';
+import {
+  normalizeStopReason, orderedStreamEvents, usageIncludingCache,
+  type DownstreamFormat, type ParsedSseEvent, type StreamTransformContext, type UsageCounts,
+} from '../../shared/normalized.js';
 import { createOpenAiChatAggregateState, applyOpenAiChatStreamEvent, hasIncompleteChatTool, hasMeaningfulChatAggregateOutput, unfinishedChatChoices } from './aggregator.js';
 import {
   buildNormalizedFinalToOpenAiChatChunks,
@@ -28,7 +31,7 @@ type ChatProxyStreamSessionInput = {
   modelName: string;
   successfulUpstreamPath: string;
   expectedChoices?: number;
-  getStreamUsage?: () => { promptTokens: number; completionTokens: number; totalTokens: number } | undefined;
+  getStreamUsage?: () => UsageCounts | undefined;
   onParsedPayload?: (payload: unknown) => void;
   writeLines: (lines: string[]) => void;
   writeRaw: (chunk: string) => void;
@@ -268,12 +271,13 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       }
       const usage = !nativeChat && upstreamCompleted ? input.getStreamUsage?.() : undefined;
       if (usage) {
+        const counts = usageIncludingCache(usage);
         emitLines(openAiChatStream.serializeEvent({
           choiceEvents: [],
           usagePayload: {
-            prompt_tokens: usage.promptTokens,
-            completion_tokens: usage.completionTokens,
-            total_tokens: usage.totalTokens,
+            prompt_tokens: counts.promptTokens,
+            completion_tokens: counts.completionTokens,
+            total_tokens: counts.totalTokens,
             ...openAiUsageDetails(usage, 'chat'),
           },
         }, streamContext));

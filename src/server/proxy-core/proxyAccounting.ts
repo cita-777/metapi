@@ -11,6 +11,7 @@ import { estimateProxyCost, type ProxyBillingDetails } from '../services/modelPr
 import { resolveProxyLogBilling } from '../services/proxyBilling.js';
 import { resolveProxyUsageWithSelfLogFallback, type ProxyUsageFallbackResult } from '../services/proxyUsageFallbackService.js';
 import type { parseProxyUsage } from '../services/proxyUsageParser.js';
+import { usageIncludingCache } from '../transformers/shared/normalized.js';
 import type { DownstreamClientContext } from './downstreamClientContext.js';
 
 export type SurfaceProxyLog = {
@@ -224,10 +225,11 @@ export function proxyLogUsage(
   const included = meta?.promptTokensIncludeCache ?? parsed.promptTokensIncludeCache ?? parsed.reportedCache?.includedInPrompt;
   const cacheReadTokens = meta?.cacheReadTokens ?? parsed.reportedCache?.read ?? parsed.cacheReadTokens;
   const cacheCreationTokens = meta?.cacheCreationTokens ?? parsed.reportedCache?.creation ?? parsed.cacheCreationTokens;
-  const separate = included === false ? cacheReadTokens + cacheCreationTokens : 0;
-  const promptTokens = usage.promptTokens + separate;
-  const totalTokens = separate ? Math.max(usage.totalTokens, promptTokens + completionTokens) : usage.totalTokens;
-  if (separate && billingDetails) {
+  const { promptTokens, totalTokens } = usageIncludingCache({
+    promptTokens: usage.promptTokens, completionTokens, totalTokens: usage.totalTokens,
+    promptTokensIncludeCache: included, cacheReadTokens, cacheCreationTokens,
+  });
+  if (promptTokens !== usage.promptTokens && billingDetails) {
     billingDetails = {
       ...billingDetails,
       usage: {

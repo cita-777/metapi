@@ -43,12 +43,34 @@ export type NormalizedUsage = {
   cachedTokens?: number | null;
   cacheReadTokens?: number | null;
   cacheCreationTokens?: number | null;
+  promptTokensIncludeCache?: boolean | null;
+  promptTokensIncludingCache?: number;
   reasoningTokens?: number | null;
   audioInputTokens?: number | null;
   audioOutputTokens?: number | null;
   acceptedPredictionTokens?: number | null;
   rejectedPredictionTokens?: number | null;
 };
+
+export type UsageCounts = NormalizedUsage & {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+};
+
+// Messages 把缓存读写与普通输入分列。只在需要完整输入的出口换算，不改计价或同协议转发的原始用量。
+export function usageIncludingCache<T extends NormalizedUsage>(usage: T): T {
+  if (usage.promptTokensIncludeCache !== false || usage.promptTokens == null) return usage;
+  const promptTokens = usage.promptTokensIncludingCache
+    ?? usage.promptTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheCreationTokens ?? 0);
+  if (promptTokens === usage.promptTokens) return usage;
+  return {
+    ...usage, promptTokens, promptTokensIncludeCache: true,
+    totalTokens: usage.totalTokens == null
+      ? usage.totalTokens
+      : Math.max(usage.totalTokens, promptTokens + (usage.completionTokens ?? 0)),
+  };
+}
 
 export type TransformerMetadata = {
   include?: unknown;

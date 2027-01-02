@@ -162,10 +162,17 @@ function parseUsageRecord(record: Record<string, unknown>): ParsedProxyUsage | n
   let promptTokens = counts?.prompt || prompt || 0;
   let completionTokens = counts?.completion || completion || 0;
   const total = counts?.total ?? 0;
-  if (!promptTokens && total > completionTokens) promptTokens = total - completionTokens;
-  if (!completionTokens && total > promptTokens) completionTokens = total - promptTokens;
   const cacheReadTokens = counts?.read || cached || 0;
   const cacheCreationTokens = counts?.creation || split || created || 0;
+  // 兼容网关可能额外给出包含缓存的总量。只有差额能覆盖全部缓存时才按此口径反推。
+  const separateCache = promptTokensIncludeCache === false ? cacheReadTokens + cacheCreationTokens : 0;
+  if (!promptTokens && total > completionTokens) {
+    promptTokens = total - completionTokens;
+    if (separateCache && promptTokens >= separateCache) promptTokensIncludeCache = true;
+  } else if (!completionTokens && total > promptTokens) {
+    completionTokens = total - promptTokens;
+    if (completionTokens >= separateCache) completionTokens -= separateCache;
+  }
   const usage: ParsedProxyUsage = {
     promptTokens, completionTokens, totalTokens: Math.max(total, promptTokens + completionTokens),
     cacheReadTokens, cacheCreationTokens, promptTokensIncludeCache,
