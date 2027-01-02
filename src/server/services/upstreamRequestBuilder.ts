@@ -3,6 +3,7 @@ import type { ProxyProtocol } from '../../shared/proxyLogMeta.js';
 import type { ProviderRuntimeDescriptor } from '../proxy-core/providers/types.js';
 import { asTrimmedString, isNonNullObject, isRecord } from '../shared/values.js';
 import { headerValueToString, getInputHeader, isCredentialHeader, isHopByHopHeader, withoutConnectionHeaders } from '../shared/headers.js';
+import { getContentDecoder } from '../shared/contentEncoding.js';
 import type { UpstreamEndpoint } from '../proxy-core/orchestration/upstreamRequest.js';
 import { resolveProviderProfile } from '../proxy-core/providers/registry.js';
 import { config } from '../config.js';
@@ -133,21 +134,21 @@ function extractClaudePassthroughHeaders(
   return forwarded;
 }
 
-function extractResponsesPassthroughHeaders(
+function extractOpenAiPassthroughHeaders(
   headers?: Record<string, unknown>,
+  protocol: 'responses' | 'chat' = 'responses',
 ): Record<string, string> {
   if (!headers) return {};
 
   const forwarded: Record<string, string> = {};
   for (const [rawKey, rawValue] of Object.entries(headers)) {
     const key = rawKey.toLowerCase();
-    const shouldForward = (
+    const shouldForward = key.startsWith('x-stainless-') || (protocol === 'responses' && (
       key.startsWith('openai-')
       || key.startsWith('x-openai-')
-      || key.startsWith('x-stainless-')
       || key.startsWith('chatgpt-')
       || key === 'originator'
-    );
+    ));
     if (!shouldForward || isPrivateProtocolHeader(key)) continue;
 
     const value = headerValueToString(rawValue);
@@ -194,19 +195,30 @@ export function buildOriginalRequestHeaders(
     protocol === 'chat' || protocol === 'responses' ? GENERIC_PASSTHROUGH_ALLOWED_HEADERS : COMMON_CLIENT_HEADERS,
   );
   result['content-type'] = 'application/json';
+  const encoding = getInputHeader(safe, 'accept-encoding');
+  if (encoding && encoding.split(',').every(item => {
+    const coding = item.split(';', 1)[0].trim().toLowerCase();
+    return coding === 'identity' || getContentDecoder(coding);
+  })) result['accept-encoding'] = encoding;
+  const mode = getInputHeader(safe, 'sec-fetch-mode');
+  if (mode) result['sec-fetch-mode'] = mode;
   if (protocol === 'messages') {
     Object.assign(result, extractClaudePassthroughHeaders(safe, 'original'));
+    // Claude Code 使用 x-api-key，新版 SDK 使用 Bearer。只沿用协议形式，凭据来自站点。
+    const bearer = result['anthropic-version'] && !getInputHeader(safe, 'x-api-key')
+      && /^Bearer\s+\S/i.test(getInputHeader(safe, 'authorization') ?? '');
     result['anthropic-version'] ??= '2023-06-01';
-    result['x-api-key'] = tokenValue;
+    if (bearer) result.authorization = `Bearer ${tokenValue}`;
+    else result['x-api-key'] = tokenValue;
   } else if (protocol === 'gemini') {
     result['x-goog-api-key'] = tokenValue;
     const client = getInputHeader(safe, 'x-goog-api-client');
     if (client) result['x-goog-api-client'] = client;
   } else {
+    if (protocol === 'chat' || protocol === 'responses') Object.assign(result, extractOpenAiPassthroughHeaders(safe, protocol));
     if (protocol === 'responses') {
       Object.assign(
         result,
-        extractResponsesPassthroughHeaders(safe),
         extractCodexResponsesIdentity(safe),
         extractCodexPassthroughHeaders(safe, true),
       );
@@ -660,7 +672,7 @@ export function buildUpstreamEndpointRequest(input: {
     const websocketMode = Object.entries(downstreamHeaders).find(([rawKey]) => rawKey.trim().toLowerCase() === 'x-metapi-responses-websocket-mode');
     const preserveWebsocketIncrementalMode = asTrimmedString(websocketMode?.[1]).toLowerCase() === 'incremental';
     const responsesHeaders = input.downstreamFormat === 'responses'
-      ? extractResponsesPassthroughHeaders(downstreamHeaders)
+      ? extractOpenAiPassthroughHeaders(downstreamHeaders)
       : {};
     const rawBody = (
       input.downstreamFormat === 'responses' && input.responsesOriginalBody

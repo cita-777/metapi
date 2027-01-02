@@ -1,7 +1,8 @@
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { geminiHistory, downstreamFormats, downstreamPath, responseText, sseData, useProxyConformance } from '../../test-fixtures/proxyConformance.js';
 import Fastify from 'fastify';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import type { RequestInit } from 'undici';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { parseProxyLogMessageMeta } from '../../services/proxyLogMessage.js';
 import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import cliRequests from '../../../../test/fixtures/clients/gemini-cli.json' with { type: 'json' };
@@ -70,7 +71,8 @@ beforeAll(async () => {
     return reply.send(replyBody);
   });
   url = await upstream.listen({ host: '127.0.0.1', port: 0 });
-  // 账户执行器使用固定目标。所有出站请求都交给本地 HTTP 服务，保留路径、正文和请求头。
+  // 只改账户执行器的固定目标。使用与生产 dispatcher 配套的 fetch，Node 内置版本的回调协议可能不同。
+  const { fetch, Response } = await vi.importActual<typeof import('undici')>('undici');
   fetchMock.mockImplementation(async (target: string, init: RequestInit) => {
     const { pathname, search } = new URL(target);
     const response = await fetch(url + pathname + search, init);

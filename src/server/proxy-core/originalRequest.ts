@@ -11,7 +11,9 @@ import type { ProxyRuntimeRequest } from './executors/types.js';
 import { patchOriginalModel } from './originalModel.js';
 import { originalRequestText } from './originalRequestCapture.js';
 
-export type ProxyPost = Pick<ProxyRuntimeRequest, 'path' | 'body' | 'headers' | 'retryReason' | 'requestBody'>;
+export type ProxyPost = Pick<ProxyRuntimeRequest, 'path' | 'body' | 'headers' | 'retryReason' | 'requestBody'> & {
+  headerOrder?: string[];
+};
 
 type PreservationCheck = {
   enabled: boolean;
@@ -110,6 +112,8 @@ export function prepareOriginalRequest<T extends ProxyPost>(normal: T, input: Or
   }
   const attempt = {
     ...normal, path, headers, body: decision.body, requestBody: decision.mode,
+    // 只记字段名，不保留下游凭据或其他被过滤的值。
+    headerOrder: request.raw.rawHeaders.filter((_, index) => index % 2 === 0),
   };
   prepared.set(attempt, { text: decision.text, path, body: attempt.body, headers: { ...attempt.headers } });
   return attempt;
