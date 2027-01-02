@@ -36,7 +36,7 @@ const recordFailureMock = vi.fn();
 const endpointUpdate = vi.fn();
 const authorizeDownstreamTokenMock = vi.fn();
 const consumeManagedKeyRequestMock = vi.fn();
-const recordManagedKeyCostUsageMock = vi.fn();
+const recordManagedKeyCostUsageMock = vi.fn().mockResolvedValue(undefined);
 const refreshModelsAndRebuildRoutesMock = vi.fn();
 const reportProxyAllFailedMock = vi.fn();
 const reportTokenExpiredMock = vi.fn();
@@ -539,8 +539,8 @@ describe('responses websocket transport', () => {
     expect(upstreamConnectionCount).toBe(1);
   });
 
-  function selectNativeChannel() {
-    const channel = createSelectedChannel({ sitePlatform: 'openai', siteUrl: new URL(upstreamSiteUrl).origin });
+  function selectNativeChannel(siteUrl = upstreamSiteUrl) {
+    const channel = createSelectedChannel({ sitePlatform: 'openai', siteUrl: new URL(siteUrl).origin });
     const selected = { ...channel, site: { ...channel.site, preserveOriginalContent: true } };
     selectChannelMock.mockReturnValue(selected);
     previewSelectedChannelMock.mockResolvedValue(selected);
@@ -636,8 +636,34 @@ describe('responses websocket transport', () => {
     }));
   });
 
-  it.each([false, true])('同一会话只在同一下游密钥重连时续接，回退 HTTP %s', async (fallback) => {
-    const selected = createSelectedChannel({ siteUrl: upstreamSiteUrl });
+  it('下游已经开始关闭时到达的上游事件不会使地址进入冷却', async () => {
+    const { actualModel } = selectNativeChannel();
+    siteApiEndpointRows = [{ id: 901, siteId: 44, url: upstreamSiteUrl, enabled: true, sortOrder: 0 }];
+    const socket = createClientSocket(baseUrl);
+    await waitForSocketOpen(socket);
+    const downstream = handleConnection.mock.calls[0][1];
+    const finish = upstreamMessageHandler;
+    upstreamMessageHandler = (...args) => {
+      // 让服务端保持在 CLOSING，直到它处理完最后一帧。
+      socket.pause();
+      downstream.close();
+      finish(...args);
+    };
+    try {
+      socket.send(JSON.stringify(responseTurn(actualModel, 'Reply only OK')));
+      await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(1));
+      expect(endpointUpdate).not.toHaveBeenCalled();
+      expect(upstreamRequests).toHaveLength(1);
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      socket.resume();
+    }
+  });
+
+  it.each([
+    ['codex', false], ['codex', true], ['openai', false], ['openai', true],
+  ] as const)('%s 同一会话只在同一下游密钥重连时续接，回退 HTTP %s', async (platform, fallback) => {
+    const selected = platform === 'openai' ? selectNativeChannel() : createSelectedChannel({ siteUrl: upstreamSiteUrl });
     selectChannelMock.mockReturnValue(selected);
     const model = selected.actualModel;
     const connect = async (id: number) => {
@@ -653,19 +679,20 @@ describe('responses websocket transport', () => {
     expect((await sendResponseTurn(first, model)).type).toBe('response.completed');
     await terminateClientSocket(first);
     if (fallback) {
-      selectChannelMock.mockReturnValue(createSelectedChannel({ siteUrl: rejectedUpgradeSiteUrl }));
+      if (platform === 'openai') selectNativeChannel(rejectedUpgradeSiteUrl);
+      else selectChannelMock.mockReturnValue(createSelectedChannel({ siteUrl: rejectedUpgradeSiteUrl }));
       fetchMock.mockImplementation(async () => createSseResponse([
         'data: {"type":"response.completed","response":{"id":"resp_fallback","status":"completed","output":[]}}\n\n',
       ]));
     }
-    for (const id of [2, 1]) {
+    for (const [id, expected] of [[2, undefined], [1, 'resp_upstream_1'], [1, fallback ? 'resp_fallback' : 'resp_upstream_3']] as const) {
       const socket = await connect(id);
       const received = waitForSocketMessageMatching(socket, isTurnTerminal);
       socket.send(JSON.stringify(responseFrame('websocketToolResult', model)));
       expect((await received).type).toBe('response.completed');
       await terminateClientSocket(socket);
       const body = fallback ? postedJson(fetchMock.mock.calls.length - 1).body : upstreamRequests.at(-1);
-      expect(body?.previous_response_id).toBe(id === 1 ? 'resp_upstream_1' : undefined);
+      expect(body?.previous_response_id).toBe(expected);
     }
   });
 

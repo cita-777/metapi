@@ -143,12 +143,15 @@ function validateTurn(parsed: Record<string, unknown>, history: ConversationHist
 }
 
 function sendFrame(socket: WebSocket, payload: unknown, original?: string): Promise<void> {
+  const lifecycle = getCurrentRequestLifecycle();
   return new Promise<void>((resolve, reject) => {
-    if (socket.readyState !== WebSocket.OPEN) {
+    // close 事件可能晚于发送失败。地址池判定健康前先结束下游请求。
+    const disconnected = () => {
+      lifecycle?.terminate('client_abort');
       reject(new LogicalRequestError('client_abort'));
-      return;
-    }
-    socket.send(original ?? JSON.stringify(payload), (error) => error ? reject(error) : resolve());
+    };
+    if (socket.readyState !== WebSocket.OPEN) return disconnected();
+    socket.send(original ?? JSON.stringify(payload), (error) => error ? disconnected() : resolve());
   });
 }
 
@@ -663,7 +666,7 @@ export async function handleResponsesWebsocketConnection(
           for (const payload of frames) await awaitRequestOperation(() => sendFrame(socket, payload));
           history = finishWebsocketTurn(history, turn, {
             output: [], completed: true, responseId: frames[0].response.id, previousResponseNotFound: false,
-          }, null, '');
+          }, '');
           return;
         }
       }
@@ -768,7 +771,7 @@ export async function handleResponsesWebsocketConnection(
             });
           }
           if (result?.previousResponseNotFound) return waitForReplay();
-          history = finishWebsocketTurn(previous, turn, result, actualSessionKey, sentPreviousId);
+          history = finishWebsocketTurn(previous, turn, result, sentPreviousId);
           selectedChannel = result?.completed ? selected : previous?.awaitingReplay ? previousChannel : null;
         });
         lifecycle.terminate('completed');

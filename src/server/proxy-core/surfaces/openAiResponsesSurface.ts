@@ -269,18 +269,6 @@ export async function handleOpenAiResponsesSurfaceRequest(
       const codexSessionId = isCodexSite
         ? getCodexSessionHeaderValue(downstreamHeaders)
         : '';
-      const codexSessionStoreKey = (
-        isCodexSite
-        && codexSessionId
-      )
-        ? buildCodexSessionResponseStoreKey({
-          sessionId: codexSessionId,
-          downstreamKeyId: getProxyAuthContext(request)?.keyId,
-          siteId: selected.site.id,
-          accountId: selected.account.id,
-          channelId: selected.channel.id,
-        })
-        : '';
       // WebSocket 升级失败后，内部 HTTP 可能在首发或重试时改选其他账号。
       let websocketTurn;
       try {
@@ -289,6 +277,15 @@ export async function handleOpenAiResponsesSurfaceRequest(
         if (error instanceof PreviousResponseNotFoundError) return rejectContinuation(error);
         throw error;
       }
+      // 原生 WebSocket 回退时沿用实际选中通道的续接范围，普通 HTTP 仍只推断 Codex 会话。
+      const codexSessionStoreKey = websocketTurn?.sessionKey ?? (codexSessionId
+        ? buildCodexSessionResponseStoreKey({
+          sessionId: codexSessionId,
+          downstreamKeyId: getProxyAuthContext(request)?.keyId,
+          siteId: selected.site.id,
+          accountId: selected.account.id,
+          channelId: selected.channel.id,
+        }) : '');
       const requestBody = websocketTurn
         ? openAiResponsesTransformer.inbound.sanitizeProxyBody(websocketTurn.request, requestedModel, isStream, { defaultEncryptedReasoningInclude })
         : requestEnvelope.parsed.normalizedBody;
