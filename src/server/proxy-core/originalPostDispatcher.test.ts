@@ -1,10 +1,62 @@
 import { once } from 'node:events';
 import { connect, constants, createServer, type ServerHttp2Stream } from 'node:http2';
 import http2 from 'http2-wrapper';
-import { fetch } from 'undici';
+import { fetch, request as send } from 'undici';
 import { expect, it, vi } from 'vitest';
 import { clientRequest } from '../../../test/fixtures/clients/index.mjs';
 import { originalPostDispatcher } from './originalPostDispatcher.js';
+
+it('等待响应头和正文分别计时，单个 HTTP/2 流停顿不影响同一连接上的其他流', async () => {
+  const server = createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('No local port');
+  const session = connect('http://127.0.0.1:' + address.port);
+  const sample = clientRequest('responsesTextStream', 'gpt-4.1');
+  const body = JSON.stringify(sample.body);
+  const post = () => send('https://127.0.0.1' + sample.path, {
+    method: 'POST', headers: sample.headers, body, headersTimeout: 40, bodyTimeout: 20,
+    dispatcher: originalPostDispatcher(undefined, sample.headers, body, Object.keys(sample.headers)),
+  });
+  const resolve = vi.spyOn(http2.auto, 'resolveProtocol').mockResolvedValue({ alpnProtocol: 'h2' });
+  const request = vi.spyOn(http2.Agent.prototype, 'request').mockImplementation(async (_, _options, headers) => session.request(headers));
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const first = once(server, 'stream');
+    const headers = expect(post()).rejects.toMatchObject({ code: 'UND_ERR_HEADERS_TIMEOUT' });
+    const [unanswered] = await first;
+    const unansweredClosed = once(unanswered, 'close');
+    const second = once(server, 'stream');
+    const waiting = post();
+    const [stream] = await second;
+    const partialClosed = once(stream, 'close');
+    stream.respond({ ':status': 200 });
+    stream.write('part');
+    const partial = await waiting;
+    const bodyError = expect(partial.body.text()).rejects.toMatchObject({ code: 'UND_ERR_BODY_TIMEOUT' });
+    const third = once(server, 'stream');
+    const peer = post();
+    const [other] = await third;
+    await vi.advanceTimersByTimeAsync(20);
+    await bodyError;
+    other.respond({ ':status': 200 });
+    other.end('complete');
+    expect(await (await peer).body.text()).toBe('complete');
+    await vi.advanceTimersByTimeAsync(20);
+    await headers;
+    await Promise.all([unansweredClosed, partialClosed]);
+    expect([unanswered.rstCode, stream.rstCode]).toEqual([constants.NGHTTP2_CANCEL, constants.NGHTTP2_CANCEL]);
+    expect(session.destroyed).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    request.mockRestore();
+    resolve.mockRestore();
+    vi.useRealTimers();
+    session.destroy();
+    server.close();
+  }
+});
 
 it('取消握手不影响等待者，HTTP/2 关流不能使请求挂起或把截断的正文当作成功', async () => {
   const server = createServer();
@@ -30,7 +82,7 @@ it('取消握手不影响等待者，HTTP/2 关流不能使请求挂起或把截
     })
     .mockImplementationOnce(() => { waiting.resolve(); return negotiation.promise; })
     .mockResolvedValue({ alpnProtocol: 'h2' });
-  const request = vi.spyOn(http2.globalAgent, 'request')
+  const request = vi.spyOn(http2.Agent.prototype, 'request')
     .mockImplementation(async (_, _options, headers) => session.request(headers));
   const partial = Promise.withResolvers<ServerHttp2Stream>();
   let received = 0;

@@ -1,9 +1,15 @@
 import { request as httpRequest, type ClientRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import type { ClientHttp2Stream } from 'node:http2';
+import { constants, type ClientHttp2Session, type ClientHttp2Stream } from 'node:http2';
 import { isIP } from 'node:net';
 import http2 from 'http2-wrapper';
-import { getGlobalDispatcher, type Dispatcher } from 'undici';
+import { errors, getGlobalDispatcher, type Dispatcher } from 'undici';
+
+// 沿用 Undici 的连接、响应头和正文空闲默认值。收到 SETTINGS 后连接可长期复用，后续只管理单个流。
+const connectTimeout = 10_000;
+const responseTimeout = 300_000;
+const h2Agent = new http2.Agent({ timeout: connectTimeout });
+h2Agent.on('session', (session: ClientHttp2Session) => session.setTimeout(0));
 
 type OriginalPost = { order: string[]; headers: Record<string, string>; body: string };
 
@@ -39,24 +45,6 @@ function responseHeaders(raw: string[]): Buffer[] {
   return result;
 }
 
-// HTTP/2 的兼容响应可能在 RST_STREAM 后正常触发 end。直接读取流的结束状态，再交给 fetch 解压。
-function relayResponse(
-  stream: IncomingMessage | ClientHttp2Stream, status: number, rawHeaders: string[],
-  handler: Dispatcher.DispatchHandlers, fail: (error: Error) => void, finish: () => void,
-) {
-  handler.onResponseStarted?.();
-  handler.onHeaders?.(status, responseHeaders(rawHeaders), () => stream.resume(),
-    'statusMessage' in stream ? stream.statusMessage ?? '' : '');
-  stream.on('data', (chunk: Buffer) => {
-    if (handler.onData?.(chunk) === false) stream.pause();
-  });
-  stream.once('aborted', () => fail(new Error('Upstream response aborted')));
-  stream.once('end', () => {
-    if ('rstCode' in stream && stream.rstCode) fail(new Error('Upstream response reset'));
-    else finish();
-  });
-}
-
 const cancelledHandshake = new Error('TLS negotiation cancelled');
 
 async function negotiate(url: URL, host: string, servername: string, signal: AbortSignal) {
@@ -73,41 +61,83 @@ async function negotiate(url: URL, host: string, servername: string, signal: Abo
   }
 }
 
-async function postDirect(url: URL, path: string, post: OriginalPost, handler: Dispatcher.DispatchHandlers) {
+async function postDirect(
+  url: URL, options: Dispatcher.DispatchOptions, post: OriginalPost, handler: Dispatcher.DispatchHandlers,
+) {
+  const { path } = options;
   const connection = post.order.some(name => name.toLowerCase() === 'connection');
   let pending = url.protocol === 'https:' && !connection ? new AbortController() : undefined;
   let cancelled: Error | undefined;
   let active: ClientRequest | ClientHttp2Stream | undefined;
   let finished = false;
+  let timer: NodeJS.Timeout | undefined;
+  function arm(ms: number, ErrorType: new () => Error) {
+    clearTimeout(timer);
+    timer = ms && !finished ? setTimeout(() => abort(new ErrorType()), ms).unref() : undefined;
+  }
+  const waitHeaders = () => arm(options.headersTimeout ?? responseTimeout, errors.HeadersTimeoutError);
   function fail(error: Error) {
     if (finished) return;
     finished = true;
+    clearTimeout(timer);
     handler.onError?.(error);
   }
   function finish() {
     if (finished) return;
     finished = true;
+    clearTimeout(timer);
     handler.onComplete?.([]);
   }
-  handler.onConnect?.((error = new Error('Request aborted')) => {
+  function stopTransport(error: Error) {
+    if (active && 'rstCode' in active) active.close(constants.NGHTTP2_CANCEL);
+    else active?.destroy(error);
+  }
+  function abort(error = new Error('Request aborted')) {
     if (finished) return;
     cancelled = error;
     pending?.abort(cancelledHandshake);
-    active?.destroy(error);
-  });
+    stopTransport(error);
+    fail(error);
+  }
+
+  // HTTP/2 的兼容响应可能在 RST_STREAM 后正常触发 end，直接读取流的结束状态。
+  function relay(stream: IncomingMessage | ClientHttp2Stream, status: number, raw: string[]) {
+    const waitBody = () => arm(options.bodyTimeout ?? responseTimeout, errors.BodyTimeoutError);
+    const resume = () => { waitBody(); stream.resume(); };
+    handler.onResponseStarted?.();
+    waitBody();
+    handler.onHeaders?.(status, responseHeaders(raw), resume, 'statusMessage' in stream ? stream.statusMessage ?? '' : '');
+    stream.on('data', (chunk: Buffer) => {
+      if (handler.onData?.(chunk) === false) {
+        // 下游背压期间没有向上游要数据，不能算作上游停顿。
+        clearTimeout(timer);
+        stream.pause();
+      } else timer?.refresh();
+    });
+    stream.once('aborted', () => fail(new Error('Upstream response aborted')));
+    stream.once('end', () => {
+      if ('rstCode' in stream && stream.rstCode) fail(new Error('Upstream response reset'));
+      else finish();
+    });
+  }
+
+  handler.onConnect?.(abort);
   const host = url.hostname.startsWith('[') ? url.hostname.slice(1, -1) : url.hostname;
   const servername = isIP(host) ? '' : host;
-  const protocol = pending ? await negotiate(url, host, servername, pending.signal) : undefined;
-  // 协商后的连接可能已经供其他流使用。只销毁当前请求，不再触发连接上的取消信号。
-  pending = undefined;
-  let negotiated = protocol?.socket;
+  let negotiated: http2.ResolveProtocolResult['socket'];
   try {
+    arm(connectTimeout, errors.ConnectTimeoutError);
+    const protocol = pending ? await negotiate(url, host, servername, pending.signal) : undefined;
+    // 协商后的连接可能已经供其他流使用，只销毁当前请求。
+    pending = undefined;
+    negotiated = protocol?.socket;
     if (cancelled) throw cancelled;
     const h2 = protocol?.alpnProtocol === 'h2';
     const body = h2 ? post.body : Buffer.from(post.body);
     const headers = orderedHeaders(post, url, path, h2, connection, Buffer.byteLength(body));
     if (h2) {
-      const stream = await http2.globalAgent.request(url, {
+      waitHeaders();
+      const stream = await h2Agent.request(url, {
         servername,
         createConnection: (_origin, sessionOptions) => {
           if (!negotiated) return http2.Agent.connect(url, sessionOptions);
@@ -118,7 +148,7 @@ async function postDirect(url: URL, path: string, post: OriginalPost, handler: D
       }, headers);
       active = stream;
       stream.once('error', fail);
-      stream.once('response', (reply, _flags, raw) => relayResponse(stream, reply[':status']!, raw, handler, fail, finish));
+      stream.once('response', (reply, _flags, raw) => relay(stream, reply[':status']!, raw));
       stream.once('close', () => {
         // 跳过响应头直接 RST_STREAM(NO_ERROR) 时 readableEnded 也可能为真。
         if (!finished) fail(new Error('Upstream response closed'));
@@ -130,13 +160,17 @@ async function postDirect(url: URL, path: string, post: OriginalPost, handler: D
           : httpsRequest(url, init);
       negotiated = undefined;
       active = request;
+      request.once('socket', socket => {
+        if (socket.connecting) socket.once(url.protocol === 'https:' ? 'secureConnect' : 'connect', waitHeaders);
+        else waitHeaders();
+      });
       request.once('error', fail);
       request.once('response', response => {
         response.once('error', fail);
-        relayResponse(response, response.statusCode!, response.rawHeaders, handler, fail, finish);
+        relay(response, response.statusCode!, response.rawHeaders);
       });
     }
-    if (cancelled) active.destroy(cancelled);
+    if (cancelled) stopTransport(cancelled);
     else active.end(body);
   } catch (error) {
     active?.destroy();
@@ -157,7 +191,7 @@ export function originalPostDispatcher(
     if (!first || options.method !== 'POST') return dispatch(options, handler);
     first = false;
     if (!proxy && order && options.origin) {
-      void postDirect(new URL(options.origin), options.path, { order, headers, body }, handler)
+      void postDirect(new URL(options.origin), options, { order, headers, body }, handler)
         .catch(error => handler.onError?.(error));
       return true;
     }
