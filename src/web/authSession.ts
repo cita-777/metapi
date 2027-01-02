@@ -116,7 +116,9 @@ export function persistAuthSession(
   const expiresAt = nowMs + Math.max(1, Math.trunc(ttlMs));
   const expiry = String(expiresAt);
   try {
-    // 缺少有效期的令牌会触发旧版会话迁移，先写入有效期。
+    // 另一标签页能看到每次写入。轮换时先撤下旧令牌，避免用新有效期重新验证旧身份。
+    if (previous.token && previous.token !== cleanToken) target.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    // 先确认有效期已保存，防止残缺的会话被识别为没有有效期的旧版登录。
     target.setItem(AUTH_TOKEN_EXPIRES_AT_STORAGE_KEY, expiry);
     if (target.getItem(AUTH_TOKEN_EXPIRES_AT_STORAGE_KEY) === expiry) {
       target.setItem(AUTH_TOKEN_STORAGE_KEY, cleanToken);
@@ -131,7 +133,8 @@ export function persistAuthSession(
   }
 
   // 只清掉旧身份或本次没写完的有效期。其他标签页刚写入的会话交给正常的读取流程。
-  if (saved && saved.token === previous.token && (saved.expiresAt === previous.expiresAt || saved.expiresAt === expiry)) {
+  if (saved && (!saved.token || saved.token === previous.token) &&
+    (saved.expiresAt === previous.expiresAt || saved.expiresAt === expiry)) {
     clearAuthSession(target);
   } else {
     publishSession(target, null, null);

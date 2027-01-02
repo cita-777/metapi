@@ -116,4 +116,19 @@ describe('authSession', () => {
     expect(first.signal.aborted).toBe(true);
     expect(getAuthSession(storage, 2)).toMatchObject({ token: 'other-tab', expiresAt: 3000 });
   });
+
+  it('轮换期间另一页不会读到使用新有效期的旧令牌', () => {
+    const storage = createMemoryStorage();
+    persistAuthSession(storage, 'old', 1000, 0);
+    const observed: string[] = [];
+    const write = storage.setItem;
+    storage.setItem = (key, value) => {
+      write(key, value);
+      const current = storage.getItem('auth_token');
+      if (current) observed.push(`${current}/${storage.getItem('auth_token_expires_at')}`);
+    };
+    persistAuthSession(storage, 'new', 2000, 0);
+    expect(observed).not.toContain('old/2000');
+    expect(getAuthSession(storage, 1)).toMatchObject({ token: 'new', expiresAt: 2000 });
+  });
 });
