@@ -9,6 +9,7 @@ import { formatDateTimeLocal, formatDurationMs, formatInteger } from '../../../.
 import {
   candidateOf,
   explainReason,
+  isCooling,
   type RouteChannel,
   type RouteConnection,
   type RouteItem,
@@ -42,7 +43,6 @@ export function ChannelDetails({
   const { t } = useI18n();
   const reason = candidateOf(route, channel)?.reason;
   const record = connection?.record;
-  const cooling = record?.cooldownUntil && Date.parse(record.cooldownUntil) > Date.now();
   const selectable = !locked && !channel.oauthRouteUnitId && tokens.length > 1;
   const facts: { label: string; value: ReactNode }[] = [
     {
@@ -72,8 +72,17 @@ export function ChannelDetails({
     { label: '余额', value: connection?.balance != null && <Money value={connection.balance} /> },
     { label: '最近使用', value: record?.lastUsedAt && <TimeAgo value={record.lastUsedAt} /> },
     { label: '连续失败', value: record && record.consecutiveFails > 0 && `${record.consecutiveFails} 次` },
-    { label: '冷却到', value: cooling && formatDateTimeLocal(record.cooldownUntil) },
-    { label: '路由池', value: record?.pool && <span translate="no">{record.pool.members.join('、')}</span> },
+    { label: '冷却到', value: isCooling(record?.cooldownUntil) && formatDateTimeLocal(record.cooldownUntil) },
+    {
+      label: '路由池',
+      value: record?.poolMembers?.map(({ accountId, name, cooldownUntil }, index) => (
+        <Fragment key={accountId}>
+          {index > 0 && '、'}
+          <span translate="no">{name}</span>
+          {isCooling(cooldownUntil) && <span className="cb-muted"> ({t('冷却到')} {formatDateTimeLocal(cooldownUntil)})</span>}
+        </Fragment>
+      )),
+    },
     { label: '设置', value: record?.manual && '手动调整过，重新生成时保留' },
   ].filter((fact) => fact.value);
   // 站点名可能和界面词条同名，单独放进不翻译的元素。

@@ -44,7 +44,7 @@ export const routeHandlers: RouteHandlers = {
   async clearCooldown(id) {
     const result = await clearRouteCooldown(id);
     if (!result) throw new TRPCError({ code: 'NOT_FOUND' });
-    return { clearedChannels: result.clearedChannels };
+    return result;
   },
   async copy(id) {
     try {

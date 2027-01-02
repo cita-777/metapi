@@ -1,71 +1,58 @@
-import {
-  clearDependentExplicitGroupSnapshotsBySourceRouteIds,
-  getRouteWithSources,
-  isExplicitGroupRoute,
-  normalizeSourceRouteIds,
-  type RouteWithSources,
-} from './routeGroupSources.js';
-import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
-import { inArray } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
-import {
-  clearRouteDecisionSnapshot,
-  clearRouteDecisionSnapshots,
-} from './routeDecisionSnapshotStore.js';
-import { tokenRouter } from './tokenRouter.js';
-import { normalizeTokenRouteMode } from '../../shared/tokenRouteContract.js';
+import { forUpdate } from '../db/dialectQueries.js';
+import { invalidateRouteSnapshotsInTransaction, withPatternRouteMutation } from './patternRouteChannelSyncService.js';
+import { routeChannelOwnerIds } from './routeCandidateEligibility.js';
+import { getRouteWithSources, isExplicitGroupRoute, loadEnabledGroupSources } from './routeGroupSources.js';
+import { dependentGroupIds, fitsRouteLookup, type RouteTx } from './routeWriteTransaction.js';
+import { clearRuntimeHealthStatesForChannels, ensureSiteRuntimeHealthStateLoaded } from './siteRuntimeHealth.js';
+import { invalidateTokenRouterCache } from './tokenRouter.js';
 
-async function resolveCooldownClearRouteIds(route: RouteWithSources): Promise<number[]> {
-  if (!isExplicitGroupRoute(route)) {
-    return [route.id];
+const reset = { failCount: 0, lastFailAt: null, consecutiveFailCount: 0, cooldownLevel: 0, cooldownUntil: null };
+
+async function clearCooldown(tx: RouteTx, routeId: number) {
+  const route = await getRouteWithSources(routeId, tx);
+  if (!route) return null;
+  const sourceIds = isExplicitGroupRoute(route)
+    ? (await loadEnabledGroupSources(route.sourceRouteIds, tx)).map(source => source.id)
+    : [route.id];
+
+  const { routeChannels, accounts, tokenRoutes, oauthRouteUnitMembers } = schema;
+  const channels = await forUpdate(tx.select({
+    id: routeChannels.id, routeId: routeChannels.routeId, accountId: routeChannels.accountId,
+    oauthRouteUnitId: routeChannels.oauthRouteUnitId, siteId: accounts.siteId,
+    sourceModel: routeChannels.sourceModel, routeModelPattern: tokenRoutes.modelPattern,
+  }).from(routeChannels)
+    .innerJoin(accounts, eq(routeChannels.accountId, accounts.id))
+    .innerJoin(tokenRoutes, eq(routeChannels.routeId, tokenRoutes.id))
+    .where(inArray(routeChannels.routeId, sourceIds))
+    .orderBy(routeChannels.id)).all();
+  if (channels.length) {
+    await tx.update(routeChannels).set(reset).where(inArray(routeChannels.id, channels.map(row => row.id))).run();
   }
 
-  const sourceRouteIds = normalizeSourceRouteIds(route.sourceRouteIds, 'cooldown');
-  if (sourceRouteIds.length === 0) return [];
-
-  const sourceRoutes = await db.select({
-    id: schema.tokenRoutes.id,
-    modelPattern: schema.tokenRoutes.modelPattern,
-    routeMode: schema.tokenRoutes.routeMode,
-    enabled: schema.tokenRoutes.enabled,
-  }).from(schema.tokenRoutes)
-    .where(inArray(schema.tokenRoutes.id, sourceRouteIds))
-    .all();
-
-  return sourceRoutes
-    .filter((sourceRoute) => (
-      sourceRoute.enabled
-      && normalizeTokenRouteMode(sourceRoute.routeMode) !== 'explicit_group'
-      && isExactTokenRouteModelPattern(sourceRoute.modelPattern)
-    ))
-    .map((sourceRoute) => sourceRoute.id);
+  // 同一池的成员冷却在所有引用路由间共享。只让这些路由的快照失效，保留其他通道的失败记录。
+  const affected = new Set(channels.map(row => row.routeId));
+  const { unitIds } = routeChannelOwnerIds(channels);
+  if (unitIds.length) {
+    await tx.update(oauthRouteUnitMembers).set({ ...reset, updatedAt: new Date().toISOString() })
+      .where(inArray(oauthRouteUnitMembers.unitId, unitIds)).run();
+    const references = await tx.select({ routeId: routeChannels.routeId }).from(routeChannels)
+      .where(inArray(routeChannels.oauthRouteUnitId, unitIds)).all();
+    for (const { routeId: id } of references) affected.add(id);
+  }
+  for (const id of await dependentGroupIds(tx, [...affected])) affected.add(id);
+  affected.add(routeId);
+  await invalidateRouteSnapshotsInTransaction(tx, [...affected]);
+  return channels;
 }
 
-export async function clearRouteCooldown(routeId: number): Promise<{ success: true; clearedChannels: number } | null> {
-  const route = await getRouteWithSources(routeId, 'cooldown');
-  if (!route) return null;
-
-  const actualRouteIds = await resolveCooldownClearRouteIds(route);
-  const channelRows: Array<{ id: number; routeId: number }> = actualRouteIds.length > 0
-    ? await db.select({
-      id: schema.routeChannels.id,
-      routeId: schema.routeChannels.routeId,
-    }).from(schema.routeChannels)
-      .where(inArray(schema.routeChannels.routeId, actualRouteIds))
-      .all()
-    : [];
-
-  const affectedRouteIds = Array.from(new Set(channelRows.map((row) => row.routeId)));
-  const clearedChannels = await tokenRouter.clearChannelFailureState(channelRows.map((row) => row.id));
-
-  await clearRouteDecisionSnapshot(route.id);
-  if (affectedRouteIds.length > 0) {
-    await clearRouteDecisionSnapshots(affectedRouteIds);
-    await clearDependentExplicitGroupSnapshotsBySourceRouteIds(affectedRouteIds, 'cooldown');
-  }
-
-  return {
-    success: true,
-    clearedChannels,
-  };
+export async function clearRouteCooldown(routeId: number) {
+  if (!fitsRouteLookup(routeId)) return null;
+  await ensureSiteRuntimeHealthStateLoaded();
+  const channels = await withPatternRouteMutation(() => db.transaction((tx: RouteTx) => clearCooldown(tx, routeId)));
+  if (!channels) return null;
+  invalidateTokenRouterCache();
+  await clearRuntimeHealthStatesForChannels(channels);
+  return { clearedChannels: channels.length };
 }

@@ -16,6 +16,7 @@ describe('站点运行健康快照持久化', () => {
   let flush: typeof import('./tokenRouter.js').flushSiteRuntimeHealthPersistence;
   let siteId: number;
   let channelId: number;
+  let routeId: number;
 
   beforeEach(async () => {
     vi.resetModules();
@@ -39,6 +40,7 @@ describe('站点运行健康快照持久化', () => {
       accountId: account.id, routeId: route.id,
     }).returning().get();
     channelId = channel.id;
+    routeId = route.id;
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   });
 
@@ -114,7 +116,8 @@ describe('站点运行健康快照持久化', () => {
     expect(before.globalBySiteId[siteId].breakerLevel).toBe(1);
     expect(before.modelBySiteId[siteId][model].breakerLevel).toBe(1);
 
-    await router.clearChannelFailureState([channelId]);
+    const { clearRouteCooldown } = await import('./routeCooldownService.js');
+    await clearRouteCooldown(routeId);
     const after = await readSnapshot();
     expect(after.globalBySiteId).toEqual({});
     expect(after.modelBySiteId).toEqual({});

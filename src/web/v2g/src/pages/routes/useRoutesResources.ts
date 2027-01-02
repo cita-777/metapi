@@ -41,10 +41,9 @@ function channelRecord(channel: ManagedRouteChannel, nameOf: ConnectionNamer): C
     consecutiveFails: channel.consecutiveFailCount,
     cooldownUntil: channel.cooldownUntil,
     manual: channel.manualOverride === true,
-    pool: channel.routeUnit && {
-      name: channel.routeUnit.name,
-      members: channel.routeUnit.members.map((member) => nameOf(member.accountId, member.username)),
-    },
+    poolMembers: channel.routeUnit?.members.map(({ accountId, username, cooldownUntil }) => ({
+      accountId, name: nameOf(accountId, username), cooldownUntil: cooldownUntil ?? null,
+    })),
   };
 }
 

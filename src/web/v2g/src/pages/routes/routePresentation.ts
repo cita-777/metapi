@@ -53,7 +53,7 @@ export type ChannelRecord = {
   /** 手动调整过，重新生成路由时保留。 */
   manual: boolean;
   /** OAuth 路由池：几个账号合成一条通道。 */
-  pool: { name: string; members: string[] } | null;
+  poolMembers?: { accountId: number; name: string; cooldownUntil: string | null }[];
 };
 export type RouteItem = {
   updatedAt?: string | null;
@@ -319,7 +319,11 @@ export function idleWord({ state, status }: Pick<SplitPart, 'state' | 'status'>)
 export const percentOf = (share: number): string =>
   share > 0 && share < 1 ? '<1%' : `${Math.round(share)}%`;
 
-/** 有通道在冷却或因为失败被避开，清除后可以马上重新使用。 */
+export function isCooling(until: string | null | undefined, now = Date.now()): until is string {
+  return !!until && Date.parse(until) > now;
+}
+
+/** 池中还有可用成员时，通道本身的选路结果里不会提及冷却。 */
 export function hasCooldown(
   route: RouteItem,
   connById: ReadonlyMap<string, RouteConnection>,
@@ -334,7 +338,7 @@ export function hasCooldown(
     ) ||
     route.channels.some((channel) => {
       const record = connById.get(channel.connId)?.record;
-      return Boolean(record?.cooldownUntil && Date.parse(record.cooldownUntil) > now);
+      return isCooling(record?.cooldownUntil, now) || record?.poolMembers?.some(member => isCooling(member.cooldownUntil, now));
     })
   );
 }

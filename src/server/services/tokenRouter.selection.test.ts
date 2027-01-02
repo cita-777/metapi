@@ -922,7 +922,8 @@ describe('TokenRouter selection scoring', () => {
     expect((breakerCandidateA?.probability || 0)).toBe(0);
     expect((breakerCandidateB?.probability || 0)).toBe(100);
 
-    await router.clearChannelFailureState([channelA.id]);
+    const { clearRouteCooldown } = await import('./routeCooldownService.js');
+    await clearRouteCooldown(route.id);
     resetSiteRuntimeHealthState();
     invalidateTokenRouterCache();
 

@@ -25,7 +25,7 @@ import {
   PageHeading,
   listStatus,
 } from '@/components/shared/ManagementUi';
-import type { RowAction } from '@/components/shared/RowMenu';
+import { RowMenu, type RowAction } from '@/components/shared/RowMenu';
 import { flipPicked } from '@/components/shared/useSwitches';
 import type { ApiRequestOptions } from '../../../api';
 import { formatCompactNumber, formatInteger } from '../../../domain/displayFormat';
@@ -312,8 +312,14 @@ export default function RoutesPage() {
     );
     if (result) drop?.(picked.filter(({ id }) => !result.kept.has(id)).map(({ id }) => id));
   };
-  const clearCooldown = (picked: readonly RouteItem[], drop?: (ids: readonly string[]) => void) =>
-    void each(picked, (row, options) => api.routes.clearCooldown(Number(row.id), options), '冷却已清除', drop);
+  const cooldownAction = (picked: readonly RouteItem[], drop?: (ids: readonly string[]) => void) => ({
+    label: picked.some(route => route.channels.some(channel => channel.oauthRouteUnitId))
+      ? '清除冷却（含共享池）'
+      : '清除冷却',
+    icon: <Snowflake />,
+    disabled: action.busy,
+    onSelect: () => void each(picked, (row, options) => api.routes.clearCooldown(Number(row.id), options), '冷却已清除', drop),
+  });
   const remove = (picked: readonly RouteItem[], drop?: (ids: readonly string[]) => void) =>
     void each(picked, async ({ id, updatedAt: expectedUpdatedAt }, options) => {
       confirmRouteWrite(await api.routes.remove({ id: Number(id), expectedUpdatedAt }, options), resources.sync.remember);
@@ -342,12 +348,7 @@ export default function RoutesPage() {
       icon: <Power />,
       onSelect: () => void routeSwitches.set(route, route.enabled === false),
     },
-    cooling && {
-      label: '清除冷却',
-      icon: <Snowflake />,
-      disabled: action.busy,
-      onSelect: () => clearCooldown([route]),
-    },
+    cooling && cooldownAction([route]),
     {
       label: '复制',
       icon: <Copy />,
@@ -392,8 +393,26 @@ export default function RoutesPage() {
     if (batchStop) return (
       <Button size="xs" variant="ghost" onClick={() => batchStop.abort()}>取消后续批次</Button>
     );
+    const clear = cooldownAction(picked, drop);
+    const download = () => {
+      downloadJson('metapi-routes-selected', picked);
+      toast.success(`已导出 ${picked.length} 条路由`);
+    };
+    const confirm = {
+      title: `删除所选的 ${ids.length} 条路由？`,
+      description: '应用不能再通过它们调用对应的模型。连接和模型不受影响。',
+      confirmLabel: '删除路由',
+    };
+    const removePicked = () => remove(picked, drop);
     return (
       <>
+        {isNarrow && (
+          <RowMenu name="所选路由" items={[
+            clear,
+            { label: '导出', icon: <Download />, onSelect: download },
+            { label: '删除', icon: <Trash2 />, disabled: action.busy, confirm, onSelect: removePicked },
+          ]} />
+        )}
         <Button size="xs" variant="ghost" onClick={() => setEnabled(true)}>
           启用
         </Button>
@@ -427,30 +446,15 @@ export default function RoutesPage() {
             ))}
           </DropdownMenuContent>
         </DropdownMenu>
-        <Button size="xs" variant="ghost" disabled={action.busy} onClick={() => clearCooldown(picked, drop)}>
-          清除冷却
-        </Button>
-        <Button
-          size="xs"
-          variant="ghost"
-          onClick={() => {
-            downloadJson('metapi-routes-selected', picked);
-            toast.success(`已导出 ${picked.length} 条路由`);
-          }}
-        >
-          导出
-        </Button>
-        <ConfirmButton
-          size="xs"
-          variant="ghost"
-          disabled={action.busy}
-          title={`删除所选的 ${ids.length} 条路由？`}
-          description="应用不能再通过它们调用对应的模型。连接和模型不受影响。"
-          confirmLabel="删除路由"
-          onConfirm={() => remove(picked, drop)}
-        >
-          删除
-        </ConfirmButton>
+        {!isNarrow && (
+          <>
+            <Button size="xs" variant="ghost" disabled={clear.disabled} onClick={clear.onSelect}>{clear.label}</Button>
+            <Button size="xs" variant="ghost" onClick={download}>导出</Button>
+            <ConfirmButton size="xs" variant="ghost" disabled={action.busy} {...confirm} onConfirm={removePicked}>
+              删除
+            </ConfirmButton>
+          </>
+        )}
       </>
     );
   };
