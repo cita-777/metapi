@@ -18,18 +18,15 @@ async function clearCooldown(tx: RouteTx, routeId: number) {
     : [route.id];
 
   const { routeChannels, accounts, tokenRoutes, oauthRouteUnitMembers } = schema;
+  // 请求结算先锁一条通道，再锁账号。批量清除若联表锁住账号，就可能与尚未锁定的下一条通道互相等待。
   const channels = await forUpdate(tx.select({
     id: routeChannels.id, routeId: routeChannels.routeId, accountId: routeChannels.accountId,
-    oauthRouteUnitId: routeChannels.oauthRouteUnitId, siteId: accounts.siteId,
-    sourceModel: routeChannels.sourceModel, routeModelPattern: tokenRoutes.modelPattern,
+    oauthRouteUnitId: routeChannels.oauthRouteUnitId,
   }).from(routeChannels)
-    .innerJoin(accounts, eq(routeChannels.accountId, accounts.id))
-    .innerJoin(tokenRoutes, eq(routeChannels.routeId, tokenRoutes.id))
     .where(inArray(routeChannels.routeId, sourceIds))
     .orderBy(routeChannels.id)).all();
-  if (channels.length) {
-    await tx.update(routeChannels).set(reset).where(inArray(routeChannels.id, channels.map(row => row.id))).run();
-  }
+  const selected = inArray(routeChannels.id, channels.map(row => row.id));
+  if (channels.length) await tx.update(routeChannels).set(reset).where(selected).run();
 
   // 同一池的成员冷却在所有引用路由间共享。只让这些路由的快照失效，保留其他通道的失败记录。
   const affected = new Set(channels.map(row => row.routeId));
@@ -44,15 +41,21 @@ async function clearCooldown(tx: RouteTx, routeId: number) {
   for (const id of await dependentGroupIds(tx, [...affected])) affected.add(id);
   affected.add(routeId);
   await invalidateRouteSnapshotsInTransaction(tx, [...affected]);
-  return channels;
+  const healthRows = channels.length ? await tx.select({
+    siteId: accounts.siteId, sourceModel: routeChannels.sourceModel, routeModelPattern: tokenRoutes.modelPattern,
+  }).from(routeChannels)
+    .innerJoin(accounts, eq(routeChannels.accountId, accounts.id))
+    .innerJoin(tokenRoutes, eq(routeChannels.routeId, tokenRoutes.id))
+    .where(selected).all() : [];
+  return { clearedChannels: channels.length, healthRows };
 }
 
 export async function clearRouteCooldown(routeId: number) {
   if (!fitsRouteLookup(routeId)) return null;
   await ensureSiteRuntimeHealthStateLoaded();
-  const channels = await withPatternRouteMutation(() => db.transaction((tx: RouteTx) => clearCooldown(tx, routeId)));
-  if (!channels) return null;
+  const result = await withPatternRouteMutation(() => db.transaction((tx: RouteTx) => clearCooldown(tx, routeId)));
+  if (!result) return null;
   invalidateTokenRouterCache();
-  await clearRuntimeHealthStatesForChannels(channels);
-  return { clearedChannels: channels.length };
+  await clearRuntimeHealthStatesForChannels(result.healthRows);
+  return { clearedChannels: result.clearedChannels };
 }
