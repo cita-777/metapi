@@ -1909,10 +1909,11 @@ describe('chat proxy stream behavior', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject(clientPost('responsesTextStream', 'gpt-5.2'));
+    const request = clientPost('responsesTextStream', 'gpt-5.2');
+    delete request.headers.accept;
+    const response = await app.inject(request);
 
     expect(response.statusCode).toBe(200);
-
     const { headers } = postedJson();
     expect(headers.accept).toBe('text/event-stream');
   });
