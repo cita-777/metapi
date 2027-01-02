@@ -86,27 +86,18 @@
       "id": "proxy-chat",
       "title": "POST /v1/chat/completions returns 200 and usage",
       "tags": ["proxy", "billing"],
-      "method": "POST",
-      "path": "/v1/chat/completions",
+      "sample": "chat",
+      "model": "mock-chat",
       "auth": "proxy",
-      "body": {
-        "model": "mock-chat",
-        "messages": [{ "role": "user", "content": "ping" }]
-      },
       "expect": { "status": 200, "chatUsage": { "prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4 } }
     },
     {
       "id": "proxy-stream",
       "title": "Streaming chat returns SSE chunks with text and a completion marker",
       "tags": ["proxy", "stream"],
-      "method": "POST",
-      "path": "/v1/chat/completions",
+      "sample": "chatStream",
+      "model": "mock-chat",
       "auth": "proxy",
-      "body": {
-        "model": "mock-chat",
-        "stream": true,
-        "messages": [{ "role": "user", "content": "ping" }]
-      },
       "expect": { "status": 200, "chatStream": { "content": "ok mock-chat" } }
     },
     {
@@ -115,13 +106,9 @@
       "tags": ["billing", "proxy"],
       "steps": [
         {
-          "method": "POST",
-          "path": "/v1/chat/completions",
+          "sample": "chat",
+          "model": "mock-chat",
           "auth": "proxy",
-          "body": {
-            "model": "mock-chat",
-            "messages": [{ "role": "user", "content": "ping" }]
-          },
           "expect": { "status": 200, "chatUsage": { "prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4 } }
         },
         {
@@ -149,10 +136,9 @@
       "id": "proxy-responses",
       "title": "POST /v1/responses returns text and usage",
       "tags": ["proxy", "billing"],
-      "method": "POST",
-      "path": "/v1/responses",
+      "sample": "responses",
+      "model": "mock-chat",
       "auth": "proxy",
-      "body": { "model": "mock-chat", "input": "ping" },
       "expect": {
         "status": 200,
         "bodyIncludes": "ok mock-chat",
@@ -165,10 +151,9 @@
       "tags": ["proxy", "stream", "billing"],
       "steps": [
         {
-          "method": "POST",
-          "path": "/v1/responses",
+          "sample": "responsesStream",
+          "model": "mock-chat",
           "auth": "proxy",
-          "body": { "model": "mock-chat", "input": "ping", "stream": true },
           "expect": { "status": 200, "bodyIncludes": "\"type\":\"response.completed\"" }
         },
         {
@@ -196,14 +181,9 @@
       "id": "proxy-messages",
       "title": "POST /v1/messages returns text and usage",
       "tags": ["proxy", "billing"],
-      "method": "POST",
-      "path": "/v1/messages",
+      "sample": "messages",
+      "model": "mock-chat",
       "auth": "proxy",
-      "body": {
-        "model": "mock-chat",
-        "max_tokens": 16,
-        "messages": [{ "role": "user", "content": "ping" }]
-      },
       "expect": {
         "status": 200,
         "bodyIncludes": "ok mock-chat",
@@ -216,15 +196,9 @@
       "tags": ["proxy", "stream", "billing"],
       "steps": [
         {
-          "method": "POST",
-          "path": "/v1/messages",
+          "sample": "messagesStream",
+          "model": "mock-chat",
           "auth": "proxy",
-          "body": {
-            "model": "mock-chat",
-            "max_tokens": 16,
-            "stream": true,
-            "messages": [{ "role": "user", "content": "ping" }]
-          },
           "expect": { "status": 200, "bodyIncludes": "\"type\":\"message_stop\"" }
         },
         {
@@ -254,10 +228,9 @@
       "tags": ["proxy", "billing"],
       "steps": [
         {
-          "method": "POST",
-          "path": "/v1beta/models/mock-chat:generateContent",
+          "sample": "gemini",
+          "model": "mock-chat",
           "auth": "proxy",
-          "body": { "contents": [{ "role": "user", "parts": [{ "text": "ping" }] }] },
           "expect": { "status": 200, "bodyIncludes": "ok mock-chat" }
         },
         {
@@ -287,10 +260,9 @@
       "tags": ["proxy", "stream", "billing"],
       "steps": [
         {
-          "method": "POST",
-          "path": "/v1beta/models/mock-chat:streamGenerateContent?alt=sse",
+          "sample": "geminiStream",
+          "model": "mock-chat",
           "auth": "proxy",
-          "body": { "contents": [{ "role": "user", "parts": [{ "text": "ping" }] }] },
           "expect": { "status": 200, "bodyIncludes": "\"finishReason\":\"STOP\"" }
         },
         {
@@ -320,13 +292,9 @@
       "tags": ["proxy"],
       "steps": [
         {
-          "method": "POST",
-          "path": "/v1/chat/completions",
+          "sample": "chat",
+          "model": "mock-503-fallback-404",
           "auth": "proxy",
-          "body": {
-            "model": "mock-503-fallback-404",
-            "messages": [{ "role": "user", "content": "ping" }]
-          },
           "expect": {
             "status": 503,
             "bodyIncludes": "当前分组上游负载已饱和"
@@ -356,13 +324,9 @@
       "tags": ["proxy", "billing"],
       "steps": [
         {
-          "method": "POST",
-          "path": "/v1/chat/completions",
+          "sample": "chat",
+          "model": "missing-model-no-channel",
           "auth": "proxy",
-          "body": {
-            "model": "missing-model-no-channel",
-            "messages": [{ "role": "user", "content": "ping" }]
-          },
           "expect": {
             "status": 503,
             "bodyIncludes": "No available channels for this model"

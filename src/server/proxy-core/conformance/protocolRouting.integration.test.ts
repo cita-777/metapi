@@ -1,3 +1,5 @@
+import { ensureMultipartBufferParser } from '../../services/multipart.js';
+import { clientRequest, responsePreview, responseTurn, sendClient, toolHistory } from '../../../../test/fixtures/clients/index.mjs';
 import {
   downstreamFormats, responseText, streamedText, useProxyConformance, type ChannelSpec, type DownstreamFormat,
 } from '../../test-fixtures/proxyConformance.js';
@@ -116,7 +118,7 @@ it('缺省和恢复默认时选路和请求字节相同，非法值不会改动�
     expect(response.status, await response.text()).toBe(200);
   };
   await send();
-  expect(bodies[0]).toBe('{"model":"first","stream":false,"messages":[{"role":"user","content":[{"type":"text","text":"ping","cache_control":{"type":"ephemeral"}}]}],"max_tokens":32}');
+  expect(bodies[0]).toBe('{"model":"first","stream":false,"messages":[{"role":"user","content":[{"type":"text","text":"Reply only OK","cache_control":{"type":"ephemeral"}}]}],"max_tokens":16}');
   await saveMode('strict');
   expect((await putMode('other')).status).toBe(400);
   const view = await fetch(adminUrl + '/api/trpc/settings.read');
@@ -217,7 +219,7 @@ it('WebSocket 指定通道预热只预览，不推进轮询或写入粘性绑定
   try {
     await waitForResponseSocketOpen(socket);
     const events = waitForSocketMessages(socket, 2);
-    socket.send(JSON.stringify({ type: 'response.create', model, generate: false, input: [] }));
+    socket.send(JSON.stringify(responsePreview(model)));
     expect((await events).map(event => event.type)).toEqual(['response.created', 'response.completed']);
     expect(await db.select().from(schema.routeChannels).all()).toMatchObject([
       { lastSelectedAt: null, lastUsedAt: null }, { lastSelectedAt: null, lastUsedAt: null },
@@ -257,7 +259,7 @@ async function setupPreservation(model: string, preserveOriginalContent: boolean
 it.each(['default', 'prefer', 'strict'] as const)('%s 开启保留原文时只对同协议请求保留字节', async (mode) => {
   await saveMode(mode);
   const { key, channelIds, logs, native, nativeBodies } = await setupPreservation('native', true);
-  const body = ' \n{ "model": "native", "messages": [{ "role": "user", "content": "ping" }], "max_tokens": 32 }\n';
+  const body = ' \n' + JSON.stringify(clientRequest('chat', 'native').body, null, 2) + '\n';
   const send = (id: number) => fetch(harness.address + '/v1/chat/completions', {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key.key, ...forcedHeaders(id) }, body,
   });
@@ -272,7 +274,7 @@ it.each(['default', 'prefer', 'strict'] as const)('%s 开启保留原文时只�
   } else {
     expect(upstream.requests).toMatchObject([{ path: paths.messages }]);
     expect(JSON.parse(bodies[0])).toMatchObject({
-      model: 'backup', messages: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }],
+      model: 'backup', messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply only OK' }] }],
     });
   }
   expect((await logs()).map((entry) => parseProxyLogMetadata(entry.errorMessage!).protocol?.dispatches?.[0]?.requestBody))
@@ -284,7 +286,7 @@ it.each([
 ] as const)('%s 选中 Gemini 原生通道后按站点开关转发请求（保留原文=%s）', async (mode, preserveOriginalContent) => {
   await saveMode(mode);
   const { key, channelIds, logs, native, nativeBodies } = await setupPreservation('native', preserveOriginalContent);
-  const contents = [{ role: 'user', parts: [{ text: '测试' }] }];
+  const { contents } = clientRequest('gemini', 'native').body;
   const body = ' \n{ "extension": 1e0, "contents": ' + JSON.stringify(contents) + ' }\n';
   const response = await fetch(harness.address + paths.gemini, {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key.key }, body,
@@ -304,7 +306,7 @@ it('优先同协议时首站原样发送，换到异协议通道后转换正文�
   await saveMode('prefer');
   withConfig({ disableCrossProtocolFallback: true });
   const { key, channelIds, logs, native, nativeBodies } = await setupPreservation('mock-500', true);
-  const body = ' \n{ "model": "mock-500", "messages": [{ "role": "user", "content": "ping" }], "max_tokens": 32 }\n';
+  const body = ' \n' + JSON.stringify(clientRequest('chat', 'mock-500').body, null, 2) + '\n';
   const response = await fetch(harness.address + '/v1/chat/completions', {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key.key }, body,
   });
@@ -313,7 +315,7 @@ it('优先同协议时首站原样发送，换到异协议通道后转换正文�
   expect(nativeBodies).toEqual([body]);
   expect(upstream.requests).toMatchObject([{ path: paths.messages, status: 200 }]);
   expect(JSON.parse(bodies[0])).toMatchObject({
-    model: 'backup', messages: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }],
+    model: 'backup', messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply only OK' }] }],
   });
   const entries = await logs();
   expect(entries).toMatchObject([
@@ -517,7 +519,7 @@ it.each([
   try {
     await waitForResponseSocketOpen(socket);
     const received = once(socket, 'message');
-    socket.send(JSON.stringify({ type: 'response.create', model, generate, input: [{ role: 'user', content: 'ping' }] }));
+    socket.send(JSON.stringify({ ...responseTurn(model, 'ping'), generate }));
     const [message] = await received;
     expect(JSON.parse(message.toString())).toMatchObject({
       type: 'error', status: 503,
@@ -537,16 +539,15 @@ it.each([
 });
 
 it.each([
-  ['messages', '/v1/messages/count_tokens'], ['gemini', '/v1beta/models/MODEL:countTokens'],
-  ['responses', '/v1/responses/compact'],
-] as const)('严格模式下 %s 的附属动作沿用所属协议', async (format, path) => {
+  ['messages', 'countMessages'], ['gemini', 'countGemini'], ['responses', 'compact'],
+] as const)('严格模式下 %s 的附属动作沿用所属协议', async (format, name) => {
   withConfig({ protocolRoutingMode: 'strict' });
   for (const forced of [false, true]) {
     const { model, key, channelIds } = await setup(format, forced ? 'mixed' : 'unknown');
-    const response = await fetch(harness.address + path.replace('MODEL', model), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key.key, ...(forced ? forcedHeaders(channelIds[0]) : {}) },
-      body: JSON.stringify({ model, input: 'ping', messages: [{ role: 'user', content: 'ping' }], contents: [] }),
+    const { method, headers, path, body } = clientRequest(name, model, key.key);
+    const response = await fetch(harness.address + path, {
+      method, headers: { ...headers, ...(forced ? forcedHeaders(channelIds[0]) : {}) },
+      body: JSON.stringify(body),
     });
     expect(response.status, await response.clone().text()).toBe(503);
     expect((await response.json()).error.message).toBe(forced ? strictChannelError(channelIds[0], format)
@@ -891,6 +892,7 @@ it.each(['embeddings', 'images/generations', 'search', 'videos', 'completions'])
   onTestFinished(() => readMode.mockRestore());
   withConfig({ proxyMaxChannelAttempts: 1 });
   const app = Fastify({ forceCloseConnections: true });
+  ensureMultipartBufferParser(app);
   const requests: string[] = [];
   app.post('/*', async (request, reply) => {
     requests.push(request.url);
@@ -898,12 +900,11 @@ it.each(['embeddings', 'images/generations', 'search', 'videos', 'completions'])
   });
   try {
     const url = await app.listen({ host: '127.0.0.1', port: 0 });
-    const { model, key } = await harness.fixture('new-api', [{ url, sourceModel: 'actual' }]);
-    const response = await fetch(harness.address + '/v1/' + path, {
-      method: 'POST', headers: { authorization: 'Bearer ' + key.key, 'content-type': 'application/json' },
-      body: JSON.stringify({ model, input: 'test', query: 'test', prompt: 'test' }),
-    });
-    await response.text();
+    const { model, key } = await harness.fixture('new-api', [{ url, sourceModel: 'actual' }],
+      path === 'search' ? '__search' : undefined);
+    const sample = clientRequest(path === 'images/generations' ? 'images' : path, model, key.key);
+    const response = await sendClient(harness.address, sample);
+    expect(response.status, await response.text()).toBe(400);
     expect(requests).toEqual(['/v1/' + path]);
     expect(readMode).not.toHaveBeenCalled();
   } finally { await app.close(); }
@@ -912,11 +913,8 @@ it.each(['embeddings', 'images/generations', 'search', 'videos', 'completions'])
 it('Gemini CLI 的生成和计数都按 Gemini 选路', async () => {
   withConfig({ protocolRoutingMode: 'strict' });
   const { model, key } = await setup('gemini', 'converted');
-  for (const action of ['generateContent', 'countTokens']) {
-    const response = await fetch(harness.address + '/v1internal:' + action, {
-      method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key.key },
-      body: JSON.stringify({ model, request: { contents: [{ role: 'user', parts: [{ text: 'ping' }] }] } }),
-    });
+  for (const path of ['/v1internal:generateContent', '/v1internal:streamGenerateContent?alt=sse', '/v1internal:countTokens']) {
+    const response = await sendClient(harness.address, clientRequest(path, model, key.key));
     expect(response.status).toBe(503);
     expect((await response.json()).error.message).toContain('gemini');
   }
@@ -927,13 +925,7 @@ it('严格模式不把含工具历史的 Chat 改发到 Gemini 原生入口', as
   withConfig({ protocolRoutingMode: 'strict' });
   const { model, key } = await setup('chat', 'mixed');
   const response = await harness.send('chat', model, key.key, false, {
-    body: {
-      messages: [
-        { role: 'user', content: 'ping' },
-        { role: 'assistant', content: null, tool_calls: [{ id: 'call', type: 'function', function: { name: 'test', arguments: '{}' } }] },
-        { role: 'tool', tool_call_id: 'call', content: 'ok' },
-      ],
-    },
+    body: toolHistory('chat'),
   });
   expect(response.status, await response.text()).toBe(503);
   expect(upstream.requests).toEqual([]);

@@ -1,10 +1,11 @@
 import { parseEnv } from 'node:util';
+import { clientRequest } from '../../fixtures/clients/index.mjs';
 
 export const protocols = [
-  { name: 'CHAT', platform: 'new-api', path: '/v1/chat/completions', streams: [false, true] },
-  { name: 'RESPONSES', platform: 'openai', path: '/v1/responses', streams: [false] },
-  { name: 'ANTHROPIC', platform: 'claude', path: '/v1/messages', streams: [true] },
-  { name: 'GEMINI', platform: 'gemini', streams: [false] },
+  { name: 'CHAT', platform: 'new-api', sample: 'chat', streams: [false, true] },
+  { name: 'RESPONSES', platform: 'openai', sample: 'responses', streams: [false] },
+  { name: 'ANTHROPIC', platform: 'claude', sample: 'messages', streams: [true] },
+  { name: 'GEMINI', platform: 'gemini', sample: 'geminiLimited', streams: [false] },
 ];
 
 export const HUMAN = 'needs a human';
@@ -45,20 +46,9 @@ export function configuration(name, env, file = {}) {
   return { url: url.href, apiKey, model, loopback };
 }
 
-export function inferenceRequest({ name, path }, model, stream) {
-  const input = 'Reply only OK';
-  const messages = [{ role: 'user', content: input }];
-  const limit = 16;
-  if (name === 'GEMINI') {
-    return {
-      path: `/v1beta/models/${model}:generateContent`,
-      body: { contents: [{ role: 'user', parts: [{ text: input }] }], generationConfig: { maxOutputTokens: limit } },
-    };
-  }
-  if (name === 'RESPONSES') return { path, body: { model, input, max_output_tokens: limit, stream } };
-  const body = { model, messages, max_tokens: limit, stream };
-  if (name === 'CHAT' && stream) body.stream_options = { include_usage: true };
-  return { path, body };
+export function inferenceRequest({ sample }, model, stream, token) {
+  const name = stream ? sample === 'chat' ? 'chatUsage' : sample + 'Stream' : sample;
+  return clientRequest(name, model, token);
 }
 
 // 上游可能在任意字段回显 URL、请求头、编码或截断的 key。正文只保留白名单中的

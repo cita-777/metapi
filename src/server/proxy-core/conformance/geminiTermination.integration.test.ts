@@ -1,3 +1,4 @@
+import { clientRequest } from '../../../../test/fixtures/clients/index.mjs';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { responseText, useProxyConformance } from '../../test-fixtures/proxyConformance.js';
 import { getRequiredRow, parseStoredJson } from '../../test-fixtures/tempDb.js';
@@ -91,14 +92,12 @@ async function readSse(response: Response, onFirstFrame: () => void) {
 }
 
 function request({ model, key }: Fixture, route: 'public' | 'alias' | 'internal' = 'public', stream = true, signal?: AbortSignal) {
-  const action = stream ? 'streamGenerateContent' : 'generateContent';
-  const path = route === 'internal' ? `/v1internal:${action}` :
-    `${route === 'alias' ? '/gemini/v1' : '/v1beta'}/models/${model}:${action}${stream ? '?alt=sse' : ''}`;
-  const body = { contents: [{ role: 'user', parts: [{ text: 'ping' }] }] };
-  return fetch(harness.address + path, {
-    signal, method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key.key },
-    body: JSON.stringify(route === 'internal' ? { model, request: body } : body),
-  });
+  const name = route === 'internal'
+    ? stream ? '/v1internal:streamGenerateContent?alt=sse' : '/v1internal:generateContent'
+    : stream ? 'geminiStream' : 'gemini';
+  const { path, method, headers, body } = clientRequest(name, model, key.key);
+  const target = route === 'alias' ? path.replace('/v1beta/', '/gemini/v1/') : path;
+  return fetch(harness.address + target, { signal, method, headers, body: JSON.stringify(body) });
 }
 
 async function expectKeyCost(created: Fixture, usedCost: number) {
@@ -629,9 +628,9 @@ it.each([false, true])('兼容流未请求 SSE 时只返回已完成的 JSON 序
     usage: chatUsage,
   });
   const created = await fixture((res) => res.writeHead(200, sse).end(raw), 'new-api');
-  const response = await fetch(`${harness.address}/v1beta/models/${created.model}:streamGenerateContent`, {
-    method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': created.key.key },
-    body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'ping' }] }] }),
+  const sample = clientRequest('geminiStream', created.model, created.key.key);
+  const response = await fetch(harness.address + sample.path.split('?')[0], {
+    method: sample.method, headers: sample.headers, body: JSON.stringify(sample.body),
   });
   const payload = await response.json();
   expect(response.status).toBe(finished ? 200 : 502);

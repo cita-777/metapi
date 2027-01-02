@@ -29,19 +29,14 @@ async function findLogs({ base, tokens }, client, signal) {
 
 async function probe(server, protocol, model, stream, signal, mock, previous) {
   const client = 'metapi-live-' + randomUUID();
-  const { path, body } = inferenceRequest(protocol, model, stream);
+  const { method, headers, path, body } = inferenceRequest(protocol, model, stream, server.tokens.PROXY_TOKEN);
   const before = mock?.requests.length;
   const row = { name: protocol.name, stream };
   let reason = '代理请求失败或超时';
   try {
     const response = await fetch(server.base + path, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
-      headers: {
-        authorization: 'Bearer ' + server.tokens.PROXY_TOKEN,
-        'content-type': 'application/json',
-        'x-openai-client-user-agent': client,
-        ...(protocol.name === 'ANTHROPIC' && { 'anthropic-version': '2023-06-01' }),
-      },
+      method, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+      headers: { ...headers, 'x-openai-client-user-agent': client },
       body: JSON.stringify(body),
     });
     row.status = response.status;

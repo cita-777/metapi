@@ -1,3 +1,4 @@
+import { clientRequest, sendClient } from '../clients/index.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -41,11 +42,7 @@ it('waits the configured delay between mock-slow frames', async () => {
   const slow = await startMockUpstream({ delayMs });
   try {
     const started = performance.now();
-    const response = await fetch(slow.url + '/v1/chat/completions', {
-      method: 'POST',
-      headers: { authorization: 'Bearer fake', 'content-type': 'application/json' },
-      body: JSON.stringify({ model: 'mock-slow', stream: true }),
-    });
+    const response = await sendClient(slow.url, clientRequest('chatStream', 'mock-slow', 'fake'));
     const frames = (await response.text()).trimEnd().split('\n\n');
     expect(frames.at(-1)).toBe('data: [DONE]');
     expect(performance.now() - started).toBeGreaterThanOrEqual((frames.length - 1) * (delayMs - 2));
@@ -54,17 +51,9 @@ it('waits the configured delay between mock-slow frames', async () => {
   }
 });
 
-describe.each(['chat/completions', 'responses', 'messages', 'gemini'])('%s', (protocol) => {
+describe.each(['chat', 'responses', 'messages', 'gemini'])('%s', (protocol) => {
   function send(model: string, stream: boolean, token = 'fixture-secret') {
-    const path = protocol === 'gemini'
-      ? `/v1beta/models/${model}:${stream ? 'streamGenerateContent?alt=sse&' : 'generateContent?'}key=${token}`
-      : '/v1/' + protocol;
-    const headers = new Headers({ 'content-type': 'application/json' });
-    if (token && protocol !== 'gemini') {
-      if (protocol === 'messages') headers.set('x-api-key', token);
-      else headers.set('authorization', 'Bearer ' + token);
-    }
-    return fetch(server.url + path, { method: 'POST', headers, body: JSON.stringify({ model, stream }) });
+    return sendClient(server.url, clientRequest(stream ? protocol + 'Stream' : protocol, model, token));
   }
 
   it('returns model-specific content and framed usage', async () => {
@@ -144,7 +133,7 @@ describe.each(['chat/completions', 'responses', 'messages', 'gemini'])('%s', (pr
 });
 
 describe('replay mode', () => {
-  const ask = (stream: boolean) => ({ model: 'cassette-chat', stream, messages: [{ role: 'user', content: 'x' }] });
+  const ask = (stream: boolean) => clientRequest(stream ? 'chatStream' : 'chat', 'cassette-chat').body;
   const cassette = redactExchanges([
     {
       request: { method: 'POST', path: '/v1/chat/completions', query: {}, headers: {}, body: ask(true) },
