@@ -60,6 +60,33 @@ it('工作台与聚合不加载服务端或数据库，聚合独立于界面，�
   expect([...transports]).toEqual([api]);
 });
 
+function mayReferenceBrowser(file: string, code: string, names: string[]) {
+  function visit(node: ts.Node): boolean {
+    if (ts.isIdentifier(node) || ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) {
+      if (!names.includes(node.text)) return false;
+      const property = node.parent;
+      if (!ts.isPropertyAssignment(property)) return true;
+      // 客户端的 fetch 回调只定义方法，解构赋值中的 fetch 则可能绑定浏览器函数。
+      if (property.name === node) return !ts.isArrowFunction(property.initializer);
+      // 普通字典的字符串值会被拓宽。冻结、断言与模板中的键仍交给类型检查器。
+      const object = property.parent;
+      return ts.isIdentifier(node) || !ts.isVariableDeclaration(object.parent);
+    }
+    return ts.forEachChild(node, visit) || false;
+  }
+  return visit(ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true));
+}
+
+it('间接使用的浏览器名称也会进入符号检查', () => {
+  for (const source of [
+    'let send; ({ fetch: send } = window); send("/")',
+    'const keys = Object.freeze({ request: "fetch" }); globalThis[keys.request]("/")',
+    'globalThis[`fetch${""}`]("/")',
+  ]) {
+    expect(mayReferenceBrowser('page.ts', source, ['fetch']), source).toBe(true);
+  }
+});
+
 it('聚合不访问浏览器，页面通过会话传输请求，不在浏览器存业务数据，兼容局域网 HTTP', () => {
   const scripts = [...reachable].filter(file => /\.[cm]?[jt]sx?$/.test(file));
   const requestNames = ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource'];
@@ -75,17 +102,7 @@ it('聚合不访问浏览器，页面通过会话传输请求，不在浏览器�
       ...(aggregation.has(file) ? globals : []),
     ];
     if (!names.some(name => code.includes(name))) return false;
-    function references(node: ts.Node): boolean {
-      if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) {
-        if (!names.includes(node.text)) return false;
-        // 普通对象的字段名与文案都不是访问。保留 as const 中可用作计算属性的字面量。
-        if (!ts.isPropertyAssignment(node.parent)) return true;
-        return node.parent.initializer === node && (ts.isIdentifier(node)
-          || !!ts.findAncestor(node, n => ts.isAsExpression(n) || ts.isSatisfiesExpression(n)));
-      }
-      return ts.forEachChild(node, references) || false;
-    }
-    return references(ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true));
+    return mayReferenceBrowser(file, code, names);
   }));
   if (!candidates.size) return;
   // 保留可达模块间的别名。独立打包的 JS 文件也不应互相覆盖全局声明。
