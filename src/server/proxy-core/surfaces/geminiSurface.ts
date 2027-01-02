@@ -705,7 +705,9 @@ export async function geminiProxyRoute(app: FastifyInstance) {
               captureUsage();
               if (!metering.upstreamUsagePresent) metering = captureProxyUsage(payload);
             }
-            replayable = !metering.upstreamUsagePresent && !state.completion.candidates.size && !state.completion.blocked
+            // 账户执行器读到半截容量错误时只保留状态，不能按空正文再换一个通道。
+            replayable = (!isInternalGemini || !!upstream.body)
+              && !metering.upstreamUsagePresent && !state.completion.candidates.size && !state.completion.blocked
               && !state.completion.malformed;
             // Sub2API 的其他分组在转发前就拒绝 Gemini 路径，仍可能支持 Chat 或 Messages。
             const groupMismatch = lastStatus === 400 && normalizePlatformAlias(selected.site.platform) === 'sub2api'

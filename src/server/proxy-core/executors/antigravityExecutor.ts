@@ -265,7 +265,7 @@ export const antigravityExecutor: RuntimeExecutor = {
         }
         const error = await materializeErrorResponse(response);
         lastResponse = error.response;
-        if (!canRetryCapacity(error.text)) return lastResponse;
+        if (error.text === null || !canRetryCapacity(error.text)) return lastResponse;
 
         if (response.status === 429) {
           retryReason = 'capacity';

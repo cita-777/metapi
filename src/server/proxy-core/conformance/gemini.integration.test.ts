@@ -527,6 +527,26 @@ it.each(['json', 'sse'])('Antigravity 容量错误带有用量时不再派发（
   expect(await created.logs()).toMatchObject([{ status: 'failed', totalTokens: 4 }]);
 });
 
+it.each([429, 503])('Antigravity %s 错误正文中断时保留状态且不切换地址或通道', async status => {
+  const { db, schema } = await import('../../db/index.js');
+  const { body, path } = agy;
+  const { model, project } = body;
+  const channel = { url, sourceModel: model, preserveOriginalContent: true };
+  const created = await harness.fixture('antigravity', [channel, { ...channel, url: url + '/backup' }], model);
+  await db.update(schema.accounts).set({ oauthProvider: 'antigravity', oauthProjectId: project }).run();
+  const { Response } = await vi.importActual<typeof import('undici')>('undici');
+  fetchMock.mockResolvedValueOnce(new Response(new ReadableStream({
+    start(controller) { controller.error(new Error('connection closed')); },
+  }), { status, headers: { 'content-encoding': 'gzip', 'content-length': '120' } }));
+  seen.length = 0;
+  replyBody = internalResult;
+  const response = await post(path, created.key.key, body);
+  expect(await response.text()).toBe('');
+  expect(response.status).toBe(status);
+  expect(seen).toHaveLength(0);
+  expect(await created.logs()).toMatchObject([{ status: 'failed', httpStatus: status, totalTokens: null }]);
+});
+
 it('Antigravity 计数按路由模型重建内层请求', async () => {
   const { model, project, request: { contents } } = agy.body;
   const created = await agyFixture();

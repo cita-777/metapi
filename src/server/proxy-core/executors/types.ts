@@ -293,7 +293,11 @@ export function getRuntimeResponseReader(
 }
 
 export async function materializeErrorResponse(response: RuntimeResponse) {
-  const text = await readRuntimeResponseText(response, { strict: true });
+  const text = await readRuntimeResponseText(response, { strict: true }).catch(() => {
+    throwIfRequestTerminated();
+    // 保留已收到的错误状态。没有完整正文时不能把它当作明确拒绝的空字符串重发。
+    return null;
+  });
   const headers = new Headers(response.headers);
   headers.delete('content-encoding');
   headers.delete('content-length');
