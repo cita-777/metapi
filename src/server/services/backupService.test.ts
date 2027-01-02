@@ -290,18 +290,30 @@ describe('backupService', () => {
     expect(JSON.stringify(result)).not.toContain('private-backup-value');
   });
 
-  it('OAuth 缺少账号标识时，仅凭相同站点和提供方不能继承另一成员的冷却', async () => {
-    await db.insert(schema.sites).values({ id: 1, name: 'pool', platform: 'codex', url: origin }).run();
-    await db.insert(schema.accounts).values({ id: 1, siteId: 1, accessToken: 'first', oauthProvider: 'codex' }).run();
-    await db.insert(schema.oauthRouteUnits).values({ id: 7, name: 'pool', siteId: 1, provider: 'codex' }).run();
+  it('OAuth 缺少账号标识时，保留同一授权刷新后的历史，不把账单和冷却转给替换账号', async () => {
+    await db.insert(schema.sites).values({ id: 1, name: 'pool', platform: 'claude', url: origin }).run();
+    await db.insert(schema.accounts).values({
+      id: 1, siteId: 1, accessToken: 'first', oauthProvider: 'claude',
+      extraConfig: JSON.stringify({ oauth: { provider: 'claude', refreshToken: 'same-grant' } }),
+    }).run();
+    await db.insert(schema.oauthRouteUnits).values({ id: 7, name: 'pool', siteId: 1, provider: 'claude' }).run();
     const cooldownUntil = '2099-01-01T00:00:00.000Z';
     await db.insert(schema.oauthRouteUnitMembers).values({ unitId: 7, accountId: 1, cooldownUntil }).run();
+    await db.insert(schema.tokenRoutes).values({ id: 1, modelPattern: 'fixture' }).run();
+    await db.insert(schema.routeChannels).values({ id: 1, routeId: 1, accountId: 1, oauthRouteUnitId: 7 }).run();
     const backup = await backupService.exportBackup('accounts');
     assert('accounts' in backup);
+    await db.update(schema.accounts).set({ accessToken: 'refreshed', balanceUsed: 7 }).run();
+    await db.insert(schema.proxyLogs).values({ accountId: 1, channelId: 1, status: 'success', estimatedCost: 7 }).run();
     await backupService.importBackup(backup);
+    expect(await db.select().from(schema.proxyLogs).get()).toMatchObject({ accountId: 1, channelId: 1, estimatedCost: 7 });
+    expect((await db.select().from(schema.accounts).get())?.balanceUsed).toBe(7);
     expect((await db.select().from(schema.oauthRouteUnitMembers).get())?.cooldownUntil).toBe(cooldownUntil);
     backup.accounts.accounts[0].accessToken = 'second';
+    backup.accounts.accounts[0].extraConfig = JSON.stringify({ oauth: { provider: 'claude', refreshToken: 'other-grant' } });
     await backupService.importBackup(backup);
+    expect(await db.select().from(schema.proxyLogs).get()).toMatchObject({ accountId: null, channelId: null, estimatedCost: 7 });
+    expect((await db.select().from(schema.accounts).get())?.balanceUsed).toBe(0);
     expect((await db.select().from(schema.oauthRouteUnitMembers).get())?.cooldownUntil).toBeNull();
   });
 

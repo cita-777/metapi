@@ -293,8 +293,10 @@ function normalizeLegacyQuota(raw: unknown): number {
   return value;
 }
 
-function resolveImportedOauthColumns(row: Pick<AccountRow, 'oauthProvider' | 'oauthAccountKey' | 'oauthProjectId' | 'extraConfig'>) {
-  const oauth = getOauthInfoFromAccount(row);
+function resolveImportedOauthColumns(
+  row: Pick<AccountRow, 'oauthProvider' | 'oauthAccountKey' | 'oauthProjectId' | 'extraConfig'>,
+  oauth = getOauthInfoFromAccount(row),
+) {
   const oauthProvider = row.oauthProvider || oauth?.provider || null;
   const oauthAccountKey = row.oauthAccountKey || oauth?.accountKey || oauth?.accountId || null;
   const oauthProjectId = row.oauthProjectId || oauth?.projectId || null;
@@ -352,40 +354,25 @@ function buildAccountIdentityKeys(accounts: BackupAccountRow[], siteKeyById: Map
   return uniqueIdentityKeys(accounts, (row) => {
     const siteKey = siteKeyById.get(row.siteId);
     if (!siteKey) return undefined;
-    return buildAccountIdentityKey({ ...row, ...resolveImportedOauthColumns(row), siteKey });
+    const oauth = getOauthInfoFromAccount(row);
+    const columns = resolveImportedOauthColumns(row, oauth);
+    const provider = asString(columns.oauthProvider).toLowerCase();
+    const account = asString(columns.oauthAccountKey);
+    const project = asString(columns.oauthProjectId);
+    const api = asString(row.apiToken);
+    const access = asString(row.accessToken);
+    if (provider || account || project) {
+      // 访问令牌会刷新。缺少上游账号标识时仍可核对同一授权，单凭站点、提供方和项目无法排除换号。
+      const scope = ['oauth', siteKey, provider, project];
+      if (account) return JSON.stringify([...scope, 'account', account]);
+      if (oauth?.refreshToken) return JSON.stringify([...scope, 'grant', oauth.refreshToken]);
+      if (!api && !access) return undefined;
+      return JSON.stringify([...scope, 'session', api, access]);
+    }
+    if (api) return JSON.stringify(['api', siteKey, api]);
+    if (access) return JSON.stringify(['session', siteKey, access]);
+    return JSON.stringify(['user', siteKey, asString(row.username)]);
   });
-}
-
-function buildAccountIdentityKey(input: {
-  siteKey: string;
-  username?: string | null;
-  accessToken?: string | null;
-  apiToken?: string | null;
-  oauthProvider?: string | null;
-  oauthAccountKey?: string | null;
-  oauthProjectId?: string | null;
-}): string | undefined {
-  const oauthProvider = asString(input.oauthProvider).toLowerCase();
-  const oauthAccountKey = asString(input.oauthAccountKey);
-  const oauthProjectId = asString(input.oauthProjectId);
-  const apiToken = asString(input.apiToken);
-  const accessToken = asString(input.accessToken);
-  if (oauthProvider || oauthAccountKey || oauthProjectId) {
-    // 旧数据可能只有提供方，没有上游账号标识。此时只有凭据相同才沿用运行记录。
-    if (!oauthAccountKey && !apiToken && !accessToken) return undefined;
-    return JSON.stringify(['oauth', input.siteKey, oauthProvider, oauthProjectId,
-      oauthAccountKey || [apiToken, accessToken]]);
-  }
-
-  if (apiToken) {
-    return `api::${input.siteKey}::${apiToken}`;
-  }
-
-  if (accessToken) {
-    return `session::${input.siteKey}::${accessToken}`;
-  }
-
-  return `user::${input.siteKey}::${asString(input.username)}`;
 }
 
 function buildTokenIdentityKey(row: Pick<AccountTokenRow, 'name' | 'token' | 'tokenGroup' | 'source' | 'isDefault'>, accountKey: string): string {
