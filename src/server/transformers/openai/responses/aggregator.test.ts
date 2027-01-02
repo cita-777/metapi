@@ -226,6 +226,49 @@ describe('serializeConvertedResponsesEvents', () => {
     expect(events.at(-1)).toMatchObject({ response: { output: [{ ...item, input: '{} tail' }] } });
   });
 
+  it.each([
+    { status: 'completed', done: {}, input: '{} tail' },
+    { status: 'incomplete', done: { input: '' }, input: '{} tail' },
+    { status: 'failed', done: { input: '{}' }, input: '{}' },
+    { status: 'completed', done: { input: ' ' }, input: ' ' },
+  ])('原生自定义工具保留输入增量，显式原文优先于已有片段 ($status, $done)', ({ status, done, input }) => {
+    const item = { type: 'custom_tool_call', id: 'ct_one', call_id: 'call_one', name: 'patch', input: '' };
+    const events = aggregateNative([
+      { type: 'response.output_item.added', output_index: 0, item },
+      ...['{}', ' tail'].map(delta => ({ type: 'response.custom_tool_call_input.delta', item_id: item.id, delta })),
+      { type: 'response.custom_tool_call_input.done', item_id: item.id, sequence_number: 5, ...done },
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.' + status, response: { status, output: [item] } },
+    ]);
+    expect(events.slice(3)).toMatchObject([
+      { type: 'response.custom_tool_call_input.done', sequence_number: 5, call_id: item.call_id, input },
+      { type: 'response.output_item.done', item: { ...item, input } },
+      { type: 'response.' + status, response: { status, output: [{ ...item, input }] } },
+    ]);
+  });
+
+  it('推理摘要的完成帧省略文本或只列出部分段落时，保留各段已收到的内容', () => {
+    const item = { type: 'reasoning', id: 'rs_one', summary: [{ type: 'summary_text', text: '' }] };
+    const pos = { item_id: item.id, output_index: 0 };
+    const events = aggregateNative([
+      { type: 'response.reasoning_summary_text.delta', ...pos, summary_index: 0, delta: '第一段' },
+      { type: 'response.reasoning_summary_text.done', ...pos, summary_index: 0 },
+      { type: 'response.reasoning_summary_part.done', ...pos, summary_index: 0, part: item.summary[0] },
+      { type: 'response.reasoning_summary_text.delta', ...pos, summary_index: 1, delta: '第二' },
+      { type: 'response.reasoning_summary_text.done', ...pos, summary_index: 1, text: '第二段' },
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.completed', response: { output: [item] } },
+    ]);
+    const summary = [{ type: 'summary_text', text: '第一段' }, { type: 'summary_text', text: '第二段' }];
+    expect(events.filter(event => event.type === 'response.reasoning_summary_text.done'))
+      .toMatchObject([{ text: '第一段' }, { text: '第二段' }]);
+    expect(events.filter(event => event.type === 'response.reasoning_summary_part.done'))
+      .toMatchObject([{ part: summary[0] }, { part: summary[1] }]);
+    expect(events.at(-2)).toMatchObject({ type: 'response.output_item.done', item: { summary } });
+    expect(completedResponse(events)).toMatchObject({ output: [{ ...item, summary }] });
+    expect(item.summary).toEqual([{ type: 'summary_text', text: '' }]);
+  });
+
   it.each(['arguments.done', 'output_item.done', 'completed'])('原生 %s 的合法空对象替换仅含空白的参数', (source) => {
     const item = { type: 'function_call', id: 'fc_one', call_id: 'call_one', name: 'read', arguments: '{}' };
     const pos = { output_index: 0, item_id: item.id };
@@ -576,6 +619,19 @@ describe('serializeConvertedResponsesEvents', () => {
     expect(events.at(-1)).toMatchObject({ response: { output_text: 'A', output: [
       { id: 'msg_0', content: [{ text: 'A' }] },
     ] } });
+  });
+
+  it('终帧中不同 ID 的消息不能继承已有消息的其他段落', () => {
+    const item = { type: 'message', id: 'msg_b', content: [{ type: 'output_text', text: 'B0' }] };
+    const events = aggregateNative([
+      ...['A0', 'A1'].map((delta, content_index) => ({
+        type: 'response.output_text.delta', output_index: 0, item_id: 'msg_a', content_index, delta,
+      })),
+      { type: 'response.completed', response: { output: [item] } },
+    ]);
+    expect(completedResponse(events)).toMatchObject({ output: [
+      { id: 'msg_a', content: [{ text: 'A0' }, { text: 'A1' }] }, item,
+    ] });
   });
 
   it('稀疏终帧只包含不同正文的新消息时，不覆盖同位置未绑定 ID 的消息', () => {

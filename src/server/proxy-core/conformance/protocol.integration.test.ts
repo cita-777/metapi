@@ -748,6 +748,21 @@ describe('上游流的结束证据与下游事件', () => {
     return result;
   }
 
+  it('非流式 Responses 保留分散在不同帧的输出和计费用量', async () => {
+    const { raw, log } = await replay('responses', 'responses', [
+      { type: 'response.created', response: { id: 'resp_split', usage: { input_tokens: 10 } } },
+      { type: 'response.output_text.delta', delta: text, item_id: 'msg_a', output_index: 0, content_index: 0 },
+      { type: 'response.completed', response: { id: 'resp_split', status: 'completed', output: [], usage: { output_tokens: 2 } } },
+    ], { stream: false });
+    expect(JSON.parse(raw)).toMatchObject({
+      id: 'resp_split', output: [{ content: [{ text }] }], usage: { output_tokens: 2 },
+    });
+    const billed = { promptTokens: 10, completionTokens: 2, totalTokens: 12 };
+    expect(log).toMatchObject({ status: 'success', ...billed });
+    expect(parseStoredJson(log.billingDetails)).toMatchObject({ usage: billed, breakdown: { totalCost: log.estimatedCost } });
+    expect(log.estimatedCost).toBeCloseTo(0.000024, 10);
+  });
+
   const converted = ['chat', 'messages', 'gemini'] as const;
   const rows = [
     ...downstreamFormats.map((source) => ({ downstream: 'chat' as const, source })),
