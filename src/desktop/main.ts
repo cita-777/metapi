@@ -201,15 +201,14 @@ function attachServerLogs(processHandle: ChildProcess) {
   });
 }
 
-async function waitForManagedServerReady(url: string) {
-  await waitForServerReady({
-    url,
-    timeoutMs: 45_000,
-    intervalMs: 250,
-  });
-}
+async function startBackend() {
+  await stopManagedBackend();
+  const externalUrl = resolveExternalServerUrl();
+  if (externalUrl) {
+    serverUrl = externalUrl;
+    return waitForServerReady({ url: `${externalUrl}/api/desktop/health` });
+  }
 
-async function startManagedBackend() {
   ensureDesktopDirs();
   const serverEntryPath = getServerEntryPath();
   const port = resolveDesktopServerPort(process.env);
@@ -240,37 +239,28 @@ async function startManagedBackend() {
   serverProcess = child;
 
   attachServerLogs(child);
+  try {
+    await waitForServerReady({ url: createDesktopHealthUrl(port), child });
+  } catch (error) {
+    await stopManagedBackend();
+    throw error;
+  }
 
   child.once('exit', (code, signal) => {
+    if (serverProcess !== child) return;
     const fatal = isFatalServerExit({ code, signal });
     serverProcess = null;
     if (!fatal || isQuitting || isRestartingBackend) return;
     void handleServerCrash(code);
   });
-
-  await waitForManagedServerReady(createDesktopHealthUrl(port));
-}
-
-async function connectToExternalBackend() {
-  const externalServerUrl = resolveExternalServerUrl();
-  serverUrl = externalServerUrl;
-  await waitForServerReady({
-    url: `${externalServerUrl}/api/desktop/health`,
-    timeoutMs: 45_000,
-    intervalMs: 250,
-  });
 }
 
 async function stopManagedBackend() {
-  if (!serverProcess) return;
+  const current = serverProcess;
+  serverProcess = null;
+  if (!current?.pid || current.exitCode !== null || current.signalCode !== null) return;
 
   await new Promise<void>((resolve) => {
-    const current = serverProcess;
-    if (!current) {
-      resolve();
-      return;
-    }
-
     const timeout = setTimeout(() => {
       current.kill('SIGKILL');
     }, 10_000);
@@ -282,8 +272,6 @@ async function stopManagedBackend() {
 
     current.kill();
   });
-
-  serverProcess = null;
 }
 
 async function handleServerCrash(code: number | null) {
@@ -311,12 +299,7 @@ async function restartBackend() {
   if (isRestartingBackend) return;
   isRestartingBackend = true;
   try {
-    await stopManagedBackend();
-    if (resolveExternalServerUrl()) {
-      await connectToExternalBackend();
-    } else {
-      await startManagedBackend();
-    }
+    await startBackend();
     if (mainWindow) {
       await mainWindow.loadURL(resolveFrontendUrl());
       showMainWindow();
@@ -410,12 +393,7 @@ function setupAutoUpdater() {
 }
 
 async function bootDesktopApp() {
-  if (resolveExternalServerUrl()) {
-    await connectToExternalBackend();
-  } else {
-    await startManagedBackend();
-  }
-
+  await startBackend();
   setupTray();
   await createMainWindow();
   setupAutoUpdater();

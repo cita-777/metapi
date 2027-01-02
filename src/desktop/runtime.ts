@@ -1,3 +1,6 @@
+import type { ChildProcess } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+
 type DesktopServerEnvInput = {
   inheritedEnv?: NodeJS.ProcessEnv;
   userDataDir: string;
@@ -8,7 +11,7 @@ type DesktopServerEnvInput = {
 
 type WaitForServerReadyInput = {
   url: string;
-  fetcher?: (input: string, init?: RequestInit) => Promise<{ ok: boolean }>;
+  child?: ChildProcess;
   timeoutMs?: number;
   intervalMs?: number;
 };
@@ -25,12 +28,6 @@ type DesktopServerWorkingDirInput = {
 };
 
 const DEFAULT_DESKTOP_SERVER_PORT = 4000;
-const DEFAULT_READY_TIMEOUT_MS = 30_000;
-const DEFAULT_READY_INTERVAL_MS = 250;
-
-function delay(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 export function buildDesktopServerEnv(input: DesktopServerEnvInput): NodeJS.ProcessEnv {
   const host = (input.inheritedEnv?.HOST || '0.0.0.0').trim() || '0.0.0.0';
@@ -64,23 +61,39 @@ export function resolveDesktopServerWorkingDir(input: DesktopServerWorkingDirInp
   return input.isPackaged ? input.resourcesPath : input.appPath;
 }
 
-export async function waitForServerReady(input: WaitForServerReadyInput): Promise<void> {
-  const fetcher = input.fetcher || ((url: string, init?: RequestInit) => fetch(url, init));
-  const timeoutMs = input.timeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
-  const intervalMs = input.intervalMs ?? DEFAULT_READY_INTERVAL_MS;
-  const startedAt = Date.now();
-
-  while (Date.now() - startedAt <= timeoutMs) {
-    try {
-      const response = await fetcher(input.url, { method: 'GET' });
-      if (response.ok) return;
-    } catch {
-      // Retry until timeout.
+export async function waitForServerReady({
+  url, child, timeoutMs = 45_000, intervalMs = 250,
+}: WaitForServerReadyInput): Promise<void> {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const fail = (error: Error) => controller.abort(error);
+  const onExit = (code: number | null, reason: NodeJS.Signals | null) => {
+    fail(new Error(`Metapi desktop server exited during startup (${reason ?? code})`));
+  };
+  child?.once('error', fail);
+  child?.once('exit', onExit);
+  const timer = setTimeout(() => fail(new Error('Timed out waiting for metapi desktop server')), timeoutMs);
+  try {
+    for (;;) {
+      try {
+        const response = await fetch(url, { signal, redirect: 'error' });
+        if (response.ok) {
+          if ((await response.json())?.ok === true && !signal.aborted) return;
+        } else {
+          await response.body?.cancel();
+        }
+      } catch {
+        // 后端启动时可能还没有监听，或尚未返回完整的健康检查结果。
+      }
+      await delay(intervalMs, undefined, { signal });
     }
-    await delay(intervalMs);
+  } catch (error) {
+    throw signal.reason ?? error;
+  } finally {
+    clearTimeout(timer);
+    child?.off('error', fail);
+    child?.off('exit', onExit);
   }
-
-  throw new Error('Timed out waiting for metapi desktop server');
 }
 
 export function isFatalServerExit(exitState: ServerExitState): boolean {
