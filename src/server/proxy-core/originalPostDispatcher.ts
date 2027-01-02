@@ -11,7 +11,7 @@ const responseTimeout = 300_000;
 const h2Agent = new http2.Agent({ timeout: connectTimeout });
 h2Agent.on('session', (session: Http2Session) => session.setTimeout(0));
 
-// 单个流慢时保留同连接上的其他流。多条流同时超时也只探测一次，剔除没有收到 FIN/RST 的失联连接。
+// 取消可能来自首字等待或客户端，早于传输层超时。每条连接只探测一次，有应答就保留其他流。
 const checking = new WeakSet<Http2Session>();
 function checkSession(session: Http2Session) {
   if (session.destroyed || session.closed || checking.has(session)) return;
@@ -105,9 +105,7 @@ async function postDirect(
     if (active && 'rstCode' in active) {
       const { session } = active;
       active.close(constants.NGHTTP2_CANCEL);
-      if (session && (error instanceof errors.HeadersTimeoutError || error instanceof errors.BodyTimeoutError)) {
-        checkSession(session);
-      }
+      if (session) checkSession(session);
     } else active?.destroy(error);
   }
   function abort(error = new Error('Request aborted')) {

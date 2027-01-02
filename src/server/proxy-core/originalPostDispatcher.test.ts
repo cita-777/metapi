@@ -15,8 +15,8 @@ it('等待响应头和正文分别计时，单个 HTTP/2 流停顿不影响同�
   const session = connect('http://127.0.0.1:' + address.port);
   const sample = clientRequest('responsesTextStream', 'gpt-4.1');
   const body = JSON.stringify(sample.body);
-  const post = () => send('https://127.0.0.1' + sample.path, {
-    method: 'POST', headers: sample.headers, body, headersTimeout: 40, bodyTimeout: 20,
+  const post = (signal?: AbortSignal) => send('https://127.0.0.1' + sample.path, {
+    method: 'POST', headers: sample.headers, body, signal, headersTimeout: 40, bodyTimeout: 20,
     dispatcher: originalPostDispatcher(undefined, sample.headers, body, Object.keys(sample.headers)),
   });
   const resolve = vi.spyOn(http2.auto, 'resolveProtocol').mockResolvedValue({ alpnProtocol: 'h2' });
@@ -52,14 +52,16 @@ it('等待响应头和正文分别计时，单个 HTTP/2 流停顿不影响同�
     expect(session.destroyed).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
 
-    // 同时停顿且连接不再应答时，只做一次探测，避免下一个请求继续使用失联的连接。
+    // 首字等待或客户端取消早于传输层超时，同样要检查连接。并发取消只探测一次。
     const ping = vi.spyOn(session, 'ping').mockReturnValue(true);
     const fourth = once(server, 'stream');
-    const firstLost = expect(post()).rejects.toMatchObject({ code: 'UND_ERR_HEADERS_TIMEOUT' });
+    const controller = new AbortController();
+    const firstLost = expect(post(controller.signal)).rejects.toThrow('cancelled');
     await fourth;
     const fifth = once(server, 'stream');
-    const secondLost = expect(post()).rejects.toMatchObject({ code: 'UND_ERR_HEADERS_TIMEOUT' });
+    const secondLost = expect(post(controller.signal)).rejects.toThrow('cancelled');
     await fifth;
+    controller.abort(new Error('cancelled'));
     await vi.runAllTimersAsync();
     await Promise.all([firstLost, secondLost]);
     expect(ping).toHaveBeenCalledOnce();
