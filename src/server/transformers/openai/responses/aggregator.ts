@@ -5,9 +5,13 @@ import { asTrimmedString, isRecord, cloneJsonValue } from '../../../shared/value
 import { ensureResponseId } from './responseId.js';
 import { buildResponsesUsage } from '../usage.js';
 import {
-  allocateOutputId, isEmptyArgumentsObject, shouldKeepFunctionArguments, stringifyToolInput,
+  allocateOutputId, stringifyToolInput,
   unboundResponsesTextIndex, type StreamTransformContext,
 } from '../../shared/normalized.js';
+import {
+  applyToolInput, beginToolInput, fillOutputSnapshot, finishFunctionArguments,
+  partDoneMarker, preservePartText, textDoneMarker,
+} from './outputItem.js';
 import type { OpenAiResponsesStreamEvent } from './streamBridge.js';
 
 function cloneRecord(value: unknown): Record<string, unknown> | null {
@@ -35,22 +39,16 @@ type ResponsesUsageSummary = {
   promptTokensIncludeCache?: boolean | null;
 };
 
-const emptyArgumentsPlaceholder = Symbol('responses.function_call.empty_arguments');
 const explicitItemId = Symbol('responses.output_item.explicit_id');
 const explicitCallId = Symbol('responses.output_item.explicit_call_id');
 type OutputIdentity = { itemId?: unknown; callId?: unknown };
 type AggregateOutputItem = Record<string, unknown> & {
-  [emptyArgumentsPlaceholder]?: true;
   [explicitItemId]?: string;
   [explicitCallId]?: string;
 };
 type AggregateOutputMetaCarrier = AggregateOutputItem & { [key: symbol]: true | string | undefined };
 type SparseText = { id: string; index: number; first: number };
 
-const outputTextDoneMarker = Symbol('responses.output_text.done');
-const contentPartDoneMarker = Symbol('responses.content_part.done');
-const reasoningSummaryTextDoneMarker = Symbol('responses.reasoning_summary_text.done');
-const reasoningSummaryPartDoneMarker = Symbol('responses.reasoning_summary_part.done');
 const functionCallArgumentsDoneMarker = Symbol('responses.function_call_arguments.done');
 const customToolInputDoneMarker = Symbol('responses.custom_tool_call_input.done');
 const outputItemDoneMarker = Symbol('responses.output_item.done');
@@ -304,51 +302,6 @@ function serializeReasoningSummaryPartAdded(
   });
 }
 
-function preservePartText(previous: unknown, incoming: AggregateOutputItem) {
-  if (!isRecord(previous) || previous.type !== incoming.type) return;
-  const field = incoming.type === 'refusal' ? 'refusal' : 'text';
-  if (!incoming[field] && previous[field]) incoming[field] = previous[field];
-}
-
-function mergeParts(previous: unknown[], snapshot: unknown, textDone: symbol, partDone: symbol) {
-  if (!Array.isArray(snapshot) || !snapshot.length) return previous;
-  for (const [index, before] of previous.entries()) {
-    const part = snapshot[index];
-    if (!part) snapshot[index] = before;
-    else if (isRecord(before) && isRecord(part)) {
-      preservePartText(before, part);
-      if (hasTerminalMarker(before, textDone)) markTerminalMarker(part, textDone);
-      if (hasTerminalMarker(before, partDone)) markTerminalMarker(part, partDone);
-    }
-  }
-  return snapshot;
-}
-
-function fillSnapshot(current: AggregateOutputItem, snapshot: AggregateOutputItem) {
-  // 新快照可以只列出部分段落。保留缺省的文本和已经发过的结束标记。
-  if (Array.isArray(current.content)) {
-    snapshot.content = mergeParts(current.content, snapshot.content, outputTextDoneMarker, contentPartDoneMarker);
-  }
-  if (Array.isArray(current.summary)) {
-    snapshot.summary = mergeParts(current.summary, snapshot.summary, reasoningSummaryTextDoneMarker, reasoningSummaryPartDoneMarker);
-  }
-  if (current.type === 'custom_tool_call' && (snapshot.input == null || snapshot.input === '') && current.input) {
-    snapshot.input = current.input;
-  }
-  if (current.type === 'function_call' && (
-    shouldKeepFunctionArguments(current.arguments, snapshot.arguments)
-    || (current[emptyArgumentsPlaceholder] && isEmptyArgumentsObject(snapshot.arguments))
-  )) {
-    snapshot.arguments = current.arguments;
-  }
-  if (
-    Array.isArray(current.partial_images)
-    && (!Array.isArray(snapshot.partial_images) || snapshot.partial_images.length <= 0)
-  ) {
-    snapshot.partial_images = current.partial_images;
-  }
-}
-
 function setOutputItem(
   state: OpenAiResponsesAggregateState,
   index: number,
@@ -357,7 +310,7 @@ function setOutputItem(
 ): AggregateOutputItem {
   const current = state.outputItems[index] ?? {};
   const incoming = cloneJsonValue(item);
-  fillSnapshot(current, incoming);
+  fillOutputSnapshot(current, incoming);
   // 浅拷贝保留已绑定的 ID 和项目级结束标记，段落标记随下方的快照合并。
   const next = { ...current, ...incoming };
   // 上游查找别名和已发给客户端的 ID 是两个命名空间。别名可以迟到，外部 ID 必须唯一且稳定。
@@ -368,7 +321,6 @@ function setOutputItem(
     state.unboundTextIndices.delete(index);
     state.unindexedTextIndices.delete(index);
   }
-  if (next[emptyArgumentsPlaceholder] && stringifyToolInput(next.arguments)?.trim()) delete next[emptyArgumentsPlaceholder];
   state.outputItems[index] = next;
   bindOutputIdentity(state, index, next, identity);
   return next;
@@ -670,7 +622,7 @@ function fillTerminalItem(state: OpenAiResponsesAggregateState, item: unknown, p
   const current = slot && state.outputItems[slot.index];
   if (!current) return item;
   const next = cloneJsonValue(item);
-  fillSnapshot(current, next);
+  fillOutputSnapshot(current, next);
   return next;
 }
 
@@ -823,12 +775,6 @@ function flushSparseText(
   return lines;
 }
 
-function finishFunctionArguments(item: AggregateOutputItem) {
-  if (!item[emptyArgumentsPlaceholder]) return;
-  if (!stringifyToolInput(item.arguments)?.trim()) item.arguments = '{}';
-  delete item[emptyArgumentsPlaceholder];
-}
-
 type NativePayload = Record<string, unknown>;
 
 function serializeItemEvent(
@@ -863,11 +809,7 @@ function applyOutputItem(state: OpenAiResponsesAggregateState, type: string, pay
       markTerminalMarker(stored, outputItemDoneMarker);
     }
   }
-  if (!done && stored?.type === 'function_call' && isEmptyArgumentsObject(stored.arguments)) {
-    // 回退值与增量分开，空白不能消耗回退，也不能让失败帧带上完整参数。
-    stored[emptyArgumentsPlaceholder] = true;
-    stored.arguments = '';
-  }
+  if (!done && stored) beginToolInput(stored);
   const lines = done && stored ? buildMissingSubordinateDoneEventsForItem(state, stored, index) : [];
   lines.push(serializeSse(type, {
     ...payload,
@@ -895,7 +837,7 @@ function applyMessageEvent(state: OpenAiResponsesAggregateState, type: string, p
       if (done && !existing) {
         lines.push(serializeContentPartAdded(state, index, asTrimmedString(item.id), contentIndex, part));
       }
-      if (done) markTerminalMarker(part, contentPartDoneMarker);
+      if (done) markTerminalMarker(part, partDoneMarker);
     }
   } else {
     const partType = type.startsWith('response.refusal.') ? 'refusal' : 'output_text';
@@ -908,7 +850,7 @@ function applyMessageEvent(state: OpenAiResponsesAggregateState, type: string, p
     if (done) {
       part[field] = String(payload[field] ?? '') || part[field];
       fields[field] = part[field];
-      if (partType === 'output_text') markTerminalMarker(part, outputTextDoneMarker);
+      if (partType === 'output_text') markTerminalMarker(part, textDoneMarker);
     } else if (typeof payload.delta === 'string') {
       part[field] = String(part[field] ?? '') + payload.delta;
     }
@@ -924,21 +866,8 @@ function applyToolEvent(state: OpenAiResponsesAggregateState, type: string, payl
   const { index, item } = entry;
   const lines = entry.created ? [serializeOutputItemAdded(state, index, item)] : [];
   const done = type.endsWith('.done');
-  if (done) {
-    const value = stringifyToolInput(payload[field]) ?? '';
-    if (custom) {
-      // 自定义输入是原文，空格和 {} 都是有效内容。省略输入时沿用已经发出的片段。
-      item.input = value || item.input;
-      markTerminalMarker(item, customToolInputDoneMarker);
-    } else {
-      if (!shouldKeepFunctionArguments(item.arguments, value)) item.arguments = value;
-      finishFunctionArguments(item);
-      markTerminalMarker(item, functionCallArgumentsDoneMarker);
-    }
-  } else if (typeof payload.delta === 'string' && payload.delta) {
-    item[field] = String(item[field]) + payload.delta;
-    if (!custom && payload.delta.trim()) delete item[emptyArgumentsPlaceholder];
-  }
+  applyToolInput(item, payload, done);
+  if (done) markTerminalMarker(item, custom ? customToolInputDoneMarker : functionCallArgumentsDoneMarker);
   lines.push(serializeItemEvent(type, payload, entry, {
     call_id: asTrimmedString(item.call_id) || payload.call_id,
     ...(done && { [field]: item[field] }),
@@ -963,14 +892,14 @@ function applySummaryEvent(state: OpenAiResponsesAggregateState, type: string, p
   } else if (type === 'response.reasoning_summary_text.done') {
     summary.text = String(payload.text ?? '') || summary.text;
     fields.text = summary.text;
-    markTerminalMarker(summary, reasoningSummaryTextDoneMarker);
+    markTerminalMarker(summary, textDoneMarker);
   } else {
     const part = isRecord(payload.part) ? { ...summary, ...payload.part } : summary;
     preservePartText(summary, part);
     summaryParts[summaryIndex] = part;
     if (type === 'response.reasoning_summary_part.done') {
       fields.part = part;
-      markTerminalMarker(part, reasoningSummaryPartDoneMarker);
+      markTerminalMarker(part, partDoneMarker);
     }
   }
   lines.push(serializeItemEvent(type, payload, entry, fields));
@@ -1153,28 +1082,28 @@ function buildMissingSubordinateDoneEventsForItem(
       if (!isRecord(part)) continue;
       const partType = asTrimmedString(part.type).toLowerCase();
       const text = typeof part.text === 'string' ? part.text : String(part.text ?? '');
-      if ((partType === 'output_text' || partType === 'text') && !hasTerminalMarker(part, outputTextDoneMarker)) {
+      if ((partType === 'output_text' || partType === 'text') && !hasTerminalMarker(part, textDoneMarker)) {
         lines.push(writeEvent(state, 'response.output_text.done', {
           output_index: index,
           item_id: itemId,
           content_index: contentIndex,
           text,
         }));
-        markTerminalMarker(part, outputTextDoneMarker);
+        markTerminalMarker(part, textDoneMarker);
       }
-      if (!state.nativeResponses && partType === 'refusal' && !hasTerminalMarker(part, contentPartDoneMarker)) {
+      if (!state.nativeResponses && partType === 'refusal' && !hasTerminalMarker(part, partDoneMarker)) {
         lines.push(writeEvent(state, 'response.refusal.done', {
           output_index: index, item_id: itemId, content_index: contentIndex, refusal: part.refusal,
         }));
       }
-      if (!hasTerminalMarker(part, contentPartDoneMarker)) {
+      if (!hasTerminalMarker(part, partDoneMarker)) {
         lines.push(writeEvent(state, 'response.content_part.done', {
           output_index: index,
           item_id: itemId,
           content_index: contentIndex,
           part: cloneJsonValue(part),
         }));
-        markTerminalMarker(part, contentPartDoneMarker);
+        markTerminalMarker(part, partDoneMarker);
       }
     }
   } else if (itemType === 'reasoning') {
@@ -1183,23 +1112,23 @@ function buildMissingSubordinateDoneEventsForItem(
       const part = summary[summaryIndex];
       if (!isRecord(part)) continue;
       const text = typeof part.text === 'string' ? part.text : String(part.text ?? '');
-      if (!hasTerminalMarker(part, reasoningSummaryTextDoneMarker)) {
+      if (!hasTerminalMarker(part, textDoneMarker)) {
         lines.push(writeEvent(state, 'response.reasoning_summary_text.done', {
           item_id: itemId,
           output_index: index,
           summary_index: summaryIndex,
           text,
         }));
-        markTerminalMarker(part, reasoningSummaryTextDoneMarker);
+        markTerminalMarker(part, textDoneMarker);
       }
-      if (!hasTerminalMarker(part, reasoningSummaryPartDoneMarker)) {
+      if (!hasTerminalMarker(part, partDoneMarker)) {
         lines.push(writeEvent(state, 'response.reasoning_summary_part.done', {
           item_id: itemId,
           output_index: index,
           summary_index: summaryIndex,
           part: cloneJsonValue(part),
         }));
-        markTerminalMarker(part, reasoningSummaryPartDoneMarker);
+        markTerminalMarker(part, partDoneMarker);
       }
     }
   } else if (itemType === 'function_call') {
