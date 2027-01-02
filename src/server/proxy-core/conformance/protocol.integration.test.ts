@@ -55,9 +55,13 @@ const harness = useProxyConformance();
 type Fake = Awaited<ReturnType<typeof startMockUpstream>>;
 let primary: Fake;
 let backup: Fake;
+let lastBody: Record<string, unknown>;
 
 beforeAll(async () => {
-  primary = await startMockUpstream({ delayMs: 100, models: ['matrix-answer', 'mock-skill'] });
+  primary = await startMockUpstream({
+    delayMs: 100, models: ['matrix-answer', 'mock-skill'],
+    onJsonBody: (text: string) => { lastBody = JSON.parse(text); },
+  });
   backup = await startMockUpstream();
 });
 afterAll(async () => {
@@ -97,10 +101,13 @@ function expectedRequest({ platform, upstream }: Combination, model: string, str
 
 async function checkSuccess(row: Combination, stream: boolean) {
   const created = await fixture(row.platform, 'matrix-answer');
-  const response = await send(row.downstream, created.model, created.key.key, stream);
+  const body = stream && row.downstream === 'chat' && row.upstream === 'chat'
+    ? clientRequest('chatUsage', created.model).body : undefined;
+  const response = await send(row.downstream, created.model, created.key.key, stream, { body });
   const raw = await response.text();
   expect(response.status, raw).toBe(200);
   expect(primary.requests).toMatchObject([expectedRequest(row, 'matrix-answer', stream)]);
+  if (row.downstream === 'responses' && row.upstream === 'chat') expect(lastBody).not.toHaveProperty('include');
   expect(response.headers.get('content-type')).toContain(stream ? 'text/event-stream' : 'application/json');
   expect((stream ? streamedText : responseText)(row.downstream, raw), raw).toBe('ok matrix-answer');
   await harness.expectBilledOnce(created, {
@@ -667,7 +674,10 @@ describe('Chat 流式用量', () => {
     expect(events.filter((event) => event.usage)).toHaveLength(1);
     expect(events.filter((event) => event.choices?.some((choice: { finish_reason?: string }) => choice.finish_reason))).toHaveLength(1);
     const usage = events.at(-2).usage;
-    expect(usage).toEqual({ prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 });
+    if (platform === 'openai') {
+      expect(usage.prompt_tokens_details).toEqual({ cached_tokens: 0 });
+      expect(usage.completion_tokens_details).toEqual({ reasoning_tokens: 0 });
+    }
     await harness.expectBilledOnce(created, {
       channelId: created.first, stream: true,
       usage: { promptTokens: usage.prompt_tokens, completionTokens: usage.completion_tokens, totalTokens: usage.total_tokens },

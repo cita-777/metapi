@@ -1,3 +1,4 @@
+import { clientRequest } from '../../../../test/fixtures/clients/index.mjs';
 import { downstreamFormats as formats, downstreamPath, useProxyConformance, type DownstreamFormat } from '../../test-fixtures/proxyConformance.js';
 import { createHash } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
@@ -267,14 +268,13 @@ it.each(formats)('%s 流式请求保留客户端提交的用量选项和其他�
     const { key, logs } = await harness.fixture(platforms[format], [
       { url: mock.url, sourceModel: model, preserveOriginalContent: true },
     ], model);
-    const text = format === 'gemini' ? sample(format) : sample(format).replace('{', '{"stream":true,');
-    const inputs = format === 'chat' ? [text, text.replace('{', '{"stream_options":{"include_usage":true},')] : [text];
+    const names = format === 'chat' ? ['chatStream', 'chatUsage'] : [format + 'Stream'];
+    const inputs = names.map((name) => JSON.stringify(clientRequest(name, model).body, null, 2));
     for (const body of inputs) await post(key.key, downstreamPath(format, model, true), body);
     expect(bodies.map(hash)).toEqual(inputs.map(hash));
     await vi.waitFor(async () => {
       const rows = await logs();
-      expect(rows).toHaveLength(inputs.length);
-      expect(rows.every((row) => row.totalTokens === 4)).toBe(true);
+      expect(rows.map((row) => row.totalTokens)).toEqual(format === 'chat' ? [null, 4] : [4]);
     });
   } finally {
     await mock.close();
@@ -312,7 +312,7 @@ it('Chat 流没有用量时不补参数，不增加计费', async () => {
     const { key, logs } = await harness.fixture('new-api', [
       { url: mock.url, sourceModel: name, preserveOriginalContent: true },
     ], name);
-    const text = ' { "model": "mock-no-usage", "stream": true, "messages": [{"role":"user","content":"问"}] } ';
+    const text = JSON.stringify(clientRequest('chatUsage', name).body, null, 2);
     await post(key.key, '/v1/chat/completions', text);
     expect(bodies).toEqual([text]);
     await vi.waitFor(async () => {

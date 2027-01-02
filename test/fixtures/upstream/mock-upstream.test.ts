@@ -51,9 +51,17 @@ it('waits the configured delay between mock-slow frames', async () => {
   }
 });
 
+it('Chat 未请求流式用量时不额外发送用量', async () => {
+  const response = await sendClient(server.url, clientRequest('chatStream', 'sample', 'fixture-secret'));
+  const stream = await response.text();
+  expect(stream).toContain('[DONE]');
+  expect(stream).not.toContain('"usage"');
+});
+
 describe.each(['chat', 'responses', 'messages', 'gemini'])('%s', (protocol) => {
   function send(model: string, stream: boolean, token = 'fixture-secret') {
-    return sendClient(server.url, clientRequest(stream ? protocol + 'Stream' : protocol, model, token));
+    const sample = protocol === 'chat' ? 'chatUsage' : protocol + 'Stream';
+    return sendClient(server.url, clientRequest(stream ? sample : protocol, model, token));
   }
 
   it('returns model-specific content and framed usage', async () => {
@@ -67,6 +75,12 @@ describe.each(['chat', 'responses', 'messages', 'gemini'])('%s', (protocol) => {
     expect(frames.length).toBeGreaterThan(1);
     expect(text).toContain('usage');
     expect(text).toContain('sample');
+    if (protocol === 'chat') {
+      expect(frames.pop()).toBe('data: [DONE]');
+      const chunks = frames.map((frame) => JSON.parse(frame.slice(6)));
+      expect(chunks.pop()).toMatchObject({ choices: [], usage: { total_tokens: 4 } });
+      expect(chunks.every((chunk) => chunk.usage === null)).toBe(true);
+    }
     if (protocol === 'responses' || protocol === 'messages') {
       const events = frames.map((frame, i) => {
         const [name, data] = frame.split('\n');

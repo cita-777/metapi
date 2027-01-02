@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, assert, expect, it, vi } from 'vitest';
 import { assertReplayComplete, loadCassette, requestKey } from '../../../../test/fixtures/upstream/cassette.mjs';
 import { startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
+import { clientRequest } from '../../../../test/fixtures/clients/index.mjs';
 
 // 录制的合成样例经由真实 metapi 路由回放：内容、用量、计费和回放报告都要对得上。
 const harness = useProxyConformance();
@@ -32,7 +33,9 @@ async function replay(name: string, platform: string) {
 
 it('replays an OpenAI chat stream with content, usage and billing', async () => {
   const created = await replay('openai-chat--stream-text', 'new-api');
-  const response = await harness.send('chat', created.model, created.key.key, true);
+  const response = await harness.send('chat', created.model, created.key.key, true, {
+    body: clientRequest('chatUsage', created.model).body,
+  });
   const raw = await response.text();
   expect(response.status, raw).toBe(200);
   expect(streamedText('chat', raw)).toBe('ok cassette-chat');

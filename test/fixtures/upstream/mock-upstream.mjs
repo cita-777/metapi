@@ -9,20 +9,22 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 export const MOCK_MODEL = 'mock-chat';
 export const MOCK_FALLBACK_503_MODEL = 'mock-503-fallback-404';
 
-// 与 src/server/test-fixtures/protocol 的事件形状一致。正常文本分两帧，便于验证增量和取消。
+// 正常文本分两帧，便于验证增量和取消。固定用量用于核对记账，故障和缺字段场景单独注入。
 const data = (payload) => `data: ${JSON.stringify(payload)}\n\n`;
 const event = (type, payload = {}) => `event: ${type}\n${data({ type, ...payload })}`;
 const error = { type: 'server_error', code: 'server_error', message: 'mock stream interrupted' };
 
 function chat({ model, text, parts, usage, failed, hold, includeUsage }) {
   const base = { id: 'chatcmpl-mock', model, created: 1706000000 };
-  const chunk = (delta, finish_reason = null, tokens) => data({
-    ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason }], usage: tokens,
+  // https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events
+  const chunk = (delta, finish_reason = null) => data({
+    ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason, logprobs: null }],
+    usage: includeUsage && usage ? null : undefined,
   });
   return {
     body: {
       ...base, object: 'chat.completion',
-      choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
+      choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop', logprobs: null }],
       usage,
     },
     frames: hold
@@ -33,7 +35,7 @@ function chat({ model, text, parts, usage, failed, hold, includeUsage }) {
         ...(failed
           ? [data(model === 'mock-500-midstream-untyped' ? { error } : { type: 'error', error })]
           : [
-            chunk({}, 'stop', includeUsage ? undefined : usage),
+            chunk({}, 'stop'),
             ...(includeUsage && usage ? [data({ ...base, object: 'chat.completion.chunk', choices: [], usage })] : []),
             'data: [DONE]\n\n',
           ]),
@@ -45,13 +47,20 @@ function responses({ model, text, parts, usage, failed, hold }) {
   const part = { type: 'output_text', text, annotations: [], logprobs: [] };
   const item = { type: 'message', role: 'assistant', id: 'msg_mock', status: 'completed', content: [part] };
   const active = { ...item, status: 'in_progress', content: [] };
+  // https://github.com/openai/openai-openapi （Response、ResponseUsage、ResponseStreamEvent）
   const start = {
     object: 'response', id: 'resp_mock', created_at: 1706000000, model,
     status: 'in_progress', output: [], error: null, incomplete_details: null,
+    access_programs: null, instructions: null, metadata: {}, temperature: 1, top_p: 1,
+    parallel_tool_calls: true, tools: [], tool_choice: 'auto',
   };
   const body = {
     ...start, status: 'completed', output: [item],
-    usage: usage && { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
+    usage: usage && {
+      input_tokens: usage.prompt_tokens, output_tokens: usage.completion_tokens, total_tokens: usage.total_tokens,
+      input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+      output_tokens_details: { reasoning_tokens: 0 },
+    },
   };
   const index = { item_id: item.id, output_index: 0, content_index: 0 };
   let sequence_number = 0;
@@ -101,6 +110,7 @@ function responses({ model, text, parts, usage, failed, hold }) {
   };
 }
 
+// https://platform.claude.com/docs/en/build-with-claude/streaming
 function messages({ model, text, parts, usage, failed, hold }) {
   const start = {
     id: 'msg_mock', model, type: 'message', role: 'assistant', content: [],
@@ -131,6 +141,7 @@ function messages({ model, text, parts, usage, failed, hold }) {
   };
 }
 
+// https://ai.google.dev/api/generate-content
 function gemini({ model, text, parts, usage, failed, hold }) {
   const chunk = (text, final) => ({
     modelVersion: model,

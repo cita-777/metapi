@@ -836,7 +836,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             sitePlatform: selected.site.platform,
             siteUrl: selected.site.url,
             openaiBody: openAiBody,
-            downstreamFormat: 'openai',
+            downstreamFormat: 'gemini',
             forceNormalizeClaudeBody: requestOptions.forceNormalizeClaudeBody,
             downstreamHeaders,
             providerHeaders: buildSurfaceProviderHeaders(selected.account, downstreamHeaders),

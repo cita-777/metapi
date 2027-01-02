@@ -1,7 +1,7 @@
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import type { ProxyProtocol } from '../../shared/proxyLogMeta.js';
 import type { ProviderRuntimeDescriptor } from '../proxy-core/providers/types.js';
-import { asTrimmedString, isNonNullObject } from '../shared/values.js';
+import { asTrimmedString, isNonNullObject, isRecord } from '../shared/values.js';
 import { headerValueToString, getInputHeader, isCredentialHeader, isHopByHopHeader, withoutConnectionHeaders } from '../shared/headers.js';
 import type { UpstreamEndpoint } from '../proxy-core/orchestration/upstreamRequest.js';
 import { resolveProviderProfile } from '../proxy-core/providers/registry.js';
@@ -365,6 +365,8 @@ function sanitizeResponsesFallbackChatBody(
   body: Record<string, unknown>,
 ): Record<string, unknown> {
   const next: Record<string, unknown> = { ...body };
+  // Responses 默认请求 reasoning.encrypted_content，Chat 不接受 include。
+  delete next.include;
   const normalizedTools = Array.isArray(body.tools)
     ? body.tools
       .map((tool) => normalizeResponsesFallbackChatFunctionTool(tool))
@@ -420,7 +422,7 @@ export function buildUpstreamEndpointRequest(input: {
   sitePlatform?: string;
   siteUrl?: string;
   openaiBody: Record<string, unknown>;
-  downstreamFormat: DownstreamFormat | 'responses';
+  downstreamFormat: DownstreamFormat | 'responses' | 'gemini';
   claudeOriginalBody?: Record<string, unknown>;
   forceNormalizeClaudeBody?: boolean;
   responsesOriginalBody?: Record<string, unknown>;
@@ -745,11 +747,16 @@ export function buildUpstreamEndpointRequest(input: {
   }
 
   const headers = ensureStreamAcceptHeader(commonHeaders, input.stream);
-  const chatBody = {
+  const chatBody: Record<string, unknown> = {
     ...openaiBody,
     model: input.modelName,
     stream: input.stream,
   };
+  // 其他协议的流默认携带用量，Chat 需要显式请求。保留客户端选项，让站点规则最后生效。
+  const options = chatBody.stream_options;
+  if (input.stream && input.downstreamFormat !== 'openai' && (options === undefined || isRecord(options))) {
+    chatBody.stream_options = { include_usage: true, ...options };
+  }
   const configuredChatBody = applyConfiguredPayloadRules(
     input.downstreamFormat === 'responses'
       ? sanitizeResponsesFallbackChatBody(chatBody)

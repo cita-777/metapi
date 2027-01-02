@@ -122,7 +122,7 @@
    ```bash
    node --input-type=module - <<'JS'
    import { clientRequest } from './test/fixtures/clients/index.mjs';
-   const { path, body, ...init } = clientRequest('chatStream', 'cassette-chat', crypto.randomUUID());
+   const { path, body, ...init } = clientRequest('chatUsage', 'cassette-chat', crypto.randomUUID());
    const response = await fetch('http://127.0.0.1:<录制器端口>' + path, { ...init, body: JSON.stringify(body) });
    console.log(response.status, (await response.text()).length);
    JS
