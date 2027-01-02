@@ -1,4 +1,5 @@
 import '../test-fixtures/isolatedDb.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { db, schema, switchRuntimeDatabase } from '../db/index.js';
@@ -97,6 +98,42 @@ describe('TokenRouter oauth route units', () => {
     };
     return { site, channel, draftChannel, accountA, accountB, router: new TokenRouter() };
   }
+
+  it('多个模型和群组共用一个池时立即同步轮询、冷却和恢复', async () => {
+    withConfig({ tokenRouterCacheTtlMs: 60_000 });
+    const { channel, accountA, accountB, router } = await createRoundRobinPool();
+    const source = 'gpt-5.4';
+    const sibling = await db.insert(schema.tokenRoutes).values({ modelPattern: 'another-model' }).returning().get();
+    await db.insert(schema.routeChannels).values({
+      routeId: sibling.id, accountId: accountA.id, oauthRouteUnitId: channel.oauthRouteUnitId,
+    }).run();
+    const group = await db.insert(schema.tokenRoutes).values({
+      modelPattern: 'shared-group', displayName: 'shared-group', routeMode: 'explicit_group',
+    }).returning().get();
+    await db.insert(schema.routeGroupSources).values({ groupRouteId: group.id, sourceRouteId: channel.routeId }).run();
+    async function expectMember(id: number | undefined) {
+      for (const model of [source, sibling.modelPattern, group.modelPattern]) {
+        expect((await router.previewSelectedChannel(model))?.account.id, model).toBe(id);
+      }
+    }
+
+    await expectMember(accountA.id);
+    expect((await router.selectChannel(source))?.account.id).toBe(accountA.id);
+    await expectMember(accountB.id);
+
+    const limit = { status: 429, errorText: 'rate limit exceeded' };
+    await router.recordFailure(channel.id, limit, accountB.id);
+    await expectMember(accountA.id);
+    await router.recordProbeSuccess(channel.id, 10, source, accountB.id);
+    await expectMember(accountB.id);
+    expect((await router.selectChannel(group.modelPattern))?.account.id).toBe(accountB.id);
+
+    await router.recordFailure(channel.id, limit, accountA.id);
+    await router.recordFailure(channel.id, limit, accountB.id);
+    await expectMember(undefined);
+    await router.recordSuccess(channel.id, 20, 0.01, source, accountA.id);
+    await expectMember(accountA.id);
+  });
 
   it.each(['pattern', 'explicit_group'] as const)('%s 的显示名预览和派发都按来源模型筛选池成员', async (routeMode) => {
     const { recordUpstreamEndpointFailure, resetUpstreamEndpointRuntimeState } = await import('./upstreamEndpointRuntimeMemory.js');
