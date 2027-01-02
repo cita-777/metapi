@@ -96,10 +96,10 @@ export function resolveUpdatedRouteRouting(
   return next;
 }
 
-export async function resolveNewRouteRouting(input: RoutingInput = {}) {
+export async function resolveNewRouteRouting(input: RoutingInput = {}, database = db) {
   if (input.routingPreset !== undefined || input.routingStrategy !== undefined)
     return resolveRoutingPreset(input);
-  const row: { value: string | null } | undefined = await db
+  const row: { value: string | null } | undefined = await database
     .select({ value: schema.settings.value })
     .from(schema.settings)
     .where(eq(schema.settings.key, 'default_route_preset'))

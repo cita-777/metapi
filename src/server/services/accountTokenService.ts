@@ -351,10 +351,10 @@ async function updateDefaultFlags(database: typeof db, accountId: number, select
   }
 }
 
-export async function getPreferredAccountToken(accountId: number) {
-  const owner = await db.select().from(schema.accounts).where(eq(schema.accounts.id, accountId)).get();
+export async function getPreferredAccountToken(accountId: number, database = db) {
+  const owner = await database.select().from(schema.accounts).where(eq(schema.accounts.id, accountId)).get();
   if (!owner) return null;
-  const tokens = await db.select()
+  const tokens = await database.select()
     .from(schema.accountTokens)
     .where(and(eq(schema.accountTokens.accountId, accountId), eq(schema.accountTokens.enabled, true)))
     .all();

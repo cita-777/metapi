@@ -111,22 +111,6 @@ export async function listOauthRouteUnitMembersByUnitIds(unitIds: number[]): Pro
   return result;
 }
 
-export async function listEnabledOauthRouteUnitsWithMembers(): Promise<Array<{
-  unit: typeof schema.oauthRouteUnits.$inferSelect;
-  members: OAuthRouteUnitMemberDetail[];
-}>> {
-  const units = await db.select().from(schema.oauthRouteUnits)
-    .where(eq(schema.oauthRouteUnits.enabled, true))
-    .all();
-  if (units.length === 0) return [];
-
-  const membersByUnitId = await listOauthRouteUnitMembersByUnitIds(units.map((unit) => unit.id));
-  return units.map((unit) => ({
-    unit,
-    members: membersByUnitId.get(unit.id) || [],
-  }));
-}
-
 export async function loadOauthRouteUnitSummariesByIds(routeUnitIds: number[]): Promise<Map<number, OAuthRouteUnitSummary>> {
   const normalizedIds = uniquePositiveIds(routeUnitIds);
   if (normalizedIds.length === 0) return new Map();

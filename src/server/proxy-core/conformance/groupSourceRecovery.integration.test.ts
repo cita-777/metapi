@@ -119,7 +119,9 @@ it.each([true, false])('旧重建不会删除并发写入刚补回的自动通�
     // 同一实例的完整重建会排在本轮之后。直接同步精确路由，让独立写入在旧快照清理前提交。
     const existing = await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.routeId, source.id)).all();
     const candidate = { accountId: recovered.id, tokenId: null, oauthRouteUnitId: null };
-    newer = await reconcileExactChannels(source.id, existing, new Map([[exactChannelKey(candidate), candidate]]));
+    newer = await db.transaction(tx => reconcileExactChannels(
+      tx, source.id, existing, new Map([[exactChannelKey(candidate), candidate]]),
+    ));
   });
   expect(newer).toMatchObject({ created: 1, removed: 1 });
   expect(await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, source.id)).get())
