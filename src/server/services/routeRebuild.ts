@@ -172,7 +172,7 @@ async function applyRebuild(
         txDb: tx,
         table: schema.tokenRoutes,
         values: { modelPattern: modelName, ...newRouteRouting, enabled: true },
-        insertErrorMessage: '新建模型路由失败',
+        insertErrorMessage: '创建路由失败',
       });
       routes.push(route);
       createdRoutes++;
