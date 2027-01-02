@@ -46,7 +46,8 @@ await once(server, 'listening');
 const baseURL = 'http://127.0.0.1:' + server.address().port;
 const openai = new OpenAI({ apiKey, organization: null, project: null, baseURL: baseURL + '/v1', maxRetries: 0 });
 const anthropic = new Anthropic({ apiKey, authToken: null, baseURL, maxRetries: 0 });
-const google = new GoogleGenAI({ apiKey, vertexai: false, httpOptions: { baseUrl: baseURL, apiVersion: 'v1beta' } });
+const googleOptions = { apiKey, vertexai: false, httpOptions: { baseUrl: baseURL, apiVersion: 'v1beta' } };
+const google = new GoogleGenAI(googleOptions);
 const model = 'gpt-4.1';
 const chat = { model, max_tokens: 16, messages };
 const claude = { model: 'claude-sonnet-4-6', messages };
@@ -62,6 +63,18 @@ try {
       ? google.models.generateContentStream(gemini) : google.models.generateContent(gemini));
     await capture('completions' + suffix, openai.completions.create({ model: 'gpt-3.5-turbo-instruct', prompt: input, stream }).asResponse());
   }
+  // 路由测试需要区分可选参数缺省和显式设置，尤其是流开关与输出长度。
+  const text = 'hello';
+  const simple = [{ role: 'user', content: text }];
+  for (const stream of [undefined, true]) {
+    const suffix = stream ? 'TextStream' : 'Text';
+    await capture('chat' + suffix, openai.chat.completions.create({ model, messages: simple, stream }).asResponse());
+    await capture('responses' + suffix, openai.responses.create({ model, input: text, stream }).asResponse());
+    await capture('messages' + suffix, anthropic.messages.create({
+      model: claude.model, messages: simple, max_tokens: 256, stream,
+    }).asResponse());
+  }
+  await capture('compactText', openai.responses.compact({ model, input: text }).asResponse());
   await capture('chatUsage', openai.chat.completions.create({
     ...chat, stream: true, stream_options: { include_usage: true },
   }).asResponse());
@@ -70,8 +83,19 @@ try {
   await capture('videos', openai.videos.create({ model: 'sora-2', prompt: 'A pelican flying.' }).asResponse());
   await capture('compact', openai.responses.compact({ model, input: messages }).asResponse());
   await capture('countMessages', anthropic.messages.countTokens(claude).asResponse());
+  await capture('countMessagesTool', anthropic.messages.countTokens({
+    model: claude.model,
+    tools: [{ name: 'lookup', input_schema: { type: 'object' } }],
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'count these tokens' }] }],
+  }).asResponse());
   await capture('geminiLimited', google.models.generateContent(generation));
   await capture('countGemini', google.models.countTokens(gemini));
+
+  // 兼容入口接受的 OpenAI 扩展，Google SDK 默认不会添加。
+  const extended = new GoogleGenAI({
+    ...googleOptions, httpOptions: { ...googleOptions.httpOptions, extraBody: { reasoning_effort: 'high' } },
+  });
+  await capture('geminiReasoning', extended.models.generateContent({ ...gemini, model: 'gemini-3-pro' }));
 
   // 工具调用和对应的结果必须成对。保留多轮输入，覆盖转到 Gemini 原生端点的路径。
   const call = { name: 'read', arguments: '{}' };

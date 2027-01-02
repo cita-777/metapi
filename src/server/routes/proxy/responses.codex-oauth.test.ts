@@ -1,3 +1,4 @@
+import { clientPost } from '../../test-fixtures/clientPost.js';
 import { logValues, resolveUsage } from '../../test-fixtures/proxyAccountingMock.js';
 import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
@@ -210,13 +211,15 @@ describe('responses proxy codex oauth refresh', () => {
         usage: { input_tokens: 13, output_tokens: 5 },
       });
     });
-    const res = await app.inject({
-      method: 'POST', url: '/v1/responses', headers: { 'user-agent': 'synthetic-client' },
+    const res = await app.inject(clientPost('responsesText', 'gpt-example', {
+      headers: { 'user-agent': 'synthetic-client' },
       payload: {
-        model: 'gpt-example', store: false, stream: false, metadata: { label: 'example' },
+        store: false,
+        stream: false,
+        metadata: { label: 'example' },
         input: [{ role: 'user', content: 'hi', internal_chat_message_metadata_passthrough: { content_token_count: 8 } }],
       },
-    });
+    }));
     expect(res.statusCode).toBe(200);
     expect(fetchMock.mock.calls.map((_, index) => new URL(postedJson(index).url).pathname)).toEqual([
       ...Array(5).fill('/v1/responses'), '/v1/chat/completions', '/v1/messages',
@@ -254,18 +257,13 @@ describe('responses proxy codex oauth refresh', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', {
+      text: 'hello codex',
       headers: {
         'user-agent': 'CodexClient/1.0',
         'Chatgpt-Account-Id': 'spoofed-account',
       },
-      payload: {
-        model: 'gpt-5.2-codex',
-        input: 'hello codex',
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33, undefined);
@@ -309,17 +307,12 @@ describe('responses proxy codex oauth refresh', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', {
+      text: 'hello codex',
       headers: {
         'user-agent': 'CodexClient/1.0',
       },
-      payload: {
-        model: 'gpt-5.2-codex',
-        input: 'hello codex',
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33, undefined);
@@ -333,15 +326,13 @@ describe('responses proxy codex oauth refresh', () => {
     fetchMock.mockResolvedValueOnce(Response.json({
       id: 'resp_hop', object: 'response', status: 'completed', output_text: 'ok',
     }));
-    const response = await app.inject({
-      method: 'POST', url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', {
       headers: {
         connection: 'session-id, thread-id, user-agent, originator',
         'session-id': 'one-hop', 'thread-id': 'one-hop',
         'user-agent': 'codex_chatgpt_desktop/1.2.3', originator: 'Codex Desktop',
       },
-      payload: { model: 'gpt-5.2-codex', input: 'hello' },
-    });
+    }));
     expect(response.statusCode).toBe(200);
     const headers = new Headers(postedJson().headers);
     expect(headers.get('originator')).toBe('codex_cli_rs');
@@ -363,17 +354,12 @@ describe('responses proxy codex oauth refresh', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', {
+      text: 'hello desktop codex',
       headers: {
         'user-agent': 'Mozilla/5.0 codex_chatgpt_desktop/1.2.3',
       },
-      payload: {
-        model: 'gpt-5.2-codex',
-        input: 'hello desktop codex',
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -394,17 +380,12 @@ describe('responses proxy codex oauth refresh', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', {
+      text: 'hello codex',
       headers: {
         originator: 'Codex Desktop',
       },
-      payload: {
-        model: 'gpt-5.2-codex',
-        input: 'hello codex',
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -420,14 +401,7 @@ describe('responses proxy codex oauth refresh', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2-codex',
-        input: 'hello codex',
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', { text: 'hello codex' }));
 
     expect(response.statusCode).toBe(403);
     expect(refreshOauthAccessTokenSingleflightMock).not.toHaveBeenCalled();
@@ -480,14 +454,7 @@ describe('responses proxy codex oauth refresh', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-4.1-mini',
-        input: 'hello oauth',
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-4.1-mini', { text: 'hello oauth' }));
 
     expect(response.statusCode).toBe(200);
     expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33, undefined);
@@ -515,14 +482,7 @@ describe('responses proxy codex oauth refresh', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2-codex',
-        input: 'hello codex',
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', { text: 'hello codex' }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -553,11 +513,8 @@ describe('responses proxy codex oauth refresh', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', {
       payload: {
-        model: 'gpt-5.2-codex',
         instructions: 'keep edits narrow',
         input: [
           {
@@ -572,7 +529,7 @@ describe('responses proxy codex oauth refresh', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     const forwardedBody = postedJson().body;
@@ -599,15 +556,10 @@ describe('responses proxy codex oauth refresh', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2-codex',
-        prompt_cache_key: 'codex-cache-123',
-        input: 'hello codex',
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', {
+      text: 'hello codex',
+      payload: { prompt_cache_key: 'codex-cache-123' },
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -648,24 +600,16 @@ describe('responses proxy codex oauth refresh', () => {
       'user-agent': 'CodexClient/1.0',
     };
 
-    const firstResponse = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const firstResponse = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', {
+      text: 'start codex tool flow',
       headers,
-      payload: {
-        model: 'gpt-5.2-codex',
-        input: 'start codex tool flow',
-        store: true,
-      },
-    });
+      payload: { store: true },
+    }));
     expect(firstResponse.statusCode).toBe(200);
 
-    const secondResponse = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const secondResponse = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', {
       headers,
       payload: {
-        model: 'gpt-5.2-codex',
         store: true,
         input: [
           {
@@ -676,7 +620,7 @@ describe('responses proxy codex oauth refresh', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(secondResponse.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -696,15 +640,9 @@ describe('responses proxy codex oauth refresh', () => {
   });
 
   it('rejects external HTTP previous_response_id without touching upstream', async () => {
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2-codex',
-        previous_response_id: 'msg_wrong_1',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', {
+      payload: { previous_response_id: 'msg_wrong_1' },
+    }));
 
     expect(response.statusCode).toBe(400);
     expect(response.json().error.message).toContain('msg_*');
@@ -713,11 +651,8 @@ describe('responses proxy codex oauth refresh', () => {
   });
 
   it('rejects orphan external HTTP function_call_output but keeps codex session inference allowed', async () => {
-    const rejected = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const rejected = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', {
       payload: {
-        model: 'gpt-5.2-codex',
         input: [
           {
             type: 'function_call_output',
@@ -726,7 +661,7 @@ describe('responses proxy codex oauth refresh', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(rejected.statusCode).toBe(400);
     expect(rejected.json().error.message).toContain('Responses WebSocket v2');
@@ -744,15 +679,12 @@ describe('responses proxy codex oauth refresh', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const allowed = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const allowed = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', {
       headers: {
         session_id: 'session-preflight-codex',
         'user-agent': 'CodexClient/1.0',
       },
       payload: {
-        model: 'gpt-5.2-codex',
         input: [
           {
             type: 'function_call_output',
@@ -761,7 +693,7 @@ describe('responses proxy codex oauth refresh', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(allowed.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -786,15 +718,7 @@ describe('responses proxy codex oauth refresh', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2-codex',
-        service_tier: 'fast',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', { payload: { service_tier: 'fast' } }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -810,15 +734,7 @@ describe('responses proxy codex oauth refresh', () => {
       accountTypes: ['plus'],
     }];
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2-codex',
-        service_tier: 'fast',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', { payload: { service_tier: 'fast' } }));
 
     expect(response.statusCode).toBe(400);
     expect(response.json().error.message).toContain('service_tier');
@@ -855,23 +771,12 @@ describe('responses proxy codex oauth refresh', () => {
       'user-agent': 'CodexClient/1.0',
     };
 
-    const firstResponse = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      headers,
-      payload: {
-        model: 'gpt-5.2-codex',
-        input: 'start codex tool flow',
-      },
-    });
+    const firstResponse = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', { text: 'start codex tool flow', headers }));
     expect(firstResponse.statusCode).toBe(200);
 
-    const secondResponse = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const secondResponse = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', {
       headers,
       payload: {
-        model: 'gpt-5.2-codex',
         input: [
           {
             id: 'tool_out_conv_1',
@@ -881,7 +786,7 @@ describe('responses proxy codex oauth refresh', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(secondResponse.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -973,23 +878,12 @@ describe('responses proxy codex oauth refresh', () => {
       'user-agent': 'CodexClient/1.0',
     };
 
-    const firstResponse = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      headers,
-      payload: {
-        model: 'gpt-5.2-codex',
-        input: 'start codex tool flow',
-      },
-    });
+    const firstResponse = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', { text: 'start codex tool flow', headers }));
     expect(firstResponse.statusCode).toBe(200);
 
-    const secondResponse = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const secondResponse = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', {
       headers,
       payload: {
-        model: 'gpt-5.2-codex',
         input: [
           {
             id: 'tool_out_drift_1',
@@ -999,7 +893,7 @@ describe('responses proxy codex oauth refresh', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(secondResponse.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -1045,14 +939,11 @@ describe('responses proxy codex oauth refresh', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', {
       headers: {
         session_id: 'session-http-prev-recovery',
       },
       payload: {
-        model: 'gpt-5.2-codex',
         previous_response_id: 'resp_stale',
         input: [
           {
@@ -1063,7 +954,7 @@ describe('responses proxy codex oauth refresh', () => {
           },
         ],
       },
-    });
+    }));
 
     expect(response.statusCode).toBe(400);
     expect(response.json().error.message).toContain('HTTP /v1/responses');
@@ -1083,9 +974,8 @@ describe('responses proxy codex oauth refresh', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', {
+      text: 'hello codex',
       headers: {
         'openai-beta': 'responses-2025-03-11',
         'x-openai-client-user-agent': '{"client":"openclaw"}',
@@ -1095,11 +985,7 @@ describe('responses proxy codex oauth refresh', () => {
         version: '0.202.0',
         session_id: 'session-from-client',
       },
-      payload: {
-        model: 'gpt-5.2-codex',
-        input: 'hello codex',
-      },
-    });
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -1132,31 +1018,21 @@ describe('responses proxy codex oauth refresh', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const firstResponsePromise = app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const firstResponsePromise = app.inject(clientPost('responsesText', 'gpt-5.2-codex', {
+      text: 'first request',
       headers: {
         session_id: 'session-http-serial-1',
       },
-      payload: {
-        model: 'gpt-5.2-codex',
-        input: 'first request',
-      },
-    });
+    }));
 
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
 
-    const secondResponsePromise = app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const secondResponsePromise = app.inject(clientPost('responsesText', 'gpt-5.2-codex', {
+      text: 'second request',
       headers: {
         session_id: 'session-http-serial-1',
       },
-      payload: {
-        model: 'gpt-5.2-codex',
-        input: 'second request',
-      },
-    });
+    }));
 
     // 第二个请求已经进入同一队列，此时第一份上游回执仍未到达。
     await vi.waitFor(() => expect(queued).toHaveBeenCalledTimes(2));
@@ -1215,25 +1091,11 @@ describe('responses proxy codex oauth refresh', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const firstResponsePromise = app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2-codex',
-        input: 'first request',
-      },
-    });
+    const firstResponsePromise = app.inject(clientPost('responsesText', 'gpt-5.2-codex', { text: 'first request' }));
 
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
 
-    const secondResponsePromise = app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2-codex',
-        input: 'second request',
-      },
-    });
+    const secondResponsePromise = app.inject(clientPost('responsesText', 'gpt-5.2-codex', { text: 'second request' }));
 
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
 
@@ -1269,14 +1131,7 @@ describe('responses proxy codex oauth refresh', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2-codex',
-        input: 'hello codex',
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', { text: 'hello codex' }));
 
     expect(response.statusCode).toBe(429);
     expect(recordOauthQuotaResetHintMock).toHaveBeenCalledWith({
@@ -1305,14 +1160,7 @@ describe('responses proxy codex oauth refresh', () => {
       'data: [DONE]\n\n',
     ]));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.4',
-        input: 'hello codex',
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.4', { text: 'hello codex' }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -1376,31 +1224,19 @@ describe('responses proxy codex oauth refresh', () => {
     ]);
     fetchMock.mockResolvedValue(ssePayload);
 
-    const firstResponse = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const firstResponse = await app.inject(clientPost('responsesTextStream', 'gpt-5.4', {
+      text: 'hello codex',
       headers: stickyHeaders,
-      payload: {
-        model: 'gpt-5.4',
-        input: 'hello codex',
-        stream: true,
-      },
-    });
+    }));
 
     expect(firstResponse.statusCode).toBe(200);
     expect(firstResponse.body).toContain('event: response.completed');
     expect(selectPreferredChannelMock).not.toHaveBeenCalled();
 
-    const secondResponse = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
+    const secondResponse = await app.inject(clientPost('responsesTextStream', 'gpt-5.4', {
+      text: 'hello again',
       headers: stickyHeaders,
-      payload: {
-        model: 'gpt-5.4',
-        input: 'hello again',
-        stream: true,
-      },
-    });
+    }));
 
     expect(secondResponse.statusCode).toBe(200);
     expect(selectPreferredChannelMock).toHaveBeenCalledTimes(1);
@@ -1421,15 +1257,7 @@ describe('responses proxy codex oauth refresh', () => {
       'data: [DONE]\n\n',
     ]));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.4',
-        input: 'hello codex',
-        stream: true,
-      },
-    });
+    const response = await app.inject(clientPost('responsesTextStream', 'gpt-5.4', { text: 'hello codex' }));
 
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain('event: response.output_text.delta');
@@ -1446,15 +1274,10 @@ describe('responses proxy codex oauth refresh', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.2-codex',
-        input: 'hello codex',
-        metadata: { trace: 'compatibility-retry' },
-      },
-    });
+    const response = await app.inject(clientPost('responsesText', 'gpt-5.2-codex', {
+      text: 'hello codex',
+      payload: { metadata: { trace: 'compatibility-retry' } },
+    }));
 
     expect(response.statusCode).toBe(400);
     expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2);
@@ -1481,15 +1304,7 @@ describe('responses proxy codex oauth refresh', () => {
       'data: [DONE]\n\n',
     ]));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.4',
-        input: 'hello codex',
-        stream: true,
-      },
-    });
+    const response = await app.inject(clientPost('responsesTextStream', 'gpt-5.4', { text: 'hello codex' }));
 
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain('response.failed');
@@ -1514,15 +1329,7 @@ describe('responses proxy codex oauth refresh', () => {
       'data: [DONE]\n\n',
     ]));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.4',
-        input: 'hello codex',
-        stream: true,
-      },
-    });
+    const response = await app.inject(clientPost('responsesTextStream', 'gpt-5.4', { text: 'hello codex' }));
 
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain('event: response.failed');
@@ -1548,15 +1355,7 @@ describe('responses proxy codex oauth refresh', () => {
       'data: [DONE]\n\n',
     ]));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.4',
-        input: 'hello codex',
-        stream: true,
-      },
-    });
+    const response = await app.inject(clientPost('responsesTextStream', 'gpt-5.4', { text: 'hello codex' }));
 
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain('event: response.failed');
@@ -1581,15 +1380,7 @@ describe('responses proxy codex oauth refresh', () => {
       'data: [DONE]\n\n',
     ]));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.4',
-        input: 'hello codex',
-        stream: true,
-      },
-    });
+    const response = await app.inject(clientPost('responsesTextStream', 'gpt-5.4', { text: 'hello codex' }));
 
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain('event: response.failed');
@@ -1631,15 +1422,7 @@ describe('responses proxy codex oauth refresh', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.4',
-        input: 'hello codex',
-        stream: true,
-      },
-    });
+    const response = await app.inject(clientPost('responsesTextStream', 'gpt-5.4', { text: 'hello codex' }));
 
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain('event: response.completed');
@@ -1664,15 +1447,7 @@ describe('responses proxy codex oauth refresh', () => {
       'data: [DONE]\n\n',
     ]));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.4',
-        input: 'hello codex',
-        stream: true,
-      },
-    });
+    const response = await app.inject(clientPost('responsesTextStream', 'gpt-5.4', { text: 'hello codex' }));
 
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain('event: response.completed');
@@ -1698,15 +1473,7 @@ describe('responses proxy codex oauth refresh', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses',
-      payload: {
-        model: 'gpt-5.4',
-        input: 'hello codex',
-        stream: true,
-      },
-    });
+    const response = await app.inject(clientPost('responsesTextStream', 'gpt-5.4', { text: 'hello codex' }));
 
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain('event: response.output_text.delta');

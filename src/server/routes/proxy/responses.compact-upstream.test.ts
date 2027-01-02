@@ -1,3 +1,4 @@
+import { clientPost } from '../../test-fixtures/clientPost.js';
 import { logValues } from '../../test-fixtures/proxyAccountingMock.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { fetchMock, postedJson } from '../../test-fixtures/undiciMock.js';
@@ -125,14 +126,7 @@ describe('responses proxy compact upstream routing', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses/compact',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('compactText', 'gpt-5.2'));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -169,14 +163,7 @@ describe('responses proxy compact upstream routing', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses/compact',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('compactText', 'gpt-5.2'));
 
     expect(response.statusCode).toBe(404);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -213,14 +200,7 @@ describe('responses proxy compact upstream routing', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses/compact',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('compactText', 'gpt-5.2'));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -263,14 +243,7 @@ describe('responses proxy compact upstream routing', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses/compact',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('compactText', 'gpt-5.2'));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -319,15 +292,7 @@ describe('responses proxy compact upstream routing', () => {
         headers: { 'content-type': 'text/event-stream; charset=utf-8' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses/compact',
-      payload: {
-        model: 'gpt-5.4',
-        input: 'hello',
-        store: true,
-      },
-    });
+    const response = await app.inject(clientPost('compactText', 'gpt-5.4', { payload: { store: true } }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -376,14 +341,7 @@ describe('responses proxy compact upstream routing', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses/compact',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('compactText', 'gpt-5.2'));
 
     expect(response.statusCode).toBe(422);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -429,15 +387,9 @@ describe('responses proxy compact upstream routing', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses/compact',
-      payload: {
-        model: 'gpt-5.4',
-        input: 'hello',
-        stream_options: { include_obfuscation: true },
-      },
-    });
+    const response = await app.inject(clientPost('compactText', 'gpt-5.4', {
+      payload: { stream_options: { include_obfuscation: true } },
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -477,16 +429,9 @@ describe('responses proxy compact upstream routing', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses/compact',
-      payload: {
-        model: 'gpt-5.4',
-        input: 'hello',
-        store: true,
-        stream_options: { include_obfuscation: true },
-      },
-    });
+    const response = await app.inject(clientPost('compactText', 'gpt-5.4', {
+      payload: { store: true, stream_options: { include_obfuscation: true } },
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -517,14 +462,7 @@ describe('responses proxy compact upstream routing', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses/compact',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('compactText', 'gpt-5.2'));
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({
@@ -585,14 +523,7 @@ describe('responses proxy compact upstream routing', () => {
       headers: { 'content-type': 'text/event-stream' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses/compact',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('compactText', 'gpt-5.2'));
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({
@@ -626,14 +557,7 @@ describe('responses proxy compact upstream routing', () => {
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses/compact',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('compactText', 'gpt-5.2'));
 
     expect(response.statusCode).toBe(200);
     const body = response.json();
@@ -671,14 +595,7 @@ describe('responses proxy compact upstream routing', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses/compact',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('compactText', 'gpt-5.2'));
 
     expect(response.statusCode).toBe(400);
     expect(fetchMock.mock.calls.length).toBeGreaterThan(0);
@@ -701,14 +618,7 @@ describe('responses proxy compact upstream routing', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/responses/compact',
-      payload: {
-        model: 'gpt-5.2',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('compactText', 'gpt-5.2'));
 
     expect(response.statusCode).toBe(400);
     expect(fetchMock.mock.calls.length).toBeGreaterThan(0);

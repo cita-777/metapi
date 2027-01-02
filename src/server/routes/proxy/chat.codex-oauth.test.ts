@@ -1,3 +1,4 @@
+import { clientPost } from '../../test-fixtures/clientPost.js';
 import { logValues } from '../../test-fixtures/proxyAccountingMock.js';
 import { fetchMock, postedJson } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -161,15 +162,7 @@ describe('chat proxy codex oauth compatibility', () => {
       'data: [DONE]\n\n',
     ]));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
-      payload: {
-        model: 'gpt-5.4',
-        max_tokens: 256,
-        messages: [{ role: 'user', content: 'hello codex' }],
-      },
-    });
+    const response = await app.inject(clientPost('messagesText', 'gpt-5.4', { text: 'hello codex' }));
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -209,16 +202,7 @@ describe('chat proxy codex oauth compatibility', () => {
       'data: [DONE]\n\n',
     ]));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/messages',
-      payload: {
-        model: 'gpt-5.4',
-        stream: true,
-        max_tokens: 256,
-        messages: [{ role: 'user', content: 'hello codex' }],
-      },
-    });
+    const response = await app.inject(clientPost('messagesTextStream', 'gpt-5.4', { text: 'hello codex' }));
 
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -242,15 +226,7 @@ describe('chat proxy codex oauth compatibility', () => {
       'data: [DONE]\n\n',
     ]));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-5.4',
-        stream: true,
-        messages: [{ role: 'user', content: 'hello codex' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatTextStream', 'gpt-5.4', { text: 'hello codex' }));
 
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -276,15 +252,7 @@ describe('chat proxy codex oauth compatibility', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-5.4',
-        stream: true,
-        messages: [{ role: 'user', content: 'hello codex' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatTextStream', 'gpt-5.4', { text: 'hello codex' }));
 
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toContain('text/event-stream');
@@ -341,14 +309,7 @@ describe('chat proxy codex oauth compatibility', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-4o-mini',
-        messages: [{ role: 'user', content: 'hello oauth' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatText', 'gpt-4o-mini', { text: 'hello oauth' }));
 
     expect(response.statusCode).toBe(200);
     expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33, undefined);
@@ -389,14 +350,7 @@ describe('chat proxy codex oauth compatibility', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'gpt-4o-mini',
-        messages: [{ role: 'user', content: 'hello oauth' }],
-      },
-    });
+    const response = await app.inject(clientPost('chatText', 'gpt-4o-mini', { text: 'hello oauth' }));
 
     expect(response.statusCode).toBe(200);
     expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33, undefined);
