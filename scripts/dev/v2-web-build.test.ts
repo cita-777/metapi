@@ -77,6 +77,7 @@ describe('2.x 管理前端', () => {
       const worker = await fetch(base + '/mockServiceWorker.js', { headers: { accept: 'text/javascript' } });
       const workerContent = await worker.text();
       if (demo) {
+        expect(worker.status).toBe(200);
         expect(worker.headers.get('content-type')).toContain('javascript');
         expect(workerContent).toBe(readFileSync(require.resolve('msw/mockServiceWorker.js'), 'utf8'));
       } else {
