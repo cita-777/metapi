@@ -574,30 +574,20 @@ function patchCachedChannel(channelId: number, apply: (channel: ChannelRow) => v
   }
 }
 
-function clearStableFirstCachesForRoute(routeId: number): void {
-  const routePrefix = `${routeId}:`;
-  for (const key of stableFirstLastSelectedSiteByKey.keys()) {
-    if (key.startsWith(routePrefix)) {
-      stableFirstLastSelectedSiteByKey.delete(key);
-    }
-  }
-  for (const key of stableFirstObservationProgressByKey.keys()) {
-    if (key.startsWith(routePrefix)) {
-      stableFirstObservationProgressByKey.delete(key);
-    }
-  }
-  for (const key of stableFirstObservationSiteCooldownByKey.keys()) {
-    if (key.startsWith(routePrefix)) {
-      stableFirstObservationSiteCooldownByKey.delete(key);
-    }
-  }
-}
-
-function invalidateRouteScopedCache(routeId: number): void {
-  if (!Number.isFinite(routeId) || routeId <= 0) return;
+function patchCachedPoolMember(
+  unitId: number,
+  accountId: number,
+  changes: Partial<typeof schema.oauthRouteUnitMembers.$inferSelect>,
+): void {
+  // 同一池的多个模型与群组可能分批加载。已读出的旧查询也不能晚到覆盖这次更新。
   routeCacheGeneration++;
-  routeMatchCache.delete(routeId);
-  clearStableFirstCachesForRoute(routeId);
+  for (const { match } of routeMatchCache.values()) {
+    for (const { channel, routeUnitMembers } of match.channels) {
+      if (channel.oauthRouteUnitId !== unitId) continue;
+      const row = routeUnitMembers.find(({ member }) => member.accountId === accountId);
+      if (row) Object.assign(row.member, changes);
+    }
+  }
 }
 
 export function invalidateTokenRouterCache(): void {
@@ -1919,6 +1909,7 @@ export class TokenRouter {
     const nextTotalLatencyMs = (ch.totalLatencyMs ?? 0) + latencyMs;
     const nextTotalCost = (ch.totalCost ?? 0) + cost;
     let healthSiteId = account.siteId;
+    let patchMember: (() => void) | undefined;
     if (typeof ch.oauthRouteUnitId === 'number' && ch.oauthRouteUnitId > 0) {
       const targetAccountId = Number.isFinite(actualAccountId) && (actualAccountId ?? 0) > 0
         ? Math.trunc(actualAccountId!)
@@ -1938,7 +1929,7 @@ export class TokenRouter {
         const memberSuccessCount = (memberRow.member.successCount ?? 0) + 1;
         const memberTotalLatencyMs = (memberRow.member.totalLatencyMs ?? 0) + latencyMs;
         const memberTotalCost = (memberRow.member.totalCost ?? 0) + cost;
-        await database.update(schema.oauthRouteUnitMembers).set({
+        const changes = {
           successCount: memberSuccessCount,
           totalLatencyMs: memberTotalLatencyMs,
           totalCost: memberTotalCost,
@@ -1948,7 +1939,10 @@ export class TokenRouter {
           consecutiveFailCount: 0,
           cooldownLevel: 0,
           updatedAt: nowIso,
-        }).where(eq(schema.oauthRouteUnitMembers.id, memberRow.member.id)).run();
+        };
+        await database.update(schema.oauthRouteUnitMembers).set(changes)
+          .where(eq(schema.oauthRouteUnitMembers.id, memberRow.member.id)).run();
+        patchMember = () => patchCachedPoolMember(memberRow.member.unitId, memberRow.member.accountId, changes);
         healthSiteId = memberRow.account.siteId;
       }
     }
@@ -1966,7 +1960,7 @@ export class TokenRouter {
 
     return () => {
       recordSiteRuntimeSuccess(healthSiteId, latencyMs, modelName);
-      if (ch.oauthRouteUnitId) invalidateRouteScopedCache(ch.routeId);
+      patchMember?.();
       patchCachedChannel(channelId, (channel) => {
         channel.successCount = nextSuccessCount;
         channel.totalLatencyMs = nextTotalLatencyMs;
@@ -2013,13 +2007,16 @@ export class TokenRouter {
         .get();
 
       if (memberRow) {
-        await db.update(schema.oauthRouteUnitMembers).set({
+        const changes = {
           cooldownUntil: null,
           lastFailAt: null,
           consecutiveFailCount: 0,
           cooldownLevel: 0,
           updatedAt: nowIso,
-        }).where(eq(schema.oauthRouteUnitMembers.id, memberRow.member.id)).run();
+        };
+        await db.update(schema.oauthRouteUnitMembers).set(changes)
+          .where(eq(schema.oauthRouteUnitMembers.id, memberRow.member.id)).run();
+        patchCachedPoolMember(memberRow.member.unitId, memberRow.member.accountId, changes);
         recordSiteRuntimeSuccess(memberRow.account.siteId, latencyMs, modelName);
       } else {
         recordSiteRuntimeSuccess(account.siteId, latencyMs, modelName);
@@ -2037,7 +2034,6 @@ export class TokenRouter {
         channel.consecutiveFailCount = 0;
         channel.cooldownLevel = 0;
       });
-      invalidateRouteScopedCache(ch.routeId);
       return;
     }
 
@@ -2177,18 +2173,20 @@ export class TokenRouter {
           cooldownLevel = 0;
         }
 
-        await database.update(schema.oauthRouteUnitMembers).set({
+        const changes = {
           failCount,
           lastFailAt: nowIso,
           consecutiveFailCount,
           cooldownLevel,
           cooldownUntil,
           updatedAt: nowIso,
-        }).where(eq(schema.oauthRouteUnitMembers.id, memberRow.member.id)).run();
+        };
+        await database.update(schema.oauthRouteUnitMembers).set(changes)
+          .where(eq(schema.oauthRouteUnitMembers.id, memberRow.member.id)).run();
         return () => {
           // 用量限流只计入成员冷却，避免影响站点上的其他凭据。
           if (!shortWindowLimitCooldownUntil) recordSiteRuntimeFailure(memberRow.account.siteId, normalizedContext, nowMs);
-          invalidateRouteScopedCache(route.id);
+          patchCachedPoolMember(memberRow.member.unitId, memberRow.member.accountId, changes);
         };
       }
     }
@@ -2688,26 +2686,12 @@ export class TokenRouter {
     accountId: number,
   ): Promise<void> {
     const nowIso = new Date().toISOString();
-    await db.update(schema.oauthRouteUnitMembers).set({
-      lastSelectedAt: nowIso,
-      updatedAt: nowIso,
-    }).where(and(
+    const changes = { lastSelectedAt: nowIso, updatedAt: nowIso };
+    await db.update(schema.oauthRouteUnitMembers).set(changes).where(and(
       eq(schema.oauthRouteUnitMembers.unitId, routeUnitId),
       eq(schema.oauthRouteUnitMembers.accountId, accountId),
     )).run();
-    const routeRows = await db.select({
-      routeId: schema.routeChannels.routeId,
-    }).from(schema.routeChannels)
-      .where(eq(schema.routeChannels.oauthRouteUnitId, routeUnitId))
-      .all();
-    const routeIds: number[] = Array.from(new Set<number>(
-      routeRows
-        .map((row) => Number(row.routeId))
-        .filter((routeId): routeId is number => Number.isFinite(routeId) && routeId > 0),
-    ));
-    for (const routeId of routeIds) {
-      invalidateRouteScopedCache(routeId);
-    }
+    patchCachedPoolMember(routeUnitId, accountId, changes);
   }
 
   private resolveChannelTokenValue(candidate: {
