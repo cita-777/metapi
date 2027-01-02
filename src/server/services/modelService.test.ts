@@ -1,6 +1,6 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 
 type DbModule = typeof import('../db/index.js');
 type ModelServiceModule = typeof import('./modelService.js');
@@ -29,7 +29,7 @@ describe('rebuildTokenRoutesFromAvailability', () => {
     await db.delete(schema.sites).run();
   });
 
-  it('默认预设无效时不会先写入已有路由的通道，修正后并发重建只创建一次并分别处理通配组', async () => {
+  it('预设或通配同步失败时精确路由不变，修正后并发重建只创建一次', async () => {
     const { upsertSetting } = await import('../db/upsertSetting.js');
     const site = await db.insert(schema.sites).values({
       name: 'source', url: 'http://127.0.0.1', platform: 'new-api',
@@ -65,6 +65,15 @@ describe('rebuildTokenRoutesFromAvailability', () => {
     expect(await channels()).toEqual(beforeChannels);
 
     await upsertSetting('default_route_preset', 'stable');
+    await db.run(sql`CREATE TRIGGER fail_copy BEFORE INSERT ON route_channels WHEN NEW.source_model IS NOT NULL
+      BEGIN SELECT RAISE(ABORT, 'fixture'); END`);
+    try {
+      await expect(rebuildTokenRoutesFromAvailability()).rejects.toThrow();
+      expect(await routes()).toEqual(beforeRoutes);
+      expect(await channels()).toEqual(beforeChannels);
+    } finally {
+      await db.run(sql`DROP TRIGGER fail_copy`);
+    }
     const rebuilds = await Promise.all([
       rebuildTokenRoutesFromAvailability(),
       rebuildTokenRoutesFromAvailability({ rebuildPatternRoutes: true }),

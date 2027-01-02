@@ -1,17 +1,13 @@
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
-import { createSerialQueue, withTimeout } from '../shared/async.js';
-import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
-import { exactChannelKey, reconcileExactChannels, type ExactChannelCandidate } from './exactRouteChannels.js';
-import { resolveNewRouteRouting } from './routeRoutingPreset.js';
+import { withTimeout } from '../shared/async.js';
 import { AccountUpdateConflictError, lockAccountIdentity, withAccountIdentityTransaction } from './accountIdentityTransaction.js';
 import { sharedOAuthSiteMessage, siteHasOAuthAccounts } from './siteWriteScope.js';
-import { and, eq, inArray, notExists } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { errorMessage as getErrorMessage, parseStatusFromFailureMessage } from '../shared/errors.js';
 import { randomUUID } from 'node:crypto';
 import { db, schema } from '../db/index.js';
-import { getInsertedRowId } from '../db/insertHelpers.js';
 import { getAdapter } from './platforms/index.js';
 import {
   ensureDefaultTokenForAccount,
@@ -30,25 +26,15 @@ import {
   resolveProxyUrlFromExtraConfig,
   requiresManagedAccountTokens,
   resolvePlatformUserId,
-  supportsDirectAccountRoutingConnection,
 } from './accountExtraConfig.js';
-import { invalidateTokenRouterCache } from './tokenRouter.js';
-import { normalizeModelAlias } from './routeModelMatching.js';
-import {
-  activeRouteOwner, isEligibleRouteToken, loadRouteModelFilter, loadRouteTokenAvailability,
-} from './routeCandidateEligibility.js';
 import { config } from '../config.js';
 import { setAccountRuntimeHealth } from './accountHealthService.js';
-import { clearAllRouteDecisionSnapshots } from './routeDecisionSnapshotStore.js';
-import {
-  syncPatternRouteChannelsAfterAffectedRouteChanges,
-} from './patternRouteChannelSyncService.js';
+import { rebuildTokenRoutesFromAvailability, type RebuildTokenRoutesOptions } from './routeRebuild.js';
 import { withAccountProxyOverride } from './siteProxy.js';
 import { buildOauthIdentityBackfillPatch, buildStoredOauthStateFromAccount, getOauthInfoFromAccount, OauthImportValidationError } from './oauth/oauthAccount.js';
 import { refreshOauthAccessTokenSingleflight } from './oauth/refreshSingleflight.js';
 import { CODEX_TOKEN_TIMEOUT_MESSAGE } from './oauth/codexProvider.js';
 import type { OauthRefreshOptions } from './oauth/credentials.js';
-import { listEnabledOauthRouteUnitsWithMembers } from './oauth/routeUnitService.js';
 import {
   buildAccountModelContextLengthScope,
   clearModelContextLengthCache,
@@ -70,12 +56,8 @@ const API_TOKEN_DISCOVERY_TIMEOUT_MS = 8_000;
 export const MODEL_DISCOVERY_TIMEOUT_MS = 12_000;
 const MODEL_REFRESH_BATCH_SIZE = 3;
 
-export type RebuildTokenRoutesOptions = {
-  /** Rebuild every enabled pattern group even when exact-route topology is unchanged. */
-  rebuildPatternRoutes?: boolean;
-  /** 主动删除账号或站点时，仅对失去该来源的路由沿用删除清理。 */
-  deletedOwnerSourceIds?: ReadonlySet<number>;
-};
+export { rebuildTokenRoutesFromAvailability, type RebuildTokenRoutesOptions };
+
 let inFlightRefreshModelsAndRebuildRoutes: Promise<{
   refresh: ModelRefreshResult[];
   rebuild: Awaited<ReturnType<typeof rebuildTokenRoutesFromAvailability>>;
@@ -1209,219 +1191,6 @@ async function refreshModelsForAllActiveAccounts(): Promise<ModelRefreshResult[]
     results.push(...batchResults);
   }
   return results;
-}
-
-/** 清理旧通道后复核路由仍为空，避免级联删除另一轮重建刚补回的通道。 */
-async function deleteUnusedExactRoute(routeId: number, modelName: string, ownerDeleted = false): Promise<number> {
-  const { tokenRoutes, routeChannels, routeGroupSources, modelAvailability, tokenModelAvailability } = schema;
-  // 主动删除账号或站点后，其他暂时不可用的账号仍可能提供同一模型。
-  const unused = ownerDeleted
-    ? and(
-      notExists(db.select({ id: modelAvailability.id }).from(modelAvailability).where(eq(modelAvailability.modelName, modelName))),
-      notExists(db.select({ id: tokenModelAvailability.id }).from(tokenModelAvailability).where(eq(tokenModelAvailability.modelName, modelName))),
-    )
-    : and(
-      notExists(db.select({ id: routeGroupSources.id }).from(routeGroupSources).where(eq(routeGroupSources.sourceRouteId, routeId))),
-      notExists(db.select({ id: modelAvailability.id }).from(modelAvailability).where(and(
-        eq(modelAvailability.modelName, modelName), eq(modelAvailability.isManual, true),
-      ))),
-    );
-  const result = await db.delete(tokenRoutes).where(and(
-    eq(tokenRoutes.id, routeId),
-    unused,
-    notExists(db.select({ id: routeChannels.id }).from(routeChannels).where(eq(routeChannels.routeId, routeId))),
-  )).run();
-  return result.changes;
-}
-
-// 从读取候选开始排队，避免旧快照在新一轮禁用后又把通道加回来。
-// 重建中还会同步通配组，不能和通配组的写入共用一条队列。
-const enqueueRebuild = createSerialQueue();
-
-export function rebuildTokenRoutesFromAvailability(options: RebuildTokenRoutesOptions = {}) {
-  return enqueueRebuild(() => rebuildRoutes(options));
-}
-
-async function rebuildRoutes(options: RebuildTokenRoutesOptions) {
-  const tokenRows = await loadRouteTokenAvailability(db);
-  const usableTokenRows = tokenRows.filter((row) => isEligibleRouteToken(row));
-
-  const accountRows = await db.select().from(schema.modelAvailability)
-    .innerJoin(schema.accounts, eq(schema.modelAvailability.accountId, schema.accounts.id))
-    .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-    .where(and(eq(schema.modelAvailability.available, true), activeRouteOwner()))
-    .all();
-
-  const isModelAllowed = await loadRouteModelFilter(db);
-  const enabledOauthRouteUnits = await listEnabledOauthRouteUnitsWithMembers();
-  const routeUnitByAccountId = new Map<number, {
-    routeUnitId: number;
-    representativeAccountId: number;
-  }>();
-  for (const routeUnit of enabledOauthRouteUnits) {
-    const representativeAccountId = routeUnit.members[0]?.account.id;
-    if (!representativeAccountId) continue;
-    for (const member of routeUnit.members) {
-      routeUnitByAccountId.set(member.account.id, {
-        routeUnitId: routeUnit.unit.id,
-        representativeAccountId,
-      });
-    }
-  }
-
-  const modelCandidates = new Map<string, Map<string, ExactChannelCandidate>>();
-  const addModelCandidate = (
-    modelNameRaw: string | null | undefined,
-    accountId: number,
-    tokenId: number | null,
-    siteId: number,
-    oauthRouteUnitId: number | null = null,
-  ) => {
-    const modelName = (modelNameRaw || '').trim();
-    if (!isModelAllowed(siteId, modelName)) return;
-    const candidate = { accountId, tokenId, oauthRouteUnitId };
-    const key = exactChannelKey(candidate);
-    const candidates = modelCandidates.get(modelName);
-    if (candidates) candidates.set(key, candidate);
-    else modelCandidates.set(modelName, new Map([[key, candidate]]));
-  };
-
-  for (const row of usableTokenRows) {
-    addModelCandidate(row.token_model_availability.modelName, row.accounts.id, row.account_tokens.id, row.accounts.siteId);
-  }
-
-  for (const row of accountRows) {
-    if (!supportsDirectAccountRoutingConnection(row.accounts)) continue;
-    const routeUnit = routeUnitByAccountId.get(row.accounts.id);
-    if (routeUnit) {
-      addModelCandidate(
-        row.model_availability.modelName,
-        routeUnit.representativeAccountId,
-        null,
-        row.accounts.siteId,
-        routeUnit.routeUnitId,
-      );
-      continue;
-    }
-    addModelCandidate(row.model_availability.modelName, row.accounts.id, null, row.accounts.siteId);
-  }
-
-  const routes = await db.select().from(schema.tokenRoutes).all();
-  const channels = await db.select().from(schema.routeChannels).all();
-  const channelsByRoute = new Map<number, typeof channels>();
-  for (const channel of channels) {
-    const { routeId } = channel;
-    const rows = channelsByRoute.get(routeId);
-    if (rows) rows.push(channel);
-    else channelsByRoute.set(routeId, [channel]);
-  }
-  const routesByModel = new Map<string, typeof schema.tokenRoutes.$inferSelect>();
-  for (const route of routes) {
-    if (route.routeMode !== 'explicit_group' && !routesByModel.has(route.modelPattern)) {
-      routesByModel.set(route.modelPattern, route);
-    }
-  }
-  // 需要新建路由时，先校验本轮共用的预设，避免中途失败只写入一部分通道。
-  const modelNames = [...modelCandidates.keys()];
-  const newRouteRouting = modelNames.some((name) => !routesByModel.has(name))
-    ? await resolveNewRouteRouting()
-    : undefined;
-
-  let createdRoutes = 0;
-  let createdChannels = 0;
-  let removedChannels = 0;
-  let removedRoutes = 0;
-  const affectedExactRouteIds = new Set<number>();
-  const removedExactRouteSnapshots: Array<{
-    modelPattern: string;
-    routeMode: string | null;
-    enabled: boolean;
-  }> = [];
-
-  async function syncChannels(routeId: number, candidates: Map<string, ExactChannelCandidate>) {
-    const diff = await reconcileExactChannels(routeId, channelsByRoute.get(routeId) ?? [], candidates);
-    createdChannels += diff.created;
-    removedChannels += diff.removed;
-    if (diff.created || diff.removed || diff.rebound) affectedExactRouteIds.add(routeId);
-  }
-
-  for (const [modelName, candidateMap] of modelCandidates.entries()) {
-    let route = routesByModel.get(modelName);
-    if (!route) {
-      const inserted = await db.insert(schema.tokenRoutes).values({
-        modelPattern: modelName,
-        ...newRouteRouting,
-        enabled: true,
-      }).run();
-      const insertedId = getInsertedRowId(inserted);
-      route = insertedId != null
-        ? await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, insertedId)).get()
-        : undefined;
-      if (!route) continue;
-      routes.push(route);
-      createdRoutes++;
-      affectedExactRouteIds.add(route.id);
-    }
-
-    await syncChannels(route.id, candidateMap);
-  }
-
-  for (const route of routes) {
-    if (route.routeMode === 'explicit_group') continue;
-    const modelPattern = route.modelPattern.trim();
-    if (!modelPattern || !isExactTokenRouteModelPattern(modelPattern) || modelCandidates.has(modelPattern)) continue;
-
-    // 映射别名本来就可能没有同名上游模型。
-    if (route.modelMapping) continue;
-    await syncChannels(route.id, new Map());
-    const deleted = await deleteUnusedExactRoute(route.id, modelPattern, options.deletedOwnerSourceIds?.has(route.id));
-    if (deleted > 0) {
-      removedRoutes += deleted;
-      affectedExactRouteIds.delete(route.id);
-      removedExactRouteSnapshots.push({ modelPattern, routeMode: route.routeMode, enabled: !!route.enabled });
-    }
-  }
-
-  const exactRouteTopologyChanged = affectedExactRouteIds.size > 0 || removedRoutes > 0;
-  const patternRouteSync = exactRouteTopologyChanged || options.rebuildPatternRoutes
-    ? await syncPatternRouteChannelsAfterAffectedRouteChanges({
-      affectedRouteIds: [...affectedExactRouteIds],
-      removedRoutes: removedExactRouteSnapshots,
-      allowedModelNames: modelNames,
-      allowedAvailabilityCandidateKeys: Array.from(modelCandidates.entries()).flatMap(([modelName, candidates]) => (
-        Array.from(candidates.values())
-          .filter((candidate) => candidate.tokenId != null)
-          .map((candidate) => `${candidate.accountId}:${candidate.tokenId}:${normalizeModelAlias(modelName)}`)
-      )),
-      rebuildAllPatternRoutes: options.rebuildPatternRoutes === true,
-    })
-    : {
-      rebuiltRoutes: 0,
-      routeIds: [],
-      removedChannels: 0,
-      createdChannels: 0,
-    };
-  createdChannels += patternRouteSync.createdChannels;
-  removedChannels += patternRouteSync.removedChannels;
-
-  // 主动删除时通道已被级联清理，即使没有群组来源，重建计数也可能看不到这次变更。
-  if (options.deletedOwnerSourceIds !== undefined || exactRouteTopologyChanged
-    || patternRouteSync.createdChannels > 0 || patternRouteSync.removedChannels > 0) {
-    await clearAllRouteDecisionSnapshots();
-  }
-
-  invalidateTokenRouterCache();
-
-  return {
-    models: modelCandidates.size,
-    createdRoutes,
-    createdChannels,
-    removedChannels,
-    removedRoutes,
-    rebuiltPatternRoutes: patternRouteSync.rebuiltRoutes,
-    patternRouteCreatedChannels: patternRouteSync.createdChannels,
-    patternRouteRemovedChannels: patternRouteSync.removedChannels,
-  };
 }
 
 async function runRefreshModelsAndRebuildRoutes(options: RebuildTokenRoutesOptions = {}) {

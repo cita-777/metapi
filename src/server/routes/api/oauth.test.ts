@@ -3390,457 +3390,96 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
   });
 
-  it('creates and deletes an oauth route unit, collapsing grouped accounts into one route channel', async () => {
+  async function seedPoolAccounts() {
     const site = await db.insert(schema.sites).values({
-      name: 'ChatGPT Codex OAuth',
-      url: 'https://chatgpt.com/backend-api/codex',
-      platform: 'codex',
-      status: 'active',
+      name: 'pool', platform: 'codex', url: 'http://127.0.0.1',
     }).returning().get();
-
-    const accountA = await db.insert(schema.accounts).values({
+    const accounts = await db.insert(schema.accounts).values(['a', 'b'].map(accountKey => ({
       siteId: site.id,
-      username: 'pool-a@example.com',
-      accessToken: 'oauth-access-token-a',
-      apiToken: null,
-      status: 'active',
+      username: accountKey,
+      accessToken: 'session-' + accountKey,
       oauthProvider: 'codex',
-      oauthAccountKey: 'chatgpt-pool-a',
-      extraConfig: JSON.stringify({
-        credentialMode: 'session',
-        oauth: {
-          provider: 'codex',
-          accountId: 'chatgpt-pool-a',
-          accountKey: 'chatgpt-pool-a',
-          email: 'pool-a@example.com',
-        },
-      }),
-    }).returning().get();
-    const accountB = await db.insert(schema.accounts).values({
-      siteId: site.id,
-      username: 'pool-b@example.com',
-      accessToken: 'oauth-access-token-b',
-      apiToken: null,
-      status: 'active',
-      oauthProvider: 'codex',
-      oauthAccountKey: 'chatgpt-pool-b',
-      extraConfig: JSON.stringify({
-        credentialMode: 'session',
-        oauth: {
-          provider: 'codex',
-          accountId: 'chatgpt-pool-b',
-          accountKey: 'chatgpt-pool-b',
-          email: 'pool-b@example.com',
-        },
-      }),
-    }).returning().get();
-
-    await db.insert(schema.modelAvailability).values([
-      {
-        accountId: accountA.id,
-        modelName: 'gpt-5.4',
-        available: true,
-      },
-      {
-        accountId: accountB.id,
-        modelName: 'gpt-5.4',
-        available: true,
-      },
-    ]).run();
-
+      oauthAccountKey: accountKey,
+      extraConfig: JSON.stringify({ credentialMode: 'session', oauth: {
+        provider: 'codex', accountId: accountKey, accountKey, email: accountKey + '@example.test',
+      } }),
+    }))).returning().all();
+    const accountIds = accounts.map(account => account.id);
+    await db.insert(schema.modelAvailability).values(accountIds.map(accountId => ({
+      accountId, modelName: 'gpt-5.4', available: true,
+    }))).run();
     await routeRefreshWorkflow.rebuildRoutesOnly();
-    expect(await db.select().from(schema.routeChannels).all()).toHaveLength(2);
+    return accountIds;
+  }
 
-    const createResponse = await app.inject({
-      method: 'POST',
-      url: '/api/trpc/oauth.createUnit',
-      payload: {
-        accountIds: [accountA.id, accountB.id],
-        name: 'Codex Pool',
-        strategy: 'round_robin',
-      },
-    });
-
-    expect(createResponse.statusCode).toBe(200);
-    expect(createResponse.json().result.data).toMatchObject({
-      success: true,
-      routeUnit: expect.objectContaining({
-        name: 'Codex Pool',
-        strategy: 'round_robin',
-        memberCount: 2,
-      }),
-    });
-
-    const groupedChannels = await db.select().from(schema.routeChannels).all();
-    expect(groupedChannels).toHaveLength(1);
-    expect(groupedChannels[0]).toMatchObject({
-      oauthRouteUnitId: expect.any(Number),
-    });
-
-    const listResponse = await app.inject({
-      method: 'GET',
-      url: '/api/oauth/connections',
-    });
-    expect(listResponse.statusCode).toBe(200);
-    expect(listResponse.json()).toMatchObject({
-      items: expect.arrayContaining([
-        expect.objectContaining({
-          accountId: accountA.id,
-          routeUnit: expect.objectContaining({
-            name: 'Codex Pool',
-            strategy: 'round_robin',
-            memberCount: 2,
-          }),
-        }),
-        expect.objectContaining({
-          accountId: accountB.id,
-          routeUnit: expect.objectContaining({
-            name: 'Codex Pool',
-            strategy: 'round_robin',
-            memberCount: 2,
-          }),
-        }),
-      ]),
-    });
-
-    const deleteResponse = await app.inject({
-      method: 'POST',
-      payload: { routeUnitId: groupedChannels[0]?.oauthRouteUnitId }, url: '/api/trpc/oauth.deleteUnit',
-    });
-    expect(deleteResponse.statusCode).toBe(200);
-    expect(deleteResponse.json().result.data).toMatchObject({ success: true });
-
-    const splitChannels = await db.select().from(schema.routeChannels).all();
-    expect(splitChannels).toHaveLength(2);
-    expect(splitChannels.every((row) => row.oauthRouteUnitId == null)).toBe(true);
+  const createUnit = (accountIds: number[], strategy = 'round_robin') => app.inject({
+    method: 'POST', url: '/api/trpc/oauth.createUnit', payload: { accountIds, name: 'Codex Pool', strategy },
+  });
+  const deleteUnit = (routeUnitId: number) => app.inject({
+    method: 'POST', url: '/api/trpc/oauth.deleteUnit', payload: { routeUnitId },
   });
 
-  it('rolls back oauth route unit creation when route rebuild fails', async () => {
-    const site = await db.insert(schema.sites).values({
-      name: 'ChatGPT Codex OAuth',
-      url: 'https://chatgpt.com/backend-api/codex',
-      platform: 'codex',
-      status: 'active',
-    }).returning().get();
+  it.each(['round_robin', 'stick_until_unavailable'])('合并与拆分 OAuth 池后，连接列表和通道一致（%s）', async (strategy) => {
+    const accountIds = await seedPoolAccounts();
+    const channels = () => db.select().from(schema.routeChannels).orderBy(schema.routeChannels.accountId).all();
+    const connections = async () => {
+      const response = await app.inject({ method: 'GET', url: '/api/oauth/connections' });
+      expect(response.statusCode).toBe(200);
+      return response.json().items as Array<{ accountId: number; routeUnit?: { kind: string } }>;
+    };
+    expect(await channels()).toHaveLength(2);
+    const response = await createUnit(accountIds, strategy);
+    expect(response.statusCode).toBe(200);
+    const { routeUnit } = response.json().result.data;
+    const summary = { name: 'Codex Pool', strategy, memberCount: 2 };
+    expect(response.json().result.data).toMatchObject({ success: true, routeUnit: { id: expect.any(Number), ...summary } });
+    expect(await channels()).toMatchObject([{ oauthRouteUnitId: routeUnit.id }]);
+    expect(await connections()).toEqual(expect.arrayContaining(accountIds.map(accountId =>
+      expect.objectContaining({ accountId, routeUnit: expect.objectContaining(summary) }))));
 
-    const first = await db.insert(schema.accounts).values({
-      siteId: site.id,
-      username: 'rollback-create-a@example.com',
-      accessToken: 'rollback-create-access-a',
-      status: 'active',
-      oauthProvider: 'codex',
-      oauthAccountKey: 'rollback-create-a',
-      extraConfig: JSON.stringify({
-        oauth: {
-          provider: 'codex',
-          accountId: 'rollback-create-a',
-          accountKey: 'rollback-create-a',
-          email: 'rollback-create-a@example.com',
-          refreshToken: 'rollback-create-refresh-a',
-        },
-      }),
-    }).returning().get();
-    const second = await db.insert(schema.accounts).values({
-      siteId: site.id,
-      username: 'rollback-create-b@example.com',
-      accessToken: 'rollback-create-access-b',
-      status: 'active',
-      oauthProvider: 'codex',
-      oauthAccountKey: 'rollback-create-b',
-      extraConfig: JSON.stringify({
-        oauth: {
-          provider: 'codex',
-          accountId: 'rollback-create-b',
-          accountKey: 'rollback-create-b',
-          email: 'rollback-create-b@example.com',
-          refreshToken: 'rollback-create-refresh-b',
-        },
-      }),
-    }).returning().get();
+    const removed = await deleteUnit(routeUnit.id);
+    expect(removed.statusCode).toBe(200);
+    expect(removed.json().result.data.success).toBe(true);
+    expect(await channels()).toMatchObject(accountIds.map(accountId => ({ accountId, oauthRouteUnitId: null })));
+    expect((await connections()).every(item => item.routeUnit?.kind !== 'route_unit')).toBe(true);
+  });
 
-    await db.insert(schema.modelAvailability).values([
-      { accountId: first.id, modelName: 'gpt-5.4', available: true },
-      { accountId: second.id, modelName: 'gpt-5.4', available: true },
-    ]).run();
-
-    await routeRefreshWorkflow.rebuildRoutesOnly();
-    const rebuildSpy = vi.spyOn(routeRefreshWorkflow, 'rebuildRoutesOnly');
-    rebuildSpy.mockImplementationOnce(async () => {
-      throw new Error('route rebuild failed');
+  it.each(['创建时重建通配组', '删除池成员', '删除后重建通配组'])('%s失败时完整保留原有通道、池成员和统计', async (stage) => {
+    await db.insert(schema.tokenRoutes).values({ modelPattern: 'gpt-*' }).run();
+    const accountIds = await seedPoolAccounts();
+    const create = stage === '创建时重建通配组';
+    const unitId = create ? undefined : (await createUnit(accountIds)).json().result.data.routeUnit.id;
+    const stats = { successCount: 11, failCount: 3, totalCost: 2.5, cooldownUntil: '2099-01-01T00:00:00.000Z' };
+    await db.update(schema.routeChannels).set({ ...stats, sortOrder: 4 }).run();
+    await db.update(schema.oauthRouteUnitMembers).set(stats).run();
+    await db.update(schema.tokenRoutes).set({ decisionSnapshot: '{}' }).run();
+    const snapshot = async () => ({
+      units: await db.select().from(schema.oauthRouteUnits).all(),
+      members: await db.select().from(schema.oauthRouteUnitMembers).orderBy(schema.oauthRouteUnitMembers.id).all(),
+      routes: await db.select().from(schema.tokenRoutes).orderBy(schema.tokenRoutes.id).all(),
+      channels: await db.select().from(schema.routeChannels).orderBy(schema.routeChannels.id).all(),
     });
-
+    const before = await snapshot();
+    expect(before.channels).toHaveLength(create ? 4 : 2);
+    // 让前面的写入真实发生后再失败，验证池和两类通道都回到同一份状态。
+    await db.run(stage === '删除池成员'
+      ? sql`CREATE TRIGGER fail_unit BEFORE DELETE ON oauth_route_unit_members BEGIN SELECT RAISE(ABORT, 'fixture'); END`
+      : sql`CREATE TRIGGER fail_unit BEFORE INSERT ON route_channels WHEN NEW.source_model IS NOT NULL
+          BEGIN SELECT RAISE(ABORT, 'fixture'); END`);
     try {
-      const response = await app.inject({
-        method: 'POST',
-        url: '/api/trpc/oauth.createUnit',
-        payload: {
-          accountIds: [first.id, second.id],
-          name: 'Rollback Pool',
-          strategy: 'round_robin',
-        },
-      });
-
+      const response = create ? await createUnit(accountIds) : await deleteUnit(unitId);
       expect(response.statusCode).toBe(500);
-      expect(response.json().error).toMatchObject({
-        data: { code: 'INTERNAL_SERVER_ERROR' },
-      });
-      expect(await db.select().from(schema.oauthRouteUnits).all()).toHaveLength(0);
-      expect(await db.select().from(schema.oauthRouteUnitMembers).all()).toHaveLength(0);
-      const routeChannels = await db.select().from(schema.routeChannels).all();
-      expect(routeChannels).toHaveLength(2);
-      expect(routeChannels.every((row) => row.oauthRouteUnitId == null)).toBe(true);
+      expect(response.json().error.data.code).toBe('INTERNAL_SERVER_ERROR');
+      expect(await snapshot()).toEqual(before);
     } finally {
-      rebuildSpy.mockRestore();
+      await db.run(sql`DROP TRIGGER fail_unit`);
     }
   });
 
-  it('rolls back oauth route unit deletion when route rebuild fails', async () => {
-    const site = await db.insert(schema.sites).values({
-      name: 'ChatGPT Codex OAuth',
-      url: 'https://chatgpt.com/backend-api/codex',
-      platform: 'codex',
-      status: 'active',
-    }).returning().get();
-
-    const first = await db.insert(schema.accounts).values({
-      siteId: site.id,
-      username: 'rollback-delete-a@example.com',
-      accessToken: 'rollback-delete-access-a',
-      status: 'active',
-      oauthProvider: 'codex',
-      oauthAccountKey: 'rollback-delete-a',
-      extraConfig: JSON.stringify({
-        oauth: {
-          provider: 'codex',
-          accountId: 'rollback-delete-a',
-          accountKey: 'rollback-delete-a',
-          email: 'rollback-delete-a@example.com',
-          refreshToken: 'rollback-delete-refresh-a',
-        },
-      }),
-    }).returning().get();
-    const second = await db.insert(schema.accounts).values({
-      siteId: site.id,
-      username: 'rollback-delete-b@example.com',
-      accessToken: 'rollback-delete-access-b',
-      status: 'active',
-      oauthProvider: 'codex',
-      oauthAccountKey: 'rollback-delete-b',
-      extraConfig: JSON.stringify({
-        oauth: {
-          provider: 'codex',
-          accountId: 'rollback-delete-b',
-          accountKey: 'rollback-delete-b',
-          email: 'rollback-delete-b@example.com',
-          refreshToken: 'rollback-delete-refresh-b',
-        },
-      }),
-    }).returning().get();
-
-    await db.insert(schema.modelAvailability).values([
-      { accountId: first.id, modelName: 'gpt-5.4', available: true },
-      { accountId: second.id, modelName: 'gpt-5.4', available: true },
-    ]).run();
-
-    await routeRefreshWorkflow.rebuildRoutesOnly();
-
-    const createResponse = await app.inject({
-      method: 'POST',
-      url: '/api/trpc/oauth.createUnit',
-      payload: {
-        accountIds: [first.id, second.id],
-        name: 'Rollback Delete Pool',
-        strategy: 'round_robin',
-      },
-    });
-    expect(createResponse.statusCode).toBe(200);
-    const routeUnitId = createResponse.json().result.data.routeUnit?.id as number;
-
-    const rebuildSpy = vi.spyOn(routeRefreshWorkflow, 'rebuildRoutesOnly');
-    rebuildSpy.mockImplementationOnce(async () => {
-      throw new Error('route rebuild failed');
-    });
-
-    try {
-      const response = await app.inject({
-        method: 'POST',
-        payload: { routeUnitId: routeUnitId }, url: '/api/trpc/oauth.deleteUnit',
-      });
-
-      expect(response.statusCode).toBe(500);
-      expect(response.json().error).toMatchObject({
-        data: { code: 'INTERNAL_SERVER_ERROR' },
-      });
-
-      const routeUnits = await db.select().from(schema.oauthRouteUnits).all();
-      expect(routeUnits).toHaveLength(1);
-      const members = await db.select().from(schema.oauthRouteUnitMembers).all();
-      expect(members).toHaveLength(2);
-      const routeChannels = await db.select().from(schema.routeChannels).all();
-      expect(routeChannels).toHaveLength(1);
-      expect(routeChannels[0]?.oauthRouteUnitId).toBe(routeUnitId);
-    } finally {
-      rebuildSpy.mockRestore();
-    }
-  });
-
-  it('restores oauth route unit route channels when delete rebuild keeps failing', async () => {
-    const site = await db.insert(schema.sites).values({
-      name: 'ChatGPT Codex OAuth',
-      url: 'https://chatgpt.com/backend-api/codex',
-      platform: 'codex',
-      status: 'active',
-    }).returning().get();
-
-    const first = await db.insert(schema.accounts).values({
-      siteId: site.id,
-      username: 'rollback-delete-double-fail-a@example.com',
-      accessToken: 'rollback-delete-double-fail-access-a',
-      status: 'active',
-      oauthProvider: 'codex',
-      oauthAccountKey: 'rollback-delete-double-fail-a',
-      extraConfig: JSON.stringify({
-        oauth: {
-          provider: 'codex',
-          accountId: 'rollback-delete-double-fail-a',
-          accountKey: 'rollback-delete-double-fail-a',
-          email: 'rollback-delete-double-fail-a@example.com',
-          refreshToken: 'rollback-delete-double-fail-refresh-a',
-        },
-      }),
-    }).returning().get();
-    const second = await db.insert(schema.accounts).values({
-      siteId: site.id,
-      username: 'rollback-delete-double-fail-b@example.com',
-      accessToken: 'rollback-delete-double-fail-access-b',
-      status: 'active',
-      oauthProvider: 'codex',
-      oauthAccountKey: 'rollback-delete-double-fail-b',
-      extraConfig: JSON.stringify({
-        oauth: {
-          provider: 'codex',
-          accountId: 'rollback-delete-double-fail-b',
-          accountKey: 'rollback-delete-double-fail-b',
-          email: 'rollback-delete-double-fail-b@example.com',
-          refreshToken: 'rollback-delete-double-fail-refresh-b',
-        },
-      }),
-    }).returning().get();
-
-    await db.insert(schema.modelAvailability).values([
-      { accountId: first.id, modelName: 'gpt-5.4', available: true },
-      { accountId: second.id, modelName: 'gpt-5.4', available: true },
-    ]).run();
-
-    await routeRefreshWorkflow.rebuildRoutesOnly();
-
-    const createResponse = await app.inject({
-      method: 'POST',
-      url: '/api/trpc/oauth.createUnit',
-      payload: {
-        accountIds: [first.id, second.id],
-        name: 'Rollback Delete Double Fail Pool',
-        strategy: 'round_robin',
-      },
-    });
-    expect(createResponse.statusCode).toBe(200);
-    const routeUnitId = createResponse.json().result.data.routeUnit?.id as number;
-
-    const rebuildSpy = vi.spyOn(routeRefreshWorkflow, 'rebuildRoutesOnly');
-    rebuildSpy.mockImplementation(async () => {
-      throw new Error('route rebuild failed');
-    });
-
-    try {
-      const response = await app.inject({
-        method: 'POST',
-        payload: { routeUnitId: routeUnitId }, url: '/api/trpc/oauth.deleteUnit',
-      });
-
-      expect(response.statusCode).toBe(500);
-      expect(response.json().error).toMatchObject({
-        data: { code: 'INTERNAL_SERVER_ERROR' },
-      });
-
-      const routeUnits = await db.select().from(schema.oauthRouteUnits).all();
-      expect(routeUnits).toHaveLength(1);
-      const members = await db.select().from(schema.oauthRouteUnitMembers).all();
-      expect(members).toHaveLength(2);
-      const routeChannels = await db.select().from(schema.routeChannels).all();
-      expect(routeChannels).toHaveLength(1);
-      expect(routeChannels[0]?.oauthRouteUnitId).toBe(routeUnitId);
-    } finally {
-      rebuildSpy.mockRestore();
-    }
-  });
-
-  it('rejects unnormalized route unit strategy values from the HTTP payload', async () => {
-    const site = await db.insert(schema.sites).values({
-      name: 'ChatGPT Codex OAuth',
-      url: 'https://chatgpt.com/backend-api/codex',
-      platform: 'codex',
-      status: 'active',
-    }).returning().get();
-
-    const first = await db.insert(schema.accounts).values({
-      siteId: site.id,
-      username: 'normalized-strategy-a@example.com',
-      accessToken: 'normalized-strategy-access-a',
-      status: 'active',
-      oauthProvider: 'codex',
-      oauthAccountKey: 'normalized-strategy-a',
-      extraConfig: JSON.stringify({
-        oauth: {
-          provider: 'codex',
-          accountId: 'normalized-strategy-a',
-          accountKey: 'normalized-strategy-a',
-          email: 'normalized-strategy-a@example.com',
-          refreshToken: 'normalized-strategy-refresh-a',
-        },
-      }),
-    }).returning().get();
-    const second = await db.insert(schema.accounts).values({
-      siteId: site.id,
-      username: 'normalized-strategy-b@example.com',
-      accessToken: 'normalized-strategy-access-b',
-      status: 'active',
-      oauthProvider: 'codex',
-      oauthAccountKey: 'normalized-strategy-b',
-      extraConfig: JSON.stringify({
-        oauth: {
-          provider: 'codex',
-          accountId: 'normalized-strategy-b',
-          accountKey: 'normalized-strategy-b',
-          email: 'normalized-strategy-b@example.com',
-          refreshToken: 'normalized-strategy-refresh-b',
-        },
-      }),
-    }).returning().get();
-
-    await db.insert(schema.modelAvailability).values([
-      { accountId: first.id, modelName: 'gpt-5.4', available: true },
-      { accountId: second.id, modelName: 'gpt-5.4', available: true },
-    ]).run();
-
-    await routeRefreshWorkflow.rebuildRoutesOnly();
-
-    const createResponse = await app.inject({
-      method: 'POST',
-      url: '/api/trpc/oauth.createUnit',
-      payload: {
-        accountIds: [first.id, second.id],
-        name: 'Normalized Strategy Pool',
-        strategy: '  STICK_UNTIL_UNAVAILABLE  ',
-      },
-    });
-
-    expect(createResponse.statusCode).toBe(400);
-    expect(createResponse.json().error.data.code).toBe('BAD_REQUEST');
-
-
-
-
-
+  it('拒绝未规范化的路由池策略', async () => {
+    const response = await createUnit(await seedPoolAccounts(), '  STICK_UNTIL_UNAVAILABLE  ');
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
   });
 
   it('imports multiple oauth json objects in one batch and applies the explicit system proxy setting', async () => {
@@ -3896,125 +3535,6 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const routeRows = await db.select().from(schema.routeChannels).all();
     expect(routeRows).toHaveLength(1);
-  });
-
-  it('creates and deletes an oauth route unit, collapsing and restoring route channels', async () => {
-    const buildOauthExtraConfig = (email: string, accountKey: string) => JSON.stringify({
-      credentialMode: 'session',
-      oauth: {
-        provider: 'codex',
-        accountId: accountKey,
-        accountKey,
-        email,
-        planType: 'plus',
-        refreshToken: `refresh-${accountKey}`,
-      },
-    });
-
-    const site = await db.insert(schema.sites).values({
-      name: 'ChatGPT Codex OAuth',
-      url: 'https://chatgpt.com/backend-api/codex',
-      platform: 'codex',
-      status: 'active',
-    }).returning().get();
-
-    const first = await db.insert(schema.accounts).values({
-      siteId: site.id,
-      username: 'pool-a@example.com',
-      accessToken: 'access-a',
-      apiToken: null,
-      status: 'active',
-      oauthProvider: 'codex',
-      oauthAccountKey: 'pool-a',
-      extraConfig: buildOauthExtraConfig('pool-a@example.com', 'pool-a'),
-    }).returning().get();
-    const second = await db.insert(schema.accounts).values({
-      siteId: site.id,
-      username: 'pool-b@example.com',
-      accessToken: 'access-b',
-      apiToken: null,
-      status: 'active',
-      oauthProvider: 'codex',
-      oauthAccountKey: 'pool-b',
-      extraConfig: buildOauthExtraConfig('pool-b@example.com', 'pool-b'),
-    }).returning().get();
-
-    await db.insert(schema.modelAvailability).values([
-      {
-        accountId: first.id,
-        modelName: 'gpt-5.4',
-        available: true,
-      },
-      {
-        accountId: second.id,
-        modelName: 'gpt-5.4',
-        available: true,
-      },
-    ]).run();
-
-    await routeRefreshWorkflow.rebuildRoutesOnly();
-
-    expect(await db.select().from(schema.routeChannels).all()).toHaveLength(2);
-
-    const createResponse = await app.inject({
-      method: 'POST',
-      url: '/api/trpc/oauth.createUnit',
-      payload: {
-        accountIds: [first.id, second.id],
-        name: 'Codex Pool',
-        strategy: 'round_robin',
-      },
-    });
-
-    expect(createResponse.statusCode).toBe(200);
-    const createBody = createResponse.json().result.data as { success?: boolean; routeUnit?: { id?: number } };
-    expect(createBody).toMatchObject({
-      success: true,
-      routeUnit: {
-        name: 'Codex Pool',
-        strategy: 'round_robin',
-      },
-    });
-
-    const routeRows = await db.select().from(schema.routeChannels).all();
-    expect(routeRows).toHaveLength(1);
-
-    const connectionsResponse = await app.inject({
-      method: 'GET',
-      url: '/api/oauth/connections',
-    });
-    expect(connectionsResponse.statusCode).toBe(200);
-    expect(connectionsResponse.json()).toMatchObject({
-      items: expect.arrayContaining([
-        expect.objectContaining({
-          accountId: first.id,
-          routeUnit: expect.objectContaining({
-            name: 'Codex Pool',
-            strategy: 'round_robin',
-            memberCount: 2,
-          }),
-        }),
-        expect.objectContaining({
-          accountId: second.id,
-          routeUnit: expect.objectContaining({
-            name: 'Codex Pool',
-            strategy: 'round_robin',
-            memberCount: 2,
-          }),
-        }),
-      ]),
-    });
-
-    const deleteResponse = await app.inject({
-      method: 'POST',
-      payload: { routeUnitId: createBody.routeUnit?.id }, url: '/api/trpc/oauth.deleteUnit',
-    });
-
-    expect(deleteResponse.statusCode).toBe(200);
-    expect(deleteResponse.json().result.data).toMatchObject({
-      success: true,
-    });
-    expect(await db.select().from(schema.routeChannels).all()).toHaveLength(2);
   });
 
   it('updates oauth account proxy settings without starting a new oauth session and refreshes routes', async () => {
@@ -4169,213 +3689,6 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     expect(routeRows.map((row) => row.modelPattern).sort()).toEqual(['gpt-5.4', 'gpt-5.4-mini']);
     const routeChannels = await db.select().from(schema.routeChannels).all();
     expect(routeChannels).toHaveLength(2);
-  });
-
-  it('creates an oauth route unit and collapses multiple oauth accounts into one route channel', async () => {
-    const site = await db.insert(schema.sites).values({
-      name: 'ChatGPT Codex OAuth',
-      url: 'https://chatgpt.com/backend-api/codex',
-      platform: 'codex',
-      status: 'active',
-    }).returning().get();
-
-    const accountA = await db.insert(schema.accounts).values({
-      siteId: site.id,
-      username: 'pool-a@example.com',
-      accessToken: 'oauth-access-pool-a',
-      apiToken: null,
-      status: 'active',
-      oauthProvider: 'codex',
-      oauthAccountKey: 'pool-account-a',
-      extraConfig: JSON.stringify({
-        credentialMode: 'session',
-        oauth: {
-          provider: 'codex',
-          accountId: 'pool-account-a',
-          accountKey: 'pool-account-a',
-          email: 'pool-a@example.com',
-        },
-      }),
-    }).returning().get();
-    const accountB = await db.insert(schema.accounts).values({
-      siteId: site.id,
-      username: 'pool-b@example.com',
-      accessToken: 'oauth-access-pool-b',
-      apiToken: null,
-      status: 'active',
-      oauthProvider: 'codex',
-      oauthAccountKey: 'pool-account-b',
-      extraConfig: JSON.stringify({
-        credentialMode: 'session',
-        oauth: {
-          provider: 'codex',
-          accountId: 'pool-account-b',
-          accountKey: 'pool-account-b',
-          email: 'pool-b@example.com',
-        },
-      }),
-    }).returning().get();
-
-    await db.insert(schema.modelAvailability).values([
-      {
-        accountId: accountA.id,
-        modelName: 'gpt-5.4',
-        available: true,
-      },
-      {
-        accountId: accountB.id,
-        modelName: 'gpt-5.4',
-        available: true,
-      },
-    ]).run();
-    await routeRefreshWorkflow.rebuildRoutesOnly();
-
-    expect(await db.select().from(schema.routeChannels).all()).toHaveLength(2);
-
-    const response = await app.inject({
-      method: 'POST',
-      url: '/api/trpc/oauth.createUnit',
-      payload: {
-        accountIds: [accountA.id, accountB.id],
-        name: 'Codex Pool',
-        strategy: 'round_robin',
-      },
-    });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.json().result.data).toMatchObject({
-      success: true,
-      routeUnit: {
-        name: 'Codex Pool',
-        strategy: 'round_robin',
-        memberCount: 2,
-      },
-    });
-
-    const routeChannels = await db.select().from(schema.routeChannels).all();
-    expect(routeChannels).toHaveLength(1);
-
-    const connectionsResponse = await app.inject({
-      method: 'GET',
-      url: '/api/oauth/connections',
-    });
-    expect(connectionsResponse.statusCode).toBe(200);
-    expect(connectionsResponse.json()).toMatchObject({
-      items: expect.arrayContaining([
-        expect.objectContaining({
-          accountId: accountA.id,
-          routeUnit: expect.objectContaining({
-            kind: 'route_unit',
-            id: expect.any(Number),
-            name: 'Codex Pool',
-            strategy: 'round_robin',
-            memberCount: 2,
-          }),
-        }),
-        expect.objectContaining({
-          accountId: accountB.id,
-          routeUnit: expect.objectContaining({
-            kind: 'route_unit',
-            id: expect.any(Number),
-            name: 'Codex Pool',
-            strategy: 'round_robin',
-            memberCount: 2,
-          }),
-        }),
-      ]),
-    });
-  });
-
-  it('deletes an oauth route unit and restores single-account route channels', async () => {
-    const site = await db.insert(schema.sites).values({
-      name: 'ChatGPT Codex OAuth',
-      url: 'https://chatgpt.com/backend-api/codex',
-      platform: 'codex',
-      status: 'active',
-    }).returning().get();
-
-    const accountA = await db.insert(schema.accounts).values({
-      siteId: site.id,
-      username: 'split-a@example.com',
-      accessToken: 'oauth-access-split-a',
-      apiToken: null,
-      status: 'active',
-      oauthProvider: 'codex',
-      oauthAccountKey: 'split-account-a',
-      extraConfig: JSON.stringify({
-        credentialMode: 'session',
-        oauth: {
-          provider: 'codex',
-          accountId: 'split-account-a',
-          accountKey: 'split-account-a',
-          email: 'split-a@example.com',
-        },
-      }),
-    }).returning().get();
-    const accountB = await db.insert(schema.accounts).values({
-      siteId: site.id,
-      username: 'split-b@example.com',
-      accessToken: 'oauth-access-split-b',
-      apiToken: null,
-      status: 'active',
-      oauthProvider: 'codex',
-      oauthAccountKey: 'split-account-b',
-      extraConfig: JSON.stringify({
-        credentialMode: 'session',
-        oauth: {
-          provider: 'codex',
-          accountId: 'split-account-b',
-          accountKey: 'split-account-b',
-          email: 'split-b@example.com',
-        },
-      }),
-    }).returning().get();
-
-    await db.insert(schema.modelAvailability).values([
-      {
-        accountId: accountA.id,
-        modelName: 'gpt-5.4',
-        available: true,
-      },
-      {
-        accountId: accountB.id,
-        modelName: 'gpt-5.4',
-        available: true,
-      },
-    ]).run();
-    await routeRefreshWorkflow.rebuildRoutesOnly();
-
-    const created = await app.inject({
-      method: 'POST',
-      url: '/api/trpc/oauth.createUnit',
-      payload: {
-        accountIds: [accountA.id, accountB.id],
-        name: 'Codex Split Pool',
-        strategy: 'stick_until_unavailable',
-      },
-    });
-    const routeUnitId = (created.json().result.data as { routeUnit?: { id?: number } }).routeUnit?.id;
-    expect(typeof routeUnitId).toBe('number');
-
-    const deleteResponse = await app.inject({
-      method: 'POST',
-      payload: { routeUnitId: routeUnitId }, url: '/api/trpc/oauth.deleteUnit',
-    });
-    expect(deleteResponse.statusCode).toBe(200);
-    expect(deleteResponse.json().result.data).toMatchObject({
-      success: true,
-    });
-
-    const routeChannels = await db.select().from(schema.routeChannels).all();
-    expect(routeChannels).toHaveLength(2);
-
-    const connectionsResponse = await app.inject({
-      method: 'GET',
-      url: '/api/oauth/connections',
-    });
-    expect(connectionsResponse.statusCode).toBe(200);
-    const items = (connectionsResponse.json() as { items: Array<{ routeUnit?: { kind?: string } | null }> }).items;
-    expect(items.every((item) => item.routeUnit?.kind !== 'route_unit')).toBe(true);
   });
 
   it('keeps multiple codex team workspaces with the same email as separate oauth connections', async () => {

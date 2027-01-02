@@ -377,12 +377,11 @@ async function populateRouteChannelsByModelPatternInternal(
 }
 
 async function reconcileAutomaticChannels(
-  tx: typeof db, routeId: number, modelPattern: string, options: RebuildPatternRouteOptions,
+  tx: typeof db, { id: routeId, modelPattern }: RoutePattern,
+  rows: (typeof schema.routeChannels.$inferSelect)[],
+  pending: Map<string, PatternRouteChannelCandidate>,
 ) {
-  const pending = await collectPatternCandidates(routeId, modelPattern, options, tx);
   const { routeChannels } = schema;
-  const query = tx.select().from(routeChannels).where(eq(routeChannels.routeId, routeId)).orderBy(routeChannels.id);
-  const rows = await forUpdate(query).all();
   const existing: { key: string; channel: typeof routeChannels.$inferSelect }[] =
     rows.map((channel) => ({ key: buildChannelPairKey(channel, modelPattern), channel }));
 
@@ -448,6 +447,16 @@ export function automaticChannelCondition() {
   return or(eq(manualOverride, false), isNull(manualOverride));
 }
 
+export function groupChannelsByRoute<T extends { routeId: number }>(channels: readonly T[]) {
+  const byRoute = new Map<number, T[]>();
+  for (const channel of channels) {
+    const rows = byRoute.get(channel.routeId);
+    if (rows) rows.push(channel);
+    else byRoute.set(channel.routeId, [channel]);
+  }
+  return byRoute;
+}
+
 // 改名、重新启用时只撤下失去来源授权的自动副本。其余副本保留统计和冷却，补齐和配置更新交给提交后的同步。
 export async function pruneIneligiblePatternChannelsInTransaction(tx: DbExecutor, targets: RoutePattern[]) {
   if (!targets.length) return;
@@ -459,12 +468,7 @@ export async function pruneIneligiblePatternChannelsInTransaction(tx: DbExecutor
   type Copy = Pick<typeof routeChannels.$inferSelect, keyof typeof fields>;
   const channels: Copy[] = await forUpdate(query).all();
   if (!channels.length) return;
-  const byRoute = new Map<number, Copy[]>();
-  for (const channel of channels) {
-    const copies = byRoute.get(channel.routeId) ?? [];
-    copies.push(channel);
-    byRoute.set(channel.routeId, copies);
-  }
+  const byRoute = groupChannelsByRoute(channels);
   const candidatesFor = await loadPatternCandidates(targets.filter((target) => byRoute.has(target.id)), {}, tx);
   const stale: number[] = [];
   for (const target of targets) {
@@ -486,80 +490,65 @@ export async function removeAutomaticChannelsInTransaction(tx: typeof db, routeI
   return deleted.changes;
 }
 
-async function rebuildAutomaticRouteChannelsByModelPatternInternal(
-  routeId: number,
-  modelPattern: string | undefined,
-  options: RebuildPatternRouteOptions = {},
-): Promise<PatternRouteChannelSyncResult> {
-  const rebuilt = await db.transaction(async (tx) => {
-    // 同步恢复只接受路由 ID。在新事务里核对当前模式，不能按旧规则重建已改名或已转为精确模型的路由。
-    let pattern = modelPattern;
-    if (pattern === undefined) {
-      const query = tx.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, routeId));
-      const current: RouteModeModelPattern | undefined = await forUpdate(query).get();
-      if (!current || !isPatternGroupRoute(current)) return false;
-      pattern = current.modelPattern;
-    }
-    const diff = await reconcileAutomaticChannels(tx, routeId, pattern, options);
-    const changed = diff.removedChannels > 0 || diff.createdChannels > 0 || diff.updated;
-    if (changed) await invalidateRouteSnapshotsInTransaction(tx, [routeId]);
-    return { ...diff, changed };
+// 精确通道、通配副本和来源排除项必须一起提交。只在最外层排队，提交后再淘汰旧的选路缓存。
+export function commitRouteRebuild<T>(write: (tx: typeof db) => Promise<T>): Promise<T> {
+  return withPatternRouteMutation(async () => {
+    const result = await db.transaction(write);
+    invalidateTokenRouterCache();
+    return result;
   });
-  if (!rebuilt) return createEmptyPatternRouteChannelSyncResult();
-  if (rebuilt.changed) invalidateTokenRouterCache();
-  return {
-    rebuiltRoutes: 1,
-    routeIds: [routeId],
-    removedChannels: rebuilt.removedChannels,
-    createdChannels: rebuilt.createdChannels,
-  };
 }
 
-export async function rebuildAutomaticRouteChannelsByModelPattern(
+async function rebuildPatternRoutes(tx: typeof db, targets: RoutePattern[], options: RebuildPatternRouteOptions) {
+  const result = createEmptyPatternRouteChannelSyncResult();
+  if (!targets.length) return { result, changed: false };
+  // 同一批先拿齐已有通道的锁，再添加任一副本。不能持有前一组插入时的外键锁去等下一组的结算。
+  const { routeChannels } = schema;
+  const rows = await forUpdate(tx.select().from(routeChannels)
+    .where(inArray(routeChannels.routeId, targets.map(target => target.id))).orderBy(routeChannels.id)).all();
+  const byRoute = groupChannelsByRoute(rows);
+  const candidatesFor = await loadPatternCandidates(targets, options, tx);
+  const changed: number[] = [];
+  for (const target of targets) {
+    const diff = await reconcileAutomaticChannels(tx, target, byRoute.get(target.id) ?? [], candidatesFor(target));
+    result.rebuiltRoutes++;
+    result.routeIds.push(target.id);
+    result.removedChannels += diff.removedChannels;
+    result.createdChannels += diff.createdChannels;
+    if (diff.removedChannels || diff.createdChannels || diff.updated) changed.push(target.id);
+  }
+  if (changed.length) await invalidateRouteSnapshotsInTransaction(tx, changed);
+  return { result, changed: changed.length > 0 };
+}
+
+export function rebuildAutomaticRouteChannelsByModelPattern(
   routeId: number,
   modelPattern?: string,
   options: RebuildPatternRouteOptions = {},
 ): Promise<PatternRouteChannelSyncResult> {
-  return withPatternRouteMutation(() => rebuildAutomaticRouteChannelsByModelPatternInternal(
-    routeId,
-    modelPattern,
-    options,
-  ));
+  return withPatternRouteMutation(async () => {
+    const rebuilt = await db.transaction(async (tx) => {
+      if (modelPattern !== undefined) return rebuildPatternRoutes(tx, [{ id: routeId, modelPattern }], options);
+      // 恢复时核对当前模式，不能按旧规则重建已改名或已转为精确模型的路由。
+      const query = tx.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, routeId));
+      const current = await forUpdate(query).get();
+      if (!current || !isPatternGroupRoute(current)) return null;
+      return rebuildPatternRoutes(tx, [current], options);
+    });
+    if (!rebuilt) return createEmptyPatternRouteChannelSyncResult();
+    if (rebuilt.changed) invalidateTokenRouterCache();
+    return rebuilt.result;
+  });
 }
 
-async function rebuildAllPatternRouteChannelsInternal(
-  options: RebuildPatternRouteOptions = {},
-): Promise<PatternRouteChannelSyncResult> {
-  const includedModelPatterns = (options.includeModelPatterns || [])
-    .map((modelPattern) => modelPattern.trim())
-    .filter(Boolean);
-  const patternRoutes = (await db.select().from(schema.tokenRoutes).all())
-    .filter((route) => (
-      route.enabled
-      && isPatternGroupRoute(route)
-      && (includedModelPatterns.length === 0
-        || includedModelPatterns.some((modelPattern) => matchesTokenRouteModelPattern(modelPattern, route.modelPattern)))
-    ));
-
-  const result: PatternRouteChannelSyncResult = {
-    rebuiltRoutes: 0,
-    routeIds: [],
-    removedChannels: 0,
-    createdChannels: 0,
-  };
-
-  for (const route of patternRoutes) {
-    const routeResult = await rebuildAutomaticRouteChannelsByModelPatternInternal(route.id, route.modelPattern, options);
-    result.rebuiltRoutes += 1;
-    result.routeIds.push(route.id);
-    result.removedChannels += routeResult.removedChannels;
-    result.createdChannels += routeResult.createdChannels;
-  }
-
-  return result;
+export function selectPatternRoutes(routes: (typeof schema.tokenRoutes.$inferSelect)[], models: string[] = []) {
+  const included = models.map(name => name.trim()).filter(Boolean);
+  return routes.filter(route => route.enabled && isPatternGroupRoute(route)
+    && (!included.length || included.some(model => matchesTokenRouteModelPattern(model, route.modelPattern))));
 }
 
-async function syncPatternRouteChannelsAfterAffectedRouteChangesInternal(
+export async function syncPatternRoutesInTransaction(
+  tx: typeof db,
   input: SyncPatternRouteChannelsAfterAffectedRouteChangesInput = {},
 ): Promise<PatternRouteChannelSyncResult> {
   const affectedRouteIds = normalizeAffectedRouteIds(input.affectedRouteIds);
@@ -574,7 +563,7 @@ async function syncPatternRouteChannelsAfterAffectedRouteChangesInternal(
   let hasAffectedExactSourceRoute = false;
   const affectedExactModelPatterns: string[] = [];
   if (affectedRouteIds.length > 0) {
-    const routes = await db.select({
+    const routes = await tx.select({
       id: schema.tokenRoutes.id,
       modelPattern: schema.tokenRoutes.modelPattern,
       routeMode: schema.tokenRoutes.routeMode,
@@ -592,8 +581,8 @@ async function syncPatternRouteChannelsAfterAffectedRouteChangesInternal(
     return createEmptyPatternRouteChannelSyncResult();
   }
 
-  await clearModelExclusions(affectedExactModelPatterns);
-  await persistModelExclusions(removedExactModelPatterns);
+  await clearModelExclusions(affectedExactModelPatterns, tx);
+  await persistModelExclusions(removedExactModelPatterns, tx);
 
   const rebuildOptions: RebuildPatternRouteOptions = {
     excludeExactModelPatterns: removedExactModelPatterns,
@@ -606,11 +595,12 @@ async function syncPatternRouteChannelsAfterAffectedRouteChangesInternal(
   if (rebuildAllPatternRoutes) {
     delete rebuildOptions.includeModelPatterns;
   }
-  return rebuildAllPatternRouteChannelsInternal(rebuildOptions);
+  const targets = selectPatternRoutes(await tx.select().from(schema.tokenRoutes).all(), rebuildOptions.includeModelPatterns);
+  return (await rebuildPatternRoutes(tx, targets, rebuildOptions)).result;
 }
 
 export async function syncPatternRouteChannelsAfterAffectedRouteChanges(
   input: SyncPatternRouteChannelsAfterAffectedRouteChangesInput = {},
 ): Promise<PatternRouteChannelSyncResult> {
-  return withPatternRouteMutation(() => syncPatternRouteChannelsAfterAffectedRouteChangesInternal(input));
+  return commitRouteRebuild(tx => syncPatternRoutesInTransaction(tx, input));
 }

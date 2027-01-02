@@ -34,8 +34,8 @@ export async function saveRouteDecisionSnapshots(entries: Array<{ routeId: numbe
   }
 }
 
-export async function clearAllRouteDecisionSnapshots(): Promise<void> {
-  await db.update(schema.tokenRoutes)
+export async function clearAllRouteDecisionSnapshots(tx: typeof db): Promise<void> {
+  await tx.update(schema.tokenRoutes)
     .set({
       decisionSnapshot: null,
       decisionRefreshedAt: null,
