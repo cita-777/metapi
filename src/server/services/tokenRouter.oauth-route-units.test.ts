@@ -99,6 +99,22 @@ describe('TokenRouter oauth route units', () => {
     return { site, channel, routeUnit, draftChannel, accountA, accountB, router: new TokenRouter() };
   }
 
+  it('并发回写累加通道统计，只给实际使用的池成员计数', async () => {
+    const { channel, router, accountA, accountB } = await createRoundRobinPool();
+    await Promise.all([
+      router.recordSuccess(channel.id, 30, 0.25, 'gpt-5.4', accountB.id),
+      router.recordSuccess(channel.id, 50, 0.5, 'gpt-5.4', accountB.id),
+    ]);
+    const totals = { successCount: 2, totalLatencyMs: 80, totalCost: 0.75 };
+    const saved = await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channel.id)).get();
+    expect(saved).toMatchObject(totals);
+    const members = await db.select().from(schema.oauthRouteUnitMembers).orderBy(schema.oauthRouteUnitMembers.sortOrder).all();
+    expect(members).toMatchObject([
+      { accountId: accountA.id, successCount: 0, totalLatencyMs: 0, totalCost: 0 },
+      { accountId: accountB.id, ...totals },
+    ]);
+  });
+
   it('停用的池不能经普通、首选和列表请求派发，恢复后继续轮询', async () => {
     const { channel, routeUnit, draftChannel, router, accountA, accountB } = await createRoundRobinPool();
     const model = 'gpt-5.4';
