@@ -36,6 +36,7 @@ const recordFailureMock = vi.fn();
 const endpointUpdate = vi.fn();
 const authorizeDownstreamTokenMock = vi.fn();
 const consumeManagedKeyRequestMock = vi.fn();
+const recordManagedKeyCostUsageMock = vi.fn();
 const refreshModelsAndRebuildRoutesMock = vi.fn();
 const reportProxyAllFailedMock = vi.fn();
 const reportTokenExpiredMock = vi.fn();
@@ -69,7 +70,7 @@ vi.mock('../../services/alertService.js', () => ({
 vi.mock('../../services/downstreamApiKeyService.js', () => ({
   authorizeDownstreamToken: (...args: unknown[]) => authorizeDownstreamTokenMock(...args),
   consumeManagedKeyRequest: (...args: unknown[]) => consumeManagedKeyRequestMock(...args),
-  recordManagedKeyCostUsage: vi.fn(),
+  recordManagedKeyCostUsage: (...args: unknown[]) => recordManagedKeyCostUsageMock(...args),
   isModelAllowedByPolicyOrAllowedRoutes: async (
     model: string,
     policy: { supportedModels?: string[]; allowedRouteIds?: number[]; denyAllWhenEmpty?: boolean },
@@ -318,6 +319,7 @@ describe('responses websocket transport', () => {
     debugValues.mockClear();
     authorizeDownstreamTokenMock.mockReset();
     consumeManagedKeyRequestMock.mockReset();
+    recordManagedKeyCostUsageMock.mockClear();
     refreshModelsAndRebuildRoutesMock.mockReset();
     reportProxyAllFailedMock.mockReset();
     reportTokenExpiredMock.mockReset();
@@ -612,6 +614,73 @@ describe('responses websocket transport', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(1));
     expect(logValues.mock.calls[0][0]).toMatchObject({ totalTokens: 4, status: 'failed' });
+    expect(endpointUpdate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      cooldownUntil: expect.any(String), lastFailureReason: expect.stringContaining('503'),
+    }));
+  });
+
+  it('上游收到生成请求后直接断连，记录地址故障并停止派发', async () => {
+    const { actualModel } = selectNativeChannel();
+    siteApiEndpointRows = [{ id: 901, siteId: 44, url: upstreamSiteUrl, enabled: true, sortOrder: 0 }];
+    upstreamMessageHandler = (ws) => {
+      siteApiEndpointRows = [];
+      ws.terminate();
+    };
+    const socket = createClientSocket(baseUrl);
+    await waitForSocketOpen(socket);
+    expect((await sendResponseTurn(socket, actualModel)).type).toBe('error');
+    expect(upstreamRequests).toHaveLength(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(endpointUpdate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      cooldownUntil: expect.any(String), lastFailureReason: expect.any(String),
+    }));
+  });
+
+  it.each([false, true])('同一会话只在同一下游密钥重连时续接，回退 HTTP %s', async (fallback) => {
+    const selected = createSelectedChannel({ siteUrl: upstreamSiteUrl });
+    selectChannelMock.mockReturnValue(selected);
+    const model = selected.actualModel;
+    const connect = async (id: number) => {
+      authorizeDownstreamTokenMock.mockResolvedValue({
+        ok: true, source: 'managed', key: { id, name: 'test' }, token: 'local-' + id,
+        policy: { supportedModels: [], allowedRouteIds: [], siteWeightMultipliers: {} },
+      });
+      const socket = createClientSocket(baseUrl, { session_id: 'shared', Authorization: 'Bearer local-' + id });
+      await waitForSocketOpen(socket);
+      return socket;
+    };
+    const first = await connect(1);
+    expect((await sendResponseTurn(first, model)).type).toBe('response.completed');
+    await terminateClientSocket(first);
+    if (fallback) {
+      selectChannelMock.mockReturnValue(createSelectedChannel({ siteUrl: rejectedUpgradeSiteUrl }));
+      fetchMock.mockImplementation(async () => createSseResponse([
+        'data: {"type":"response.completed","response":{"id":"resp_fallback","status":"completed","output":[]}}\n\n',
+      ]));
+    }
+    for (const id of [2, 1]) {
+      const socket = await connect(id);
+      const received = waitForSocketMessageMatching(socket, isTurnTerminal);
+      socket.send(JSON.stringify(responseFrame('websocketToolResult', model)));
+      expect((await received).type).toBe('response.completed');
+      await terminateClientSocket(socket);
+      const body = fallback ? postedJson(fetchMock.mock.calls.length - 1).body : upstreamRequests.at(-1);
+      expect(body?.previous_response_id).toBe(id === 1 ? 'resp_upstream_1' : undefined);
+    }
+  });
+
+  it('握手后的密钥归属变化时不派发，也不消费新密钥的次数', async () => {
+    const { actualModel } = selectNativeChannel();
+    const socket = createClientSocket(baseUrl);
+    await waitForSocketOpen(socket);
+    authorizeDownstreamTokenMock.mockResolvedValueOnce({
+      ok: true, source: 'managed', key: { id: 3, name: 'test' }, token: 'local',
+      policy: { supportedModels: [], allowedRouteIds: [], siteWeightMultipliers: {} },
+    });
+    expect(await sendResponseTurn(socket, actualModel)).toMatchObject({ type: 'error', status: 401 });
+    expect(consumeManagedKeyRequestMock).not.toHaveBeenCalled();
+    expect(upstreamConnectionCount).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('同协议 API Key 保留预览、续接与上游事件的原文，握手只沿用允许的客户端字段', async () => {
@@ -2665,17 +2734,18 @@ describe('responses websocket transport', () => {
         });
 
         it('WebSocket 直连已输出后续接失败，只结算一次被替换的失败终帧用量', async () => {
+          authorizeDownstreamTokenMock.mockResolvedValue({
+            ok: true, source: 'managed', token: 'synthetic', key: { id: 99, name: 'managed' },
+            policy: { supportedModels: [], allowedRouteIds: [], siteWeightMultipliers: {} },
+          });
+          await reopen();
           await begin(false, false);
           await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(1));
           logValues.mockClear();
           resolveUsage.mockClear();
           recordSuccessMock.mockClear();
+          recordManagedKeyCostUsageMock.mockClear();
           const stickyChannel = bindChannel(originalChannel(upstreamSiteUrl), 99);
-          authorizeDownstreamTokenMock.mockResolvedValueOnce({
-            ok: true, source: 'managed', token: 'synthetic', key: { id: 99, name: 'managed' },
-            policy: { supportedModels: [], allowedRouteIds: [], siteWeightMultipliers: {} },
-          });
-          const { recordManagedKeyCostUsage } = await import('../../services/downstreamApiKeyService.js');
           const price = vi.spyOn(await import('../../services/modelPricingService.js'), 'estimateProxyCost').mockResolvedValue(0.012);
           onTestFinished(() => price.mockRestore());
           const created = { type: 'response.created', response: { id: 'resp_new', status: 'in_progress' } };
@@ -2696,7 +2766,7 @@ describe('responses websocket transport', () => {
           expect(row).toMatchObject({ status: 'failed', httpStatus: 400, promptTokens: 11, completionTokens: 3, totalTokens: 14 });
           expect(parseProxyLogMetadata(row.errorMessage ?? '').usageSource).toBe('upstream');
           expect(resolveUsage).toHaveBeenCalledTimes(1);
-          expect(recordManagedKeyCostUsage).toHaveBeenCalledExactlyOnceWith(99, 0.012);
+          expect(recordManagedKeyCostUsageMock).toHaveBeenCalledExactlyOnceWith(99, 0.012);
           expect(recordFailureMock).not.toHaveBeenCalled();
           expect(recordSuccessMock).not.toHaveBeenCalled();
           expect(stickyChannel()).toBe(11);

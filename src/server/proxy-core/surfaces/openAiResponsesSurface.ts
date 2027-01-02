@@ -34,7 +34,7 @@ import { ensureModelAllowedForDownstreamKey, getDownstreamRoutingPolicy, recordD
 import { createEndpointRecovery, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { finalResponseFailure } from '../../transformers/shared/protocolLifecycle.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
-import { getProxyResourceOwner } from '../../middleware/auth.js';
+import { getProxyAuthContext, getProxyResourceOwner } from '../../middleware/auth.js';
 import { normalizeInputFileBlock } from '../../transformers/shared/inputFile.js';
 import {
   ProxyInputFileResolutionError,
@@ -275,6 +275,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
       )
         ? buildCodexSessionResponseStoreKey({
           sessionId: codexSessionId,
+          downstreamKeyId: getProxyAuthContext(request)?.keyId,
           siteId: selected.site.id,
           accountId: selected.account.id,
           channelId: selected.channel.id,

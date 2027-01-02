@@ -803,7 +803,7 @@ it.each([true, false])('仅有 SSE 事件名的失败终帧不更新续接 ID，
     await import('../runtime/codexSessionResponseStore.js');
   const f = await harness.fixture('codex', [{ url, sourceModel: 'up-model', preserveOriginalContent }], model);
   const sessionId = 'failed-terminal-' + preserveOriginalContent;
-  const key = buildCodexSessionResponseStoreKey({ sessionId });
+  const key = buildCodexSessionResponseStoreKey({ sessionId, downstreamKeyId: f.key.id });
   setCodexSessionResponseId(key, 'resp_good');
   const body = 'event: response.failed\ndata: {"response":{"id":"resp_bad","status":"completed","usage":{"output_tokens":1}}}\n\n';
   respond = (res) => { writeHeaders(res, true); res.end(body); };
@@ -974,7 +974,7 @@ for (const cause of ['client_abort', 'upstream_reset', 'timeout']) {
     if (format === 'messages') await expectSticky(f);
     if (format === 'responses') {
       const { getCodexSessionResponseId, buildCodexSessionResponseStoreKey } = await import('../runtime/codexSessionResponseStore.js');
-      expect(getCodexSessionResponseId(buildCodexSessionResponseStoreKey({ sessionId: session }))).toBe('resp_fixture');
+      expect(getCodexSessionResponseId(buildCodexSessionResponseStoreKey({ sessionId: session, downstreamKeyId: f.key.id }))).toBe('resp_fixture');
     }
   });
 }
@@ -1037,7 +1037,7 @@ it.each(['messages', 'gemini', 'responses'] as const)('%s 只跳过横跨多个�
   const { buildCodexSessionResponseStoreKey, setCodexSessionResponseId, getCodexSessionResponseId } =
     await import('../runtime/codexSessionResponseStore.js');
   const session = 'oversized-terminal';
-  const storeKey = buildCodexSessionResponseStoreKey({ sessionId: session });
+  const storeKey = buildCodexSessionResponseStoreKey({ sessionId: session, downstreamKeyId: f.key.id });
   if (format === 'responses') setCodexSessionResponseId(storeKey, 'resp_old');
   const array = format === 'gemini';
   const head = array ? '[{"usageMetadata":{"promptTokenCount":3}},{"inlineData":{"data":"'

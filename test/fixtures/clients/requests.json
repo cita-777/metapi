@@ -32,5 +32,6 @@
   "websocket": {"type":"response.create","model":"gpt-4.1","input":[{"role":"user","content":"Reply only OK"}]},
   "preview": {"type":"response.create","model":"gpt-4.1","generate":false,"input":[]},
   "websocketFile": {"type":"response.create","model":"gpt-4.1","input":[{"role":"user","content":[{"type":"input_file","file_id":"file-metapi-deleted"},{"type":"input_text","text":"Reply only OK"}]}]},
-  "websocketPriority": {"type":"response.create","model":"gpt-4.1","input":[{"role":"user","content":"Reply only OK"}],"service_tier":"priority"}
+  "websocketPriority": {"type":"response.create","model":"gpt-4.1","input":[{"role":"user","content":"Reply only OK"}],"service_tier":"priority"},
+  "websocketToolResult": {"type":"response.create","model":"gpt-4.1","input":[{"type":"function_call_output","call_id":"call_1","output":"ok"}]}
 }

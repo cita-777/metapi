@@ -53,6 +53,16 @@ describe('codexSessionResponseStore', () => {
     expect(getCodexSessionResponseId(keyB)).toBe('resp-b');
   });
 
+  it('跨通道续接按下游密钥隔离，保留 ID 中的冒号和分隔符', () => {
+    const sessionId = 'same|session:id';
+    const key = buildCodexSessionResponseStoreKey({ sessionId, channelId: 2, downstreamKeyId: 7 });
+    setCodexSessionResponseId(key, 'resp_a');
+    expect(getCodexSessionResponseId(buildCodexSessionResponseStoreKey({ sessionId, downstreamKeyId: 8 }))).toBeNull();
+    expect(getCodexSessionResponseId(buildCodexSessionResponseStoreKey({ sessionId: '7:' + sessionId }))).toBeNull();
+    const next = buildCodexSessionResponseStoreKey({ sessionId, channelId: 3, downstreamKeyId: 7 });
+    expect(getCodexSessionResponseId(next)).toBe('resp_a');
+  });
+
   it('falls back to the bare downstream session id across channel scope drift', () => {
     const originalScopedKey = buildCodexSessionResponseStoreKey({
       sessionId: 'session-drift',
