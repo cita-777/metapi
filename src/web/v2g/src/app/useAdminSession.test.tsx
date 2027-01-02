@@ -24,6 +24,7 @@ describe('admin session lifecycle', () => {
     clearAuthSession();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
@@ -97,17 +98,22 @@ describe('admin session lifecycle', () => {
     },
   );
 
-  it('requires server approval even for the demo token in the regular app', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      Response.json({ error: 'invalid token' }, { status: 401 }),
-    );
+  it.each(['production', 'demo'])('%s 的演示令牌也必须通过服务端校验', async mode => {
+    const token = 'metapi-demo-session';
+    vi.stubEnv('MODE', mode);
+    vi.stubGlobal('__METAPI_DEMO__', mode === 'demo');
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ error: 'invalid token' }, { status: 401 }));
     vi.stubGlobal('fetch', fetchMock);
-    const { result } = await mount();
+    // 模式可能在模块加载时读取，两个模式使用同一份拒绝响应。
+    vi.resetModules();
+    const session = await import('./useAdminSession');
+    const { result } = await act(async () => renderHook(session.useAdminSession));
     await act(async () => {
-      expect(await result.current.login('metapi-demo-session')).toBe(false);
+      expect(await result.current.login(token)).toBe(false);
     });
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(fetchMock.mock.calls[0][0]).toBe('/api/trpc/credentials.info');
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).get('Authorization')).toBe(`Bearer ${token}`);
     expect(getAuthToken()).toBeNull();
     expect(result.current.status).toBe('login');
     expect(result.current.authInfo).toBeNull();
