@@ -9,7 +9,7 @@ import { resolve } from 'node:path';
 // 采集工具单独装在临时目录，不进入应用依赖或 CI。
 const sdk = createRequire(resolve(process.argv[2], 'package.json'));
 const { Anthropic } = sdk('@anthropic-ai/sdk');
-const { GoogleGenAI } = sdk('@google/genai');
+const { GoogleGenAI, createPartFromFunctionCall, createPartFromFunctionResponse } = sdk('@google/genai');
 const { OpenAI } = sdk('openai');
 const { ResponsesWS } = sdk('openai/resources/responses/ws');
 const { WebSocketServer } = sdk('ws');
@@ -89,6 +89,12 @@ try {
   await capture('images', openai.images.generate({ model: 'gpt-image-1', prompt: 'A pelican.' }).asResponse());
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
   const image = new File([png], 'pixel.png', { type: 'image/png' });
+  const imageUrl = 'data:' + image.type + ';base64,' + png.toString('base64');
+  await capture('chatFile', openai.chat.completions.create({
+    model, messages: [{ role: 'user', content: [
+      { type: 'file', file: { filename: image.name, file_data: imageUrl } },
+    ] }],
+  }).asResponse());
   const edit = { model: 'gpt-image-1', prompt: 'Draw a pelican.' };
   await capture('imageEdit', openai.images.edit({ ...edit, images: [{ file_id: 'file-abc123' }] }).asResponse());
   await capture('imageUpload', openai.images.edit({ ...edit, image }).asResponse());
@@ -97,7 +103,9 @@ try {
   await capture('videoUpload', openai.videos.create({
     model: 'sora-2', prompt: 'A pelican flying.', input_reference: image,
   }).asResponse());
-  await capture('compact', openai.responses.compact({ model, input: messages }).asResponse());
+  await capture('compact', openai.responses.compact({
+    model, input: [{ role: 'user', content: [{ type: 'input_text', text: input }], type: 'message' }],
+  }).asResponse());
   await capture('countMessages', anthropic.messages.countTokens(claude).asResponse());
   await capture('countMessagesTool', anthropic.messages.countTokens({
     model: claude.model,
@@ -128,6 +136,29 @@ try {
     ...messages, { role: 'assistant', content: [{ type: 'tool_use', id, name: call.name, input: {} }] },
     { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }, { type: 'text', text: input }] },
   ] }).asResponse());
+  await capture('messagesThinking', anthropic.messages.create({
+    ...claude, max_tokens: 4096,
+    thinking: { type: 'adaptive', display: 'omitted' }, output_config: { effort: 'low' },
+    system: [{ type: 'text', text: 'Answer briefly.', cache_control: { type: 'ephemeral' } }],
+  }).asResponse());
+  await capture('responsesCustomHistory', openai.responses.create({
+    model: 'gpt-5', tools: [{ type: 'custom', name: call.name, format: { type: 'text' } }],
+    input: [
+      ...messages, { type: 'custom_tool_call', call_id: id, name: call.name, input: image.name },
+      { type: 'custom_tool_call_output', call_id: id, output: [{ type: 'input_image', image_url: imageUrl, detail: 'auto' }] },
+    ],
+  }).asResponse());
+  const geminiCall = createPartFromFunctionCall(call.name, {});
+  geminiCall.functionCall.id = id;
+  await capture('geminiHistory', google.models.generateContent({
+    ...gemini,
+    contents: [
+      { role: 'user', parts: [{ text: input }, { inlineData: { mimeType: image.type, data: png.toString('base64') } }] },
+      { role: 'model', parts: [geminiCall] },
+      { role: 'user', parts: [createPartFromFunctionResponse(id, call.name, { output: 'ok' })] },
+    ],
+    config: { tools: [{ functionDeclarations: [{ name: call.name }] }], thinkingConfig: { thinkingBudget: 1024 } },
+  }));
 
   const ws = new WebSocketServer({ server });
   const connected = once(ws, 'connection');

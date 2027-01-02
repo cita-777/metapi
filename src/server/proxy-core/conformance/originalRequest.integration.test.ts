@@ -62,41 +62,15 @@ beforeEach(() => { sent.length = 0; firstError = undefined; pauseRetry = undefin
 afterAll(() => upstream.close());
 
 function sample(format: DownstreamFormat, followUp = false) {
-  const user = { role: 'user', content: '查一下' };
-  const image = 'data:image/png;base64,AA==';
-  const payloads = {
-    chat: { messages: [user, ...(followUp ? [
-      { role: 'assistant', tool_calls: [{ id: 'a', type: 'function', function: { name: 'read', arguments: '{}' } }] },
-      { role: 'tool', tool_call_id: 'a', content: 'ok' },
-    ] : [])] },
-    messages: {
-      max_tokens: 4096, thinking: { type: 'enabled', budget_tokens: 1024, display: 'omitted' },
-      system: [{ type: 'text', text: '测试', cache_control: { type: 'ephemeral' } }],
-      tools: [{ name: 'read', input_schema: { type: 'object' } }],
-      messages: [user, ...(followUp ? [
-        { role: 'assistant', content: [{ type: 'thinking', thinking: 'x', signature: 'sig' }, { type: 'tool_use', id: 'a', name: 'read', input: {} }] },
-        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: 'ok' }] },
-      ] : [])],
-    },
-    responses: {
-      input: [{ role: 'developer', content: '测试\n\n' }, user, ...(followUp ? [
-        { type: 'reasoning', encrypted_content: 'synthetic', summary: [] },
-        { type: 'custom_tool_call', call_id: 'a', name: 'read', input: '内容\n\t' },
-        { type: 'custom_tool_call_output', call_id: 'a', output: [{ type: 'input_image', image_url: image }] },
-      ] : [])],
-      tools: [{ type: 'custom', name: 'read', format: { type: 'text' } }],
-    },
-    gemini: {
-      generationConfig: { thinkingConfig: { thinkingLevel: 'MINIMAL', thinkingBudget: -1 }, extension: 3 },
-      contents: [{ role: 'user', parts: [{ text: '测试' }, { inlineData: { mimeType: 'image/png', data: 'AA==' } }] }, ...(followUp ? [
-        { role: 'model', parts: [{ thoughtSignature: 'sig', functionCall: { name: 'read', args: {} } }] },
-        { role: 'user', parts: [{ functionResponse: { name: 'read', response: { ok: true } } }] },
-      ] : [])],
-    },
-  };
-  const field = format === 'gemini' ? '' : '"mo\\u0064el" : "' + model + '" , ';
-  return ' \n{ "extension":{"model":"fixture-model","value":1e0,"text":"\\u96ea\\"}"} , ' + field
-    + JSON.stringify(payloads[format], null, 2).slice(1) + '\r\n ';
+  const name = {
+    chat: ['chat', 'chatHistory'], responses: ['responses', 'responsesCustomHistory'],
+    messages: ['messagesThinking', 'messagesHistory'], gemini: ['gemini', 'geminiHistory'],
+  }[format][followUp ? 1 : 0];
+  const { body } = clientRequest(name, model);
+  // 用等价的 JSON 空白及转义验证原文字节。请求内容来自 SDK，不自行构造签名或加密数据。
+  return ' \n' + JSON.stringify(body, null, 2)
+    .replace('"model": "', '"mo\\u0064el" : "')
+    .replace('Reply only OK', '\\u0052eply only OK') + '\r\n ';
 }
 
 function fixture(format: DownstreamFormat, preserveOriginalContent = true, sourceModel = model, platform = platforms[format]) {
@@ -175,8 +149,20 @@ it('Gemini 转换前命中站点改写时仍应用改写', async () => {
 
 it.each(formats)('%s 关闭时沿用既有序列化结果', async (format) => {
   const { key } = await fixture(format, false);
-  await post(key.key, downstreamPath(format, model, false), sample(format));
-  expect(sent.map(({ bytes }) => hash(bytes))).toMatchSnapshot();
+  const original = sample(format);
+  await post(key.key, downstreamPath(format, model, false), original);
+  expect(sent).toHaveLength(1);
+  const expected = JSON.parse(original);
+  if (format === 'responses') {
+    expected.input = [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: expected.input }] }];
+    expected.include = ['reasoning.encrypted_content'];
+  } else if (format === 'messages') {
+    delete expected.thinking.display;
+    expected.stream = false;
+  }
+  const text = sent[0].bytes.toString();
+  expect(text).not.toBe(original);
+  expect(JSON.parse(text)).toEqual(expected);
 });
 
 it('管理接口开启保留原文后，下一次请求立即原样发送', async () => {
@@ -198,14 +184,10 @@ it('管理接口开启保留原文后，下一次请求立即原样发送', asyn
 });
 
 it.each([
-  ['chat', '/v1/chat/completions'],
-  ['messages', '/v1/messages'],
-  ['messages', '/v1/messages/count_tokens'],
-  ['responses', '/v1/responses'],
-  ['responses', '/v1/responses/compact'],
-  ['gemini', '/v1beta/models/fixture-model:generateContent'],
-  ['gemini', '/v1beta/models/fixture-model:countTokens'],
-] as const)('%s 的 %s 原样转发保留常规客户端标识，并按协议隔离请求头', async (format, path) => {
+  ['chat', 'chat'], ['messages', 'messages'], ['messages', 'countMessages'],
+  ['responses', 'responses'], ['responses', 'compact'], ['gemini', 'gemini'], ['gemini', 'countGemini'],
+] as const)('%s 的 %s 原样转发保留常规客户端标识，并按协议隔离请求头', async (format, name) => {
+  const { path, body } = clientRequest(name, model);
   const common = { 'user-agent': 'claude-cli/9.9.9', accept: 'application/json', 'accept-language': 'zh-CN' };
   const chat = {
     'openai-beta': 'client-beta', originator: 'client', 'conversation-id': 'conversation', conversation_id: 'conversation-2',
@@ -235,7 +217,7 @@ it.each([
     'openai-api-key': 'private-credential', 'x-openai-real-ip': 'private-source',
     'chatgpt-connecting-ip': 'private-source', 'x-stainless-forwarded': 'private-source',
   };
-  const text = sample(format);
+  const text = JSON.stringify(body, null, 2);
   for (const enabled of [false, true]) {
     const { key } = await fixture(format, enabled, model, format === 'gemini' ? 'gemini' : 'new-api');
     await post(key.key, path, text, '', client);
@@ -314,7 +296,7 @@ it.each(formats)('%s 映射只改变目标模型，不改其他字节', async (f
   const { key } = await fixture(format, true, 'upstream-model');
   const text = sample(format, true);
   await post(key.key, downstreamPath(format, model, false), text);
-  expect(hash(sent[0].bytes)).toBe(hash(text.replace(' : "fixture-model" ,', ' : "upstream-model" ,')));
+  expect(hash(sent[0].bytes)).toBe(hash(text.replace(' : "fixture-model"', ' : "upstream-model"')));
   if (format === 'gemini') expect(sent[0].url).toContain('/upstream-model:generateContent');
 });
 
@@ -403,7 +385,7 @@ it.each([
   ['openai', { store: true }, 'original'],
 ] as const)('%s compact 收到 %o 时按 %s 发送并遵守站点的 Accept 要求', async (platform, fields, mode) => {
   const { key, logs } = await fixture('responses', true, model, platform);
-  const text = JSON.stringify({ model, input: [], extension: 1, ...fields }, null, 2);
+  const text = JSON.stringify({ ...clientRequest('compact', model).body, ...fields }, null, 2);
   await post(key.key, '/v1/responses/compact', text, '', { accept: 'text/event-stream' });
   expect(sent).toHaveLength(1);
   const [{ bytes, headers }] = sent;
@@ -477,7 +459,7 @@ it.each([
   ['responses', '/v1/responses/compact'],
 ] as const)('%s 同协议的 %s 保留正文和原端点', async (format, path) => {
   const { key } = await fixture(format);
-  const text = sample(format);
+  const text = JSON.stringify(clientRequest(format === 'messages' ? 'countMessages' : 'compact', model).body, null, 2);
   await post(key.key, path, text);
   expect(sent.map((item) => [item.url, hash(item.bytes)])).toEqual([[path, hash(text)]]);
 });
@@ -487,14 +469,17 @@ it.each([
   ['generate_content_request', 'models/', 'target'],
   ['generate_content_request', '', 'models/target'],
 ] as const)('Gemini 计数只替换 %s 的嵌套模型，保留前缀 "%s" 和重复的业务参数', async (field, prefix, mapped) => {
-  const text = ' { "' + field + '": { "mo\\u0064el": "' + prefix + 'fixture-model", "contents": [], "x":1e0 } }\n';
+  // REST 的 generateContentRequest 使用 SDK 的生成正文。蛇形字段覆盖兼容入口。
+  const generation = clientRequest('geminiLimited', model).body;
+  const text = JSON.stringify({ [field]: { model: prefix + model, ...generation } }, null, 2)
+    .replace('"model"', '"mo\\u0064el"').replace(': 16', ': 1.6e1');
   const regular = await fixture('gemini', false, mapped);
   const path = '/gemini/v1beta/models/fixture-model:countTokens?fields=a&fields=b&key=private&k%65y=second';
   await post(regular.key.key, path, text, '', { 'x-goog-api-key': 'private-key', 'x-api-key': 'private-token' });
   const { key } = await fixture('gemini', true, mapped);
   await post(key.key, '/gemini/v1beta/models/fixture-model:countTokens?fields=a&fields=b&key=' + key.key + '&token=private', text);
   expect(sent.map((item) => new URL(item.url, url).pathname)).toEqual(Array(2).fill('/v1beta/models/target:countTokens'));
-  expect(JSON.parse(sent[0].bytes.toString())).toEqual({ [field]: { model: prefix + 'target', contents: [] } });
+  expect(JSON.parse(sent[0].bytes.toString())).toEqual({ [field]: { model: prefix + 'target', ...generation } });
   for (const request of sent) {
     const target = new URL(request.url, url);
     expect(target.searchParams.getAll('fields')).toEqual(['a', 'b']);
@@ -532,11 +517,12 @@ it.each([
 
 it.each([model, 'target'])('compact 原文被拒时先重发已清理的正文，模型为 %s，成功只结算一次', async (target) => {
   const path = '/v1/responses/compact';
-  const text = ' { "model":"fixture-model", "input":[], "response_format":{"type":"text"} } ';
+  const compact = clientRequest('compact', model).body;
+  const text = JSON.stringify({ ...compact, response_format: { type: 'text' } }, null, 2);
   rejectedFields = ['response_format', 'stream'];
   const regular = await fixture('responses', false, target);
   await post(regular.key.key, path, text);
-  const normal = JSON.stringify({ model: target, input: [], include: ['reasoning.encrypted_content'] });
+  const normal = JSON.stringify({ ...compact, model: target, include: ['reasoning.encrypted_content'] });
   expect(sent.map((item) => [item.url, item.bytes.toString()])).toEqual([[path, normal]]);
 
   const current = await fixture('responses', true, target);
@@ -563,7 +549,7 @@ it.each([
   });
   const { key, logs, channelIds } = await fixture(format, true, target);
   const text = format === 'responses'
-    ? JSON.stringify({ model, input: [], metadata: { tag: 'test' }, response_format: { type: 'text' } })
+    ? JSON.stringify({ ...clientRequest(path.endsWith('/compact') ? 'compact' : 'responses', model).body, metadata: { tag: 'test' }, response_format: { type: 'text' } })
     : sample(format);
   firstError = { status, message };
   const arrived = Promise.withResolvers<void>();
@@ -604,7 +590,8 @@ it.each([
 ] as const)('%s 按既有候选恢复，仅 compact 原文有差异时先发处理后的正文，含额外字段 %s', async (path, extra) => {
   rejectedFields = ['metadata', 'response_format'];
   const compact = path.endsWith('/compact');
-  const base = { model, input: [], ...(!compact && { stream: false }), include: ['reasoning.encrypted_content'] };
+  const { input } = clientRequest('compact', model).body;
+  const base = { model, input, ...(!compact && { stream: false }), include: ['reasoning.encrypted_content'] };
   const body = { ...base, metadata: { test: '1' } };
   const text = JSON.stringify({ ...body, ...(extra && { response_format: { type: 'text' } }) }, null, 2);
   const normal = JSON.stringify(body);
@@ -621,7 +608,8 @@ it.each([
 it('compact 原文收到不符合兼容重发条件的 400 时不重发', async () => {
   const { key } = await fixture('responses');
   const path = '/v1/responses/compact';
-  const text = ' { "model":"fixture-model", "input":[], "response_format":{"type":"text"} } ';
+  const compact = clientRequest('compact', model).body;
+  const text = JSON.stringify({ ...compact, response_format: { type: 'text' } }, null, 2);
   firstError = { status: 400, message: 'authentication failed' };
   const response = await fetch(harness.address + path, {
     method: 'POST', headers: { authorization: 'Bearer ' + key.key, 'content-type': 'application/json' }, body: text,
@@ -667,11 +655,15 @@ it.each([true, false])('切换通道时重新判断站点开关和模型，首�
   const text = sample('chat');
   await post(key.key, '/v1/chat/completions', text);
   expect(sent.map((item) => item.url)).toEqual(['/v1/chat/completions', '/backup/v1/chat/completions']);
-  const normal = (name: string) => JSON.stringify({ ...JSON.parse(text), model: name, stream: false });
-  expect(sent.map(({ bytes }) => hash(bytes))).toEqual([
-    hash(enabled ? text : normal(model)),
-    hash(enabled ? normal('secondary') : text.replace(' : "fixture-model" ,', ' : "secondary" ,')),
-  ]);
+  for (const [index, name] of [model, 'secondary'].entries()) {
+    const actual = sent[index].bytes.toString();
+    const mapped = text.replace(' : "fixture-model"', ' : "' + name + '"');
+    if (enabled === (index === 0)) expect(actual).toBe(mapped);
+    else {
+      expect(actual).not.toBe(mapped);
+      expect(JSON.parse(actual)).toEqual({ ...JSON.parse(text), model: name, stream: false });
+    }
+  }
 });
 
 it.each([
@@ -688,7 +680,7 @@ it.each([
     { value: undefined, expected: undefined, mode: 'original' },
   ];
   const textFor = (value: unknown) => ' ' + JSON.stringify({
-    model, ...(format === 'chat' ? { messages: [{ role: 'user', content: '问' }] } : { input: [] }), service_tier: value,
+    ...clientRequest(path.endsWith('/compact') ? 'compact' : format, model).body, service_tier: value,
   }) + '\n';
   const texts = cases.map(({ value }) => textFor(value));
   withConfig({ openAiServiceTierRules: [] });
@@ -777,9 +769,7 @@ it('文件解析和重复的顶层模型键不复用原文', async () => {
   const { key } = await fixture('chat', true, 'mapped');
   const path = '/v1/chat/completions';
   await post(key.key, path, sample('chat').replace('{', '{"model":"stale",'));
-  await post(key.key, path, JSON.stringify({ model, messages: [{ role: 'user', content: [
-    { type: 'file', file: { filename: 'image.png', file_data: 'AA==', mime_type: 'image/png' } },
-  ] }] }));
+  await post(key.key, path, JSON.stringify(clientRequest('chatFile', model).body));
   expect(JSON.parse(sent[0].bytes.toString())).toMatchObject({ model: 'mapped', stream: false });
   expect(sent[0].bytes.toString()).not.toContain('stale');
   expect(JSON.parse(sent[1].bytes.toString()).messages[0].content[0].type).toBe('image_url');
@@ -787,7 +777,7 @@ it('文件解析和重复的顶层模型键不复用原文', async () => {
 
 it('并发请求各自保留独立的正文和请求标识', async () => {
   const { key } = await fixture('responses');
-  const inputs = Array.from({ length: 8 }, (_, index) => sample('responses').replace('1e0', index + 'e0'));
+  const inputs = Array.from({ length: 8 }, (_, index) => sample('responses').replace('only OK', 'only ' + index));
   await Promise.all(inputs.map((text, index) => post(key.key, '/v1/responses', text, index % 2 ? 'gzip' : 'zstd', {
     'x-client-request-id': String(index),
   })));

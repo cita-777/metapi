@@ -6,11 +6,11 @@
 | --- | --- | --- |
 | OpenAI Node | Chat Completions、Responses、压缩、文本补全、向量、图片、视频表单与 WebSocket | [SDK](https://github.com/openai/openai-node)、[流式响应](https://developers.openai.com/api/docs/guides/streaming-responses)、[WebSocket](https://developers.openai.com/api/docs/guides/websocket-mode) |
 | Anthropic TypeScript | Messages、流式消息、工具往返和计数 | [Messages](https://platform.claude.com/docs/en/api/messages/create)、[流式事件](https://platform.claude.com/docs/en/build-with-claude/streaming) |
-| Google Gen AI | 普通生成、流式生成和计数 | [SDK](https://github.com/googleapis/js-genai)、[生成接口](https://ai.google.dev/api/generate-content) |
+| Google Gen AI | 普通生成、流式生成、工具往返和计数 | [SDK](https://github.com/googleapis/js-genai)、[生成接口](https://ai.google.dev/api/generate-content)、[计数接口](https://aistudio.google.com/api-reference/tokens/count-tokens) |
 
 Gemini CLI 的订阅接口有独立的[采集脚本](../../scripts/e2e/capture-gemini-cli.mjs)和[样本](gemini-cli.json)。脚本从官方客户端交给 OAuth 传输层的数据里取出路径、方法与正文。计数的资源名和生成的模型名分别在不同层级。
 
-[读取样本](index.mjs)时按用例替换路由模型、临时密钥和多轮会话的变量。搜索与重排分别按 [Perplexity Search](https://docs.perplexity.ai/api-reference/search-post) 和 [Cohere Rerank](https://docs.cohere.com/v1/reference/rerank) 的请求字段走 Metapi 对应入口。兼容性和错误处理用例会改动待验证的字段。上传样本记录 SDK 发出的字段、文件名、MIME 类型和文件字节，回放时由 FormData 生成本次请求的边界。
+[读取样本](index.mjs)时按用例替换路由模型、临时密钥和多轮会话的变量。搜索与重排分别按 [Perplexity Search](https://docs.perplexity.ai/api-reference/search-post) 和 [Cohere Rerank](https://docs.cohere.com/v1/reference/rerank) 的请求字段走 Metapi 对应入口。Gemini 计数用例还会按 REST 文档把 SDK 生成的正文放进 `generateContentRequest`。原文转发用例会改变空白和等价的 JSON 转义。兼容性和错误处理用例会改动待验证的字段。上传样本记录 SDK 发出的字段、文件名、MIME 类型和文件字节，回放时由 FormData 生成本次请求的边界。
 
 ## 回环上游如何回答
 
