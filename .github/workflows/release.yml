@@ -281,13 +281,8 @@ jobs:
       - *checkout
       - *setup-node
 
-      - name: Install dependencies
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-        run: npm ci --no-audit --no-fund
-
-      - name: Rebuild native modules for target architecture
-        run: npm rebuild better-sqlite3 --no-audit --no-fund
+      - name: Install server packaging tools
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       - *download-dist
 

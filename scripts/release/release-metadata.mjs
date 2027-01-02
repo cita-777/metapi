@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { normalizeDatabaseCompatibility, parseReleaseVersion, RELEASE_NODE_MAJOR } from '../runtime/update-contract.mjs';
 
 const digest = (value) => createHash('sha256').update(value).digest('hex');
@@ -39,12 +38,4 @@ export function releaseMetadata({ root, version, arch, artifactName = null, arti
     gitSha: String(process.env.GITHUB_SHA || '').trim() || null,
     databaseCompatibility: readDatabaseCompatibility(root),
   };
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const root = resolve(process.cwd());
-  const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-  const destination = process.argv[2];
-  if (!destination) throw new Error('Expected bootstrap release.json destination');
-  writeFileSync(destination, `${JSON.stringify(releaseMetadata({ root, version, arch: process.env.TARGETARCH }), null, 2)}\n`);
 }

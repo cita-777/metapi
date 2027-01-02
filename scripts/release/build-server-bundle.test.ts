@@ -11,7 +11,7 @@ import {
   normalizeVersion,
   parseArgs,
   stageServerDist,
-  stageServerDependencies,
+  cleanServerDependencies,
 } from './build-server-bundle.mjs';
 
 describe('server release bundle builder', () => {
@@ -86,30 +86,29 @@ describe('server release bundle builder', () => {
     }
   });
 
-  it('工作树复用依赖目录时只清理包内链接，保留原工作树的工具', () => {
+  it('只清理包内的链接和多余原生文件，保留外部目录及目标架构的运行依赖', () => {
     const dir = mkdtempSync(resolve(tmpdir(), 'metapi-staged-deps-'));
     try {
       const shared = resolve(dir, 'shared');
-      const worktree = resolve(dir, 'node_modules');
-      const staged = resolve(dir, 'staged');
-      mkdirSync(resolve(shared, 'module'), { recursive: true });
-      writeFileSync(resolve(shared, 'module/index.js'), 'ok');
-      symlinkSync(resolve(shared, 'module'), resolve(shared, 'shortcut'), 'junction');
-      symlinkSync(shared, worktree, 'junction');
+      const staged = resolve(dir, 'node_modules');
+      const native = resolve(staged, 'better-sqlite3/build/Release');
+      const resvg = resolve(staged, '@resvg');
+      mkdirSync(native, { recursive: true });
+      mkdirSync(shared);
+      writeFileSync(resolve(shared, 'test_extension.node'), 'outside');
+      symlinkSync(shared, resolve(staged, '.bin'), 'junction');
+      mkdirSync(resolve(resvg, 'resvg-js-linux-x64-musl'), { recursive: true });
+      mkdirSync(resolve(resvg, 'resvg-js-linux-x64-gnu'));
+      writeFileSync(resolve(native, 'test_extension.node'), 'test');
+      writeFileSync(resolve(native, 'better_sqlite3.node'), 'runtime');
 
-      stageServerDependencies(worktree, staged);
-      expect(readFileSync(resolve(worktree, 'shortcut/index.js'), 'utf8')).toBe('ok');
-      expect(readdirSync(staged)).toEqual(['module']);
-      writeFileSync(resolve(staged, 'module/index.js'), 'staged');
-      expect(readFileSync(resolve(shared, 'module/index.js'), 'utf8')).toBe('ok');
+      cleanServerDependencies(staged, 'amd64');
+      expect(readFileSync(resolve(shared, 'test_extension.node'), 'utf8')).toBe('outside');
+      expect(readdirSync(staged).sort()).toEqual(['@resvg', 'better-sqlite3']);
+      expect(readdirSync(resvg)).toEqual(['resvg-js-linux-x64-gnu']);
+      expect(readdirSync(native)).toEqual(['better_sqlite3.node']);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
-
-  it('rebuilds native dependencies without test extensions', () => {
-    const builderSource = readFileSync(new URL('./build-server-bundle.mjs', import.meta.url), 'utf8');
-    expect(builderSource).toContain("['rebuild', 'better-sqlite3'");
-    expect(builderSource).toContain("test_extension.node");
   });
 });

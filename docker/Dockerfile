@@ -24,39 +24,14 @@ ENV PYTHON=/usr/bin/python3
 
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
-RUN npm rebuild esbuild sharp better-sqlite3 --no-audit --no-fund
+RUN npm rebuild esbuild sharp --no-audit --no-fund
 
 COPY . .
 RUN npm run build:web && npm run build:server
 
-# Bundle the server entrypoints while keeping runtime packages (including
-# better-sqlite3) external so their native ABI remains target-specific.
-RUN node_modules/.bin/esbuild dist/server/index.js \
-  --bundle --platform=node --format=esm --target=node26 --packages=external \
-  --outfile=dist/server/index.js.tmp \
-  && mv dist/server/index.js.tmp dist/server/index.js \
-  && node_modules/.bin/esbuild dist/server/db/migrate.js \
-  --bundle --platform=node --format=esm --target=node26 --packages=external \
-  --outfile=dist/server/db/migrate.js.tmp \
-  && mv dist/server/db/migrate.js.tmp dist/server/db/migrate.js
-
-# Keep an immutable bootstrap bundle in the image.  All user-triggered
-# versions are written to the persistent runtime volume instead.
-# A checkout under umask 077 can leave the bundled code unreadable by uid 1000.
-# Normalize only the staged app files, before copying dependencies or mounting volumes.
-RUN mkdir -p /tmp/metapi-bootstrap \
-  && cp -a dist drizzle package.json /tmp/metapi-bootstrap/ \
-  && mkdir -p /tmp/metapi-bootstrap/scripts/runtime \
-  && cp scripts/runtime/*.mjs /tmp/metapi-bootstrap/scripts/runtime/ \
-  && chmod -R u=rwX,go=rX /tmp/metapi-bootstrap \
-  && npm prune --omit=dev --no-audit --no-fund \
-  && npm rebuild better-sqlite3 --no-audit --no-fund \
-  && rm -rf node_modules/@resvg/resvg-js-linux-*-musl \
-  && find node_modules -type f -name 'test_extension.node' -delete \
-  && cp -a node_modules /tmp/metapi-bootstrap/node_modules \
-  && find /tmp/metapi-bootstrap -type l -delete \
-  && case "$TARGETARCH" in amd64|arm64) ;; *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; esac \
-  && TARGETARCH="${TARGETARCH}" node scripts/release/release-metadata.mjs /tmp/metapi-bootstrap/release.json
+# 与服务器安装包共用入口和运行依赖。构建环境使用严格 umask 时，也要保证应用用户可读。
+RUN node scripts/release/build-server-bundle.mjs --bootstrap --arch "$TARGETARCH" --out-dir /tmp/metapi \
+  && chmod -R u=rwX,go=rX /tmp/metapi/bootstrap
 
 FROM node:26-bookworm-slim
 
@@ -72,8 +47,8 @@ ENV UPDATE_CENTER_RUNTIME_DIR=/app/runtime
 ENV METAPI_BOOTSTRAP_DIR=/app/bootstrap
 
 COPY --from=builder /tmp/cosign /usr/local/bin/cosign
-COPY --from=builder /tmp/metapi-bootstrap ./bootstrap
-COPY --from=builder /tmp/metapi-bootstrap/scripts/runtime/ ./
+COPY --from=builder /tmp/metapi/bootstrap ./bootstrap
+COPY --from=builder /tmp/metapi/bootstrap/scripts/runtime/ ./
 COPY --chmod=0644 docker/volume-access.mjs ./
 
 RUN install -d -o 1000 -g 1000 /app/data /app/runtime \
@@ -82,6 +57,10 @@ RUN install -d -o 1000 -g 1000 /app/data /app/runtime \
 
 # Keep the entrypoint name inherited by containers created from 1.3.x.
 COPY --chmod=755 docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+
+# 三个镜像工作流在推送前都会走到这里。检查代码仅在这个构建步骤挂载。
+RUN --network=none --mount=type=bind,source=docker/verify-bootstrap.cjs,target=/tmp/verify-bootstrap.cjs \
+  cd /app/bootstrap && /usr/local/bin/docker-entrypoint.sh node --input-type=commonjs < /tmp/verify-bootstrap.cjs
 
 VOLUME ["/app/data", "/app/runtime"]
 
