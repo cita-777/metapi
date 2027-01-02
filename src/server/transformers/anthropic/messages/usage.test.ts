@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { usageIncludingCache } from '../../shared/normalized.js';
 
 import {
   anthropicMessagesUsage,
@@ -7,6 +8,14 @@ import {
 } from './usage.js';
 
 describe('extractAnthropicUsage', () => {
+  it('转换器已经合并的缓存不再累加，原始上报方式仍可供 Messages 使用', () => {
+    const usage = extractAnthropicUsage({
+      usage: { input_tokens: 2, cache_read_input_tokens: 8, cache_creation_input_tokens: 5, output_tokens: 1 },
+    });
+    expect(usageIncludingCache(usage)).toMatchObject({ promptTokens: 15, totalTokens: 16 });
+    expect(usage.promptTokensIncludeCache).toBe(false);
+  });
+
   it('treats cached_tokens as already included in input_tokens for moonshot-style payloads', () => {
     expect(extractAnthropicUsage({
       usage: {

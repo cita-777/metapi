@@ -1,5 +1,5 @@
 import { clientRequest } from '../../../../test/fixtures/clients/index.mjs';
-import { downstreamFormats, downstreamPath, useProxyConformance, type DownstreamFormat } from '../../test-fixtures/proxyConformance.js';
+import { downstreamFormats, downstreamPath, sseData, useProxyConformance, type DownstreamFormat } from '../../test-fixtures/proxyConformance.js';
 import { getRequiredRow, parseStoredJson } from '../../test-fixtures/tempDb.js';
 import { eq } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
@@ -261,10 +261,11 @@ it.each([false, true])('Messages 兼容重发或换通道只使用最终响应�
   expect((await f.logs()).filter(row => row.totalTokens)).toMatchObject([{ ...usage, status: 'success' }]);
 });
 
+const messageCache = '"cache_read_input_tokens":5,"cache_creation_input_tokens":7,"cache_creation":{"ephemeral_1h_input_tokens":7}';
+
 it.each([false, true])('Messages 日志输入包含独立上报的缓存，计价分项不重叠（原样转发 %s）', async preserve => {
   const f = await fixture('messages', preserve);
-  const cache = '"cache_read_input_tokens":5,"cache_creation_input_tokens":7,"cache_creation":{"ephemeral_1h_input_tokens":7}';
-  const wire = streams.messages.replace('"input_tokens":3', '"input_tokens":3,' + cache);
+  const wire = streams.messages.replace('"input_tokens":3', '"input_tokens":3,' + messageCache);
   respond = res => res.writeHead(200, { 'content-type': 'text/event-stream' }).end(wire);
   const response = await harness.send('messages', model, f.key.key, true);
   const raw = await response.text();
@@ -277,6 +278,24 @@ it.each([false, true])('Messages 日志输入包含独立上报的缓存，计�
     usage: { billablePromptTokens: 3, cacheReadTokens: 5, cacheCreationTokens: 7, promptTokensIncludeCache: true },
     breakdown: { inputCost: 0.000006, cacheReadCost: 0.00001, cacheCreationCost: 0.000014, outputCost: 0.000002 },
   });
+});
+
+it.each(['chat', 'responses', 'gemini'] as const)('把 Messages 转成 %s 时输入包含缓存读写，明细只列实际读取量', async format => {
+  const f = await fixture('messages');
+  for (const stream of [true, false]) {
+    const wire = (stream ? streams : json).messages.replace('"input_tokens":3', '"input_tokens":3,' + messageCache);
+    respond = res => res.writeHead(200, { 'content-type': stream ? 'text/event-stream' : 'application/json' }).end(wire);
+    const body = format === 'chat' && stream ? clientRequest('chatUsage', model).body : undefined;
+    const response = await harness.send(format, model, f.key.key, stream, { body });
+    const raw = await response.text();
+    const events = stream ? sseData(raw) : [JSON.parse(raw)];
+    const usage = events.map(event => event.usage ?? event.response?.usage ?? event.usageMetadata).filter(Boolean).at(-1);
+    expect(usage).toMatchObject({
+      chat: { prompt_tokens: 15, completion_tokens: 1, total_tokens: 16, prompt_tokens_details: { cached_tokens: 5 } },
+      responses: { input_tokens: 15, output_tokens: 1, total_tokens: 16, input_tokens_details: { cached_tokens: 5 } },
+      gemini: { promptTokenCount: 15, candidatesTokenCount: 1, totalTokenCount: 16, cachedContentTokenCount: 5 },
+    }[format]);
+  }
 });
 
 it('Messages 原文被拒后首次规范化重发成功，原样返回 SSE 且只结算一次', async () => {

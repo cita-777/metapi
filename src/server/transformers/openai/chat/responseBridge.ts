@@ -5,7 +5,8 @@ import {
   mergeOpenAiToolCall,
   normalizeUpstreamFinalResponse,
   serializeFinalResponse,
-  type NormalizedFinalResponse,
+  usageIncludingCache,
+  type NormalizedFinalResponse, type UsageCounts,
 } from '../../shared/normalized.js';
 import { extractChatChoices, extractChatResponseExtras, mergeChatMessageFields } from './helpers.js';
 import type { OpenAiChatChoice, OpenAiChatNormalizedFinalResponse } from './model.js';
@@ -71,21 +72,19 @@ function serializeChatChoice(choice: OpenAiChatChoice, stream: boolean) {
   };
 }
 
+function hasUsageCounts(usage: unknown): usage is UsageCounts {
+  return isRecord(usage)
+    && typeof usage.promptTokens === 'number'
+    && typeof usage.completionTokens === 'number'
+    && typeof usage.totalTokens === 'number';
+}
+
 export function buildNormalizedFinalToOpenAiChatPayload(
   normalized: NormalizedFinalResponse,
   usage?: unknown,
 ) {
   const chatNormalized = normalized as OpenAiChatNormalizedFinalResponse;
-  const normalizedUsage = isRecord(usage)
-    && typeof usage.promptTokens === 'number'
-    && typeof usage.completionTokens === 'number'
-    && typeof usage.totalTokens === 'number'
-    ? {
-        promptTokens: usage.promptTokens,
-        completionTokens: usage.completionTokens,
-        totalTokens: usage.totalTokens,
-      }
-    : undefined;
+  const normalizedUsage = hasUsageCounts(usage) ? usageIncludingCache(usage) : undefined;
   const payload = serializeFinalResponse(
     'openai',
     normalized,

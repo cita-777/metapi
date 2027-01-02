@@ -3,6 +3,7 @@ import { flushThinkTagDelta } from '../../shared/thinkTagParser.js';
 import { serializeSse } from '../../shared/streamEvents.js';
 import { asTrimmedString, isRecord, cloneJsonValue } from '../../../shared/values.js';
 import { ensureResponseId } from './responseId.js';
+import type { ResponsesUsageSummary } from './responseBridge.js';
 import { buildResponsesUsage } from '../usage.js';
 import {
   allocateOutputId, stringifyToolInput,
@@ -28,16 +29,6 @@ function ensureOutputItemId(rawId: string, prefix: string, index: number): strin
 function serializeDone(): string {
   return 'data: [DONE]\n\n';
 }
-
-type ResponsesUsageSummary = {
-  promptTokens: number;
-  completionTokens: number;
-  totalTokens: number;
-  upstreamUsagePresent?: boolean;
-  cacheReadTokens?: number;
-  cacheCreationTokens?: number;
-  promptTokensIncludeCache?: boolean | null;
-};
 
 const explicitItemId = Symbol('responses.output_item.explicit_id');
 const explicitCallId = Symbol('responses.output_item.explicit_call_id');

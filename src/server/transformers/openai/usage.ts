@@ -1,4 +1,5 @@
 import { asRecord } from '../../shared/values.js';
+import { usageIncludingCache, type UsageCounts } from '../shared/normalized.js';
 
 // 缓存读与思考分别包含在输入和输出中。明细只展示上游实报的分项，保留显式零。
 export function openAiUsageDetails(usage: unknown, format: 'chat' | 'responses') {
@@ -16,17 +17,15 @@ export function openAiUsageDetails(usage: unknown, format: 'chat' | 'responses')
   return details;
 }
 
-export function buildResponsesUsage(usage: {
-  promptTokens: number; completionTokens: number; totalTokens: number;
-  cacheReadTokens?: number; cacheCreationTokens?: number;
-}): Record<string, unknown> {
+export function buildResponsesUsage(usage: UsageCounts): Record<string, unknown> {
+  const counts = usageIncludingCache(usage);
   const details = openAiUsageDetails(usage, 'responses');
   if (usage.cacheReadTokens) (details.input_tokens_details ??= {}).cached_tokens = usage.cacheReadTokens;
   if (usage.cacheCreationTokens) (details.input_tokens_details ??= {}).cache_creation_tokens = usage.cacheCreationTokens;
   return {
-    input_tokens: usage.promptTokens,
-    output_tokens: usage.completionTokens,
-    total_tokens: usage.totalTokens,
+    input_tokens: counts.promptTokens,
+    output_tokens: counts.completionTokens,
+    total_tokens: counts.totalTokens,
     ...details,
   };
 }
