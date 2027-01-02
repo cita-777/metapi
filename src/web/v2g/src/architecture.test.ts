@@ -68,9 +68,13 @@ function mayReferenceBrowser(file: string, code: string, names: string[]) {
       if (!ts.isPropertyAssignment(property)) return true;
       // 客户端的 fetch 回调只定义方法，解构赋值中的 fetch 则可能绑定浏览器函数。
       if (property.name === node) return !ts.isArrowFunction(property.initializer);
-      // 普通字典的字符串值会被拓宽。冻结、断言与模板中的键仍交给类型检查器。
-      const object = property.parent;
-      return ts.isIdentifier(node) || !ts.isVariableDeclaration(object.parent);
+      // 未注解的对象属性和普通字符串字典会拓宽。其他注解（包括外部类型和 JSDoc）可能保留字面量。
+      const declaration = property.parent.parent;
+      if (ts.isIdentifier(node) || !ts.isVariableDeclaration(declaration)) return true;
+      const type = declaration.type ?? ts.getJSDocType(declaration);
+      if (!type) return false;
+      return !(ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName)
+        && type.typeName.text === 'Record' && type.typeArguments?.[1]?.kind === ts.SyntaxKind.StringKeyword);
     }
     return ts.forEachChild(node, visit) || false;
   }
@@ -82,9 +86,12 @@ it('间接使用的浏览器名称也会进入符号检查', () => {
     'let send; ({ fetch: send } = window); send("/")',
     'const keys = Object.freeze({ request: "fetch" }); globalThis[keys.request]("/")',
     'globalThis[`fetch${""}`]("/")',
+    'import type { Keys } from "./keys"; const keys: Keys = { request: "fetch" }; globalThis[keys.request]("/")',
   ]) {
     expect(mayReferenceBrowser('page.ts', source, ['fetch']), source).toBe(true);
   }
+  const source = '/** @type {{ request: "fetch" }} */\nconst keys = { request: "fetch" }; globalThis[keys.request]("/")';
+  expect(mayReferenceBrowser('page.js', source, ['fetch'])).toBe(true);
 });
 
 it('聚合不访问浏览器，页面通过会话传输请求，不在浏览器存业务数据，兼容局域网 HTTP', () => {
