@@ -13,7 +13,7 @@ import { withConfig } from '../../test-fixtures/withConfig.js';
 
 const harness = useProxyConformance();
 const upstream = Fastify({ forceCloseConnections: true });
-const sent: Array<{ url: string; headers: Record<string, unknown>; bytes: Buffer }> = [];
+const sent: Array<{ url: string; headers: Record<string, unknown>; rawHeaders: string[]; bytes: Buffer }> = [];
 let url: string;
 let firstError: { status: number; message: string; usageMetadata?: { totalTokenCount: number } } | undefined;
 let pauseRetry: (() => Promise<void>) | undefined;
@@ -34,7 +34,8 @@ beforeAll(async () => {
   }));
   upstream.get('/*', async () => ({ data: [] }));
   upstream.post('/*', async (request, reply) => {
-    sent.push({ url: request.url, headers: request.headers, bytes: request.body as Buffer });
+    sent.push({ url: request.url, headers: request.headers, rawHeaders: request.raw.rawHeaders, bytes: request.body as Buffer });
+    if (sent.length === 1 && firstError?.status === 307) return reply.redirect('/again', 307);
     if (sent.length === 1 && firstError) return reply.code(firstError.status).send({
       error: { message: firstError.message }, usageMetadata: firstError.usageMetadata,
     });
@@ -147,6 +148,17 @@ it('Gemini 转换前命中站点改写时仍应用改写', async () => {
   expect(JSON.parse(sent[0].bytes.toString())).toHaveProperty('temperature', 0.5);
 });
 
+it.each(formats)('%s 保留原文时，回环上游收到与客户端直连相同的 HTTP 请求', async (format) => {
+  const { key } = await fixture(format);
+  for (const [base, token] of [[url, 'fake'], [harness.address, key.key]]) {
+    const response = await sendClient(base, clientRequest(format, model, token));
+    await response.text();
+    expect(response.status).toBe(200);
+  }
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toEqual(sent[0]);
+});
+
 it.each(formats)('%s 关闭时沿用既有序列化结果', async (format) => {
   const { key } = await fixture(format, false);
   const original = sample(format);
@@ -163,6 +175,17 @@ it.each(formats)('%s 关闭时沿用既有序列化结果', async (format) => {
   const text = sent[0].bytes.toString();
   expect(text).not.toBe(original);
   expect(JSON.parse(text)).toEqual(expected);
+});
+
+it('上游重定向不会把同一份 Messages 正文再提交到另一个路径', async () => {
+  const { key } = await fixture('messages');
+  firstError = { status: 307, message: 'redirect' };
+  const request = clientRequest('messages', model, key.key);
+  const response = await sendClient(harness.address, request);
+  await response.text();
+  expect(sent.map(item => item.url)).toEqual([request.path]);
+  expect(response.status).toBe(307);
+  expect(response.headers.has('location')).toBe(false);
 });
 
 it('管理接口开启保留原文后，下一次请求立即原样发送', async () => {
@@ -227,7 +250,7 @@ it.each([
   expect(hash(original.bytes)).toBe(hash(text));
 
   const expected = {
-    chat: { ...common, ...chat },
+    chat: { ...common, ...chat, ...sdk },
     messages: { ...common, ...messages, ...sdk, 'anthropic-beta': 'fixture-beta' },
     responses: { ...common, ...chat, ...responses, ...sdk, ...codex },
     gemini: { ...common, ...gemini },
@@ -235,7 +258,7 @@ it.each([
   const clientFields = (headers: Record<string, unknown>) => Object.fromEntries(
     Object.entries(headers).filter(([name]) => Object.hasOwn(client, name)),
   );
-  if (format === 'chat') expect(clientFields(regular.headers)).toEqual(expected);
+  if (format === 'chat') expect(clientFields(regular.headers)).toEqual({ ...common, ...chat });
   if (format === 'messages') expect(regular.headers).toMatchObject({ ...messages, 'x-stainless-lang': sdk['x-stainless-lang'] });
   if (format === 'responses') expect(regular.headers).toMatchObject({ ...responses, ...sdk, ...chat });
   if (format === 'gemini') expect(regular.headers).not.toHaveProperty('x-goog-api-client');
@@ -274,7 +297,7 @@ it.each(formats)('%s 两轮对话、gzip 和 zstd 到达上游的解压正文逐
       expect(hash(bytes)).toBe(hash(text));
       expect(headers).toMatchObject({ ...extra, 'user-agent': 'test-client',
         accept: 'application/json', 'content-length': String(Buffer.byteLength(text)) });
-      expect(headers['x-stainless-lang']).toBe(format === 'messages' || format === 'responses' ? 'js' : undefined);
+      expect(headers['x-stainless-lang']).toBe(format === 'gemini' ? undefined : 'js');
       expect(headers['content-encoding']).toBeUndefined();
       expect(JSON.stringify([target, headers, bytes.toString()])).not.toMatch(/fixture-matrix-|private-/);
       if (format === 'messages') {

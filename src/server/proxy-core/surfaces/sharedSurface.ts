@@ -1,5 +1,6 @@
 import { serializeProxyRequest, type ProxyPost } from '../originalRequest.js';
 import { Headers } from 'undici';
+import { originalPostDispatcher } from '../originalPostDispatcher.js';
 import { isHopByHopHeader, withoutConnectionHeaders } from '../../shared/headers.js';
 import type { ProxySourceSnapshot } from '../../services/proxySourceSnapshot.js';
 import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
@@ -234,17 +235,21 @@ export function buildSurfacePostInit(
   request: ProxyPost,
   channelProxyUrl?: string | null,
 ) {
-  const init = withSiteRecordProxyRequestInit(site, {
-    method: 'POST', headers: request.headers, body: serializeProxyRequest(request),
-  }, channelProxyUrl);
-  if (site.customHeaders && (request.requestBody === 'original' || request.requestBody === 'model')) {
+  const body = serializeProxyRequest(request);
+  const init = withSiteRecordProxyRequestInit(site, { method: 'POST', headers: request.headers, body }, channelProxyUrl);
+  if (request.requestBody !== 'original' && request.requestBody !== 'model') return init;
+  // 不能让 fetch 绕过选路和记账，按上游的 307/308 再次提交生成请求。
+  init.redirect ??= 'manual';
+  let headers = request.headers;
+  if (site.customHeaders) {
     // 合并自定义头后，正文的编码、长度和连接信息仍由发送层决定。
-    const headers = withoutConnectionHeaders(Object.fromEntries(new Headers(init.headers).entries()));
+    headers = withoutConnectionHeaders(Object.fromEntries(new Headers(init.headers).entries()));
     for (const name of Object.keys(headers)) {
       if (isHopByHopHeader(name) || name === 'content-length' || name === 'content-encoding') delete headers[name];
     }
     init.headers = headers;
   }
+  init.dispatcher = originalPostDispatcher(init.dispatcher, headers, body, request.headerOrder);
   return init;
 }
 

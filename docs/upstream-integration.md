@@ -446,10 +446,11 @@ Kimi 国内站的可用余额和 DeepSeek 的人民币余额会按设置的汇�
 Sub2API 站点使用普通 API Key 原样转发 `/v1/responses` 时，HTTP 和 WebSocket 都保留客户端的 `store` 选择。省略时由上游决定是否保存响应。若不希望上游保存响应，请在请求里明确设置 `store: false`。非流式请求也会按原样发送。Codex 订阅仍使用 `store: false`。
 
 - **请求正文**保留解压后 JSON 的空白和扩展字段。模型映射只改模型名，Gemini 优先改路径。原文字段不符合站点平台的固定要求、命中改写或服务等级规则、服务等级被规范化（如 `fast` 改为 `priority`）时，使用常规处理。需要解析文件、续接会话、转换协议或改变流式形态时也一样。
-- **请求头**保留客户端提供的 `User-Agent`、`Accept`、`Accept-Language` 和协议允许的客户端标识，平台要求固定的请求头除外。客户端 `Connection` 指定的字段不转发。站点开启「覆盖同名请求头」时，以站点自定义值为准。上游鉴权使用站点凭据。
-  - Chat 沿用会话、轮次和 beta 字段。Messages 保留 Anthropic、Claude 和 SDK 标识。
+- **请求头**保留客户端提供的 `User-Agent`、`Accept`、`Accept-Language`、支持解压的 `Accept-Encoding` 和协议允许的客户端标识，平台要求固定的请求头除外。客户端 `Connection` 指定的字段不转发。站点开启「覆盖同名请求头」时，以站点自定义值为准。上游鉴权使用站点凭据。
+  - Chat 沿用会话、轮次、beta 和 SDK 字段。Messages 保留 Anthropic、Claude 和 SDK 标识，同时支持使用 `x-api-key` 和 Bearer 的客户端。
   - Responses（含 compact）保留 OpenAI、ChatGPT、SDK 和 Codex 标识。OpenAI 的组织与项目头仅随这类请求转发。
   - 公开 Gemini 保留 `x-goog-api-client`，不转发客户端的计费项目头 `x-goog-user-project`。
+- **HTTP 连接**直连上游时，Metapi 尽量沿用客户端的请求头顺序。HTTPS 请求没有显式 `Connection` 头时可以和上游协商 HTTP/2。配置了出站代理时仍经过该代理。原样请求不会自动跟随上游重定向，请配置最终的接口地址。两段连接各自建立，出口地址、TLS 握手和分帧可能不同。
 - **响应**以最后一次成功调用为准。协议、动作和返回形式都匹配时，原样返回解压后的正文，保留工具参数和思考内容。客户端看到的上游模型名可能与请求中的名称不同。
   - 上游的 `Content-Type` 必须与返回形式匹配。JSON（含 Gemini 流式数组）使用 `application/json` 或带 `+json` 后缀的 `application/*+json`，SSE 使用 `text/event-stream`。缺失或不匹配时，Metapi 回退到常规处理。
 
