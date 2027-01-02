@@ -83,6 +83,8 @@ export function patchOriginalModel(
   model: string,
   kind: 'top' | 'path' | 'count',
 ) {
+  // Fastify 解析时可能已移除 BOM，此时原文无法直接用 JSON.parse 读取。
+  if (text[skipSpace(text, 0)] !== '{') return null;
   // 公开 Gemini 的模型名通常只在 URL 中。解析后的对象没有这个键时，原文也不可能有重名键。
   const top = Object.hasOwn(body, 'model') ? fieldStart(text, 0, 'model') : undefined;
   if (top === null) return null;

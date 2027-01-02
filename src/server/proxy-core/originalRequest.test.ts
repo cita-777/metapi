@@ -66,6 +66,13 @@ it.each([
   expect(patchOriginalModel(text, JSON.parse(text), 'x', kind)).toBeNull();
 });
 
+it.each(['gemini', 'geminiStream'] as const)('带 BOM 的 %s 请求使用解析后的正文', (name) => {
+  const { body } = clientRequest(name, 'gemini-2.5-flash');
+  const text = JSON.stringify(body);
+  expect(patchOriginalModel('\uFEFF' + text, body, 'mapped', 'path')).toBeNull();
+  expect(patchOriginalModel(text, body, 'mapped', 'path')?.text).toBe(text);
+});
+
 it('Gemini 计数没有嵌套生成请求时只映射路径，保留正文', () => {
   const text = ' { "contents": [] } ';
   expect(patchOriginalModel(text, JSON.parse(text), 'mapped', 'count')?.text).toBe(text);
