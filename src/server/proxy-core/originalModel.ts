@@ -1,11 +1,30 @@
 import { isRecord } from '../shared/values.js';
 import { geminiGenerateContentInbound } from '../transformers/gemini/generate-content/inbound.js';
 
-// 仅在 Fastify 已接受的 JSON 上定位字段。跳过完整的字符串和子树，不解析、重排无关的值。
+// 逐字扫描和 indexOf 的切换间距，不限制字符串长度。只处理已经解析成功的 JSON。
+const ESCAPE_SCAN_DISTANCE = 16;
+
 function stringEnd(text: string, start: number) {
-  for (let i = start + 1; i < text.length; i++) {
-    if (text[i] === '\\') i++;
-    else if (text[i] === '"') return i + 1;
+  let i = start + 1;
+  while (i < text.length) {
+    const quote = text.indexOf('"', i);
+    if (quote < 0) return -1;
+    // 连续反斜杠为奇数时，紧随其后的引号仍在字符串内。
+    let first = quote;
+    while (text[first - 1] === '\\') first--;
+    if ((quote - first) % 2 === 0) return quote + 1;
+
+    // 代码和工具参数常包含密集的转义引号。在转义附近逐字读取，回到普通文本后再批量跳过。
+    i = quote + 1;
+    let until = i + ESCAPE_SCAN_DISTANCE;
+    while (i < until && i < text.length) {
+      const char = text[i++];
+      if (char === '"') return i;
+      if (char === '\\') {
+        i++;
+        until = i + ESCAPE_SCAN_DISTANCE;
+      }
+    }
   }
   return -1;
 }
@@ -42,7 +61,8 @@ function fieldStart(text: string, offset: number, name: string): number | null |
     if (text[i] !== '"') return null;
     const end = stringEnd(text, i);
     if (end < 0) return null;
-    const key = JSON.parse(text.slice(i, end));
+    const literal = text.slice(i + 1, end - 1);
+    const key = literal.includes('\\') ? JSON.parse(text.slice(i, end)) : literal;
     i = skipSpace(text, end);
     if (text[i] !== ':') return null;
     i = skipSpace(text, i + 1);
@@ -63,7 +83,8 @@ export function patchOriginalModel(
   model: string,
   kind: 'top' | 'path' | 'count',
 ) {
-  const top = fieldStart(text, 0, 'model');
+  // 公开 Gemini 的模型名通常只在 URL 中。解析后的对象没有这个键时，原文也不可能有重名键。
+  const top = Object.hasOwn(body, 'model') ? fieldStart(text, 0, 'model') : undefined;
   if (top === null) return null;
   const original = { text, body };
   if (kind === 'path') return original;

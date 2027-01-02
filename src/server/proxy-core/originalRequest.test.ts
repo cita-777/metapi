@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { originalRequestText, registerOriginalRequestCapture } from './originalRequestCapture.js';
 import { decideOriginalRequest, prepareOriginalRequest, serializeProxyRequest } from './originalRequest.js';
 import { patchOriginalModel } from './originalModel.js';
+import { clientRequest } from '../../../test/fixtures/clients/index.mjs';
 
 const enabled = vi.hoisted(() => vi.fn().mockReturnValue(false));
 vi.mock('../services/originalContentSites.js', () => ({ mayHaveOriginalContentSite: enabled }));
@@ -41,8 +42,20 @@ it('跳过嵌套键和字符串，定位转义键，并正确编码新值', () =
   expect(body.model).toBe('old');
 });
 
+it('正文里的转义引号和反斜杠不会遮住后面的模型名', () => {
+  const { body } = clientRequest('responsesTextStream', 'gpt-4.1');
+  const { model, ...rest } = body;
+  for (const length of [0, 1, 15, 16, 17, 32, 65]) {
+    const input = '"model": "正文"' + 'x'.repeat(length) + '\\'.repeat(length) + '"\\';
+    const source = JSON.stringify({ ...rest, input, model }, null, 2);
+    const patched = patchOriginalModel(source, JSON.parse(source), 'mapped', 'top');
+    expect(patched?.text).toBe(JSON.stringify({ ...rest, input, model: 'mapped' }, null, 2));
+  }
+});
+
 it.each([
   ['{"model":"a","mo\\u0064el":"b"}', 'top'],
+  ['{"model":"a","mo\\u0064el":"b"}', 'path'],
   ['{"model":1}', 'top'],
   ['{"nested":{"model":"a"}}', 'top'],
   ['{"generateContentRequest":{"contents":[]}}', 'count'],
