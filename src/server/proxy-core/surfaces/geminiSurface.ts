@@ -2,24 +2,28 @@ import { executeConversationEndpoints } from './conversationEndpoints.js';
 import { decideOriginalResponse, originalJsonFailure, responseDebugDecision, sendOriginalJson } from '../originalResponse.js';
 import { forwardOriginalStream, settleOriginalStream } from './originalResponseStream.js';
 import { prepareOriginalRequest, type ProxyPost } from '../originalRequest.js';
-import { isDirectGeminiFamilyPlatform } from '../../services/channelProtocolSupport.js';
+import { usesPlainApiKey } from '../originalContent.js';
+import { normalizePlatformAlias } from '../../../shared/platformIdentity.js';
+import { channelProtocolSupport, isDirectGeminiFamilyPlatform } from '../../services/channelProtocolSupport.js';
+import { getCachedModelEndpointTypes } from '../../services/modelPricingService.js';
+import { matchesPayloadRules } from '../../services/payloadRules.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
 import { getCurrentRequestLifecycle, LogicalRequestError } from '../logicalRequestLifecycle.js';
 import { withoutConnectionHeaders } from '../../shared/headers.js';
-import { parseJsonSafe } from '../../shared/values.js';
+import { isRecord, parseJsonSafe } from '../../shared/values.js';
 import { fetch } from 'undici';
 import { getProxyAuthContext } from '../../middleware/auth.js';
 import { config } from '../../config.js';
 import { captureGeminiUsage, hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
-import { tokenRouter } from '../../services/tokenRouter.js';
+import { tokenRouter, type SelectedChannel } from '../../services/tokenRouter.js';
 import * as routeRefreshWorkflow from '../../services/routeRefreshWorkflow.js';
 import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
 import { refreshOauthAccessTokenSingleflight } from '../../services/oauth/refreshSingleflight.js';
 import { resolveChannelProxyUrl } from '../../services/siteProxy.js';
 import { getDownstreamRoutingPolicy, recordDownstreamCostUsage } from '../../services/downstreamPolicyService.js';
-import { createEndpointRecovery, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
+import { createEndpointRecovery, isEndpointNotFoundFailure, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { buildUpstreamEndpointRequest } from '../../services/upstreamRequestBuilder.js';
 import { resolveUpstreamEndpointCandidates } from '../../services/upstreamEndpointDerivation.js';
 import { getUpstreamEndpointRuntimeStateSnapshot } from '../../services/upstreamEndpointRuntimeMemory.js';
@@ -45,6 +49,7 @@ import { isProxyRequestParameterError } from '../../services/proxyRetryPolicy.js
 import {
   buildSurfaceProxyDebugResponseHeaders,
   parseSurfaceProxyDebugTextPayload,
+  reserveSurfaceProxyDebugAttemptBase,
   safeInsertSurfaceProxyDebugAttempt,
   safeUpdateSurfaceProxyDebugCandidates,
   safeUpdateSurfaceProxyDebugSelection,
@@ -95,6 +100,23 @@ function resolveUpstreamPath(apiVersion: string, modelActionPath: string): strin
   const normalizedVersion = apiVersion.replace(/^\/+/, '');
   const normalizedAction = modelActionPath.replace(/^\/+/, '');
   return `/${normalizedVersion}/${normalizedAction}`;
+}
+
+function isGeminiGateway(platform: string) {
+  return platform === 'new-api' || platform === 'sub2api';
+}
+
+function canTryOriginalGemini(selected: SelectedChannel, modelName: string, requestedModel: string) {
+  const { site, account } = selected;
+  if (!site.preserveOriginalContent || !usesPlainApiKey(selected)) return false;
+  if (matchesPayloadRules({ rules: config.payloadRules, protocol: site.platform, siteId: site.id, modelName, requestedModel })) return false;
+  const platform = normalizePlatformAlias(site.platform);
+  const support = selected.protocolSupport ?? channelProtocolSupport({
+    platform, supportedEndpointTypes: getCachedModelEndpointTypes({ site, account, modelName }),
+  }, 'gemini');
+  if (support !== 'unknown') return support === 'supported';
+  // 这两种网关提供公开的 Gemini 路径，但不是所有版本或模型都在目录里声明端点。
+  return isGeminiGateway(platform);
 }
 
 export async function geminiProxyRoute(app: FastifyInstance) {
@@ -385,8 +407,11 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         recordDownstreamCost: (cost: number) => recordDownstreamCostUsage(request, cost),
       };
       const isInternalGemini = isAntigravityPlatform(selected.site.platform);
-      const isDirectGeminiFamily = isDirectGeminiFamilyPlatform(selected.site.platform)
+      const native = isDirectGeminiFamilyPlatform(selected.site.platform)
         || selected.protocolSupport === 'supported';
+      const tryOriginal = !native && !isGeminiCliDownstream && apiVersion === 'v1beta'
+        && canTryOriginalGemini(selected, actualModel, requestedModel);
+      const isDirectGeminiFamily = native || tryOriginal;
       const body = isGeminiCliDownstream ? unwrapGeminiCliRequest(request.body) : request.body;
       // normalizeRequest 会深拷贝生成配置，先在原始请求上检查输出约束。
       if (!isCountTokensAction) {
@@ -423,6 +448,9 @@ export async function geminiProxyRoute(app: FastifyInstance) {
       let firstByteLatencyMs: number | null = null;
       let parsedUsage = parseProxyUsage(null);
       let upstreamUsagePresent = false;
+      let replayable = true;
+      const canChangeChannel = () => replayable && !upstreamUsagePresent
+        && canRetryChannelSelection(retryCount, forcedChannelId);
       let streamStarted = false;
       let settled = false;
       const writeStream = (line: string, contentType = 'text/event-stream; charset=utf-8', status = 200) => {
@@ -472,7 +500,8 @@ export async function geminiProxyRoute(app: FastifyInstance) {
       };
 
       try {
-        if (isDirectGeminiFamily) {
+        direct: if (isDirectGeminiFamily) {
+          const attemptIndex = reserveSurfaceProxyDebugAttemptBase(debugTrace, 1);
           await safeUpdateSurfaceProxyDebugCandidates(debugTrace, {
             decisionSummary: {
               retryCount,
@@ -533,9 +562,13 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             const search = preserve
               ? new URLSearchParams([...query].filter(([name]) => ['alt', 'fields', 'prettyPrint', '$.xgafv'].includes(name)))
               : query;
+            // 地址池可保留网关的 OpenAI 入口 /v1，不能用它覆盖 Gemini 的版本。
+            const baseUrl = (tryOriginal || preserve) && isGeminiGateway(normalizePlatformAlias(selected.site.platform))
+              ? siteApiBaseUrl.replace(/\/v1$/i, '')
+              : siteApiBaseUrl;
             const targetUrl = isInternalGemini
               ? `${siteApiBaseUrl}${upstreamPath}`
-              : geminiGenerateContentTransformer.resolveActionUrl(siteApiBaseUrl, apiVersion, actualModelAction, search);
+              : geminiGenerateContentTransformer.resolveActionUrl(baseUrl, apiVersion, actualModelAction, search);
             const runtimeExecutor = isInternalGemini ? 'antigravity' : 'default';
 
             return {
@@ -614,9 +647,9 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           const responseHeaders = buildSurfaceProxyDebugResponseHeaders(upstream);
           const decision = responseDecision(upstream, upstreamPath);
           let responseMode = decision;
-          const debugAttempt = (responseBody: unknown, rawErrorText: string | null) =>
+          const debugAttempt = (responseBody: unknown, rawErrorText: string | null, downgrade = false) =>
             safeInsertSurfaceProxyDebugAttempt(debugTrace, {
-              attemptIndex: retryCount,
+              attemptIndex,
               endpoint: isInternalGemini ? 'gemini-internal' : 'gemini-native',
               requestPath: upstreamPath,
               targetUrl: directDispatchState.targetUrl,
@@ -626,8 +659,8 @@ export async function geminiProxyRoute(app: FastifyInstance) {
               responseStatus: upstream.status,
               responseHeaders, responseBody, rawErrorText,
               recoverApplied,
-              downgradeDecision: false,
-              downgradeReason: null,
+              downgradeDecision: downgrade,
+              downgradeReason: downgrade ? 'Gemini endpoint unavailable' : null,
               memoryWrite: responseDebugDecision(responseMode),
             });
           const state = geminiStream.createStreamState();
@@ -638,28 +671,60 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           if (!upstream.ok) {
             lastStatus = upstream.status;
             lastContentType = contentType;
-            lastText = await readRuntimeResponseText(upstream);
+            // 错误响应也会报告生成结果或用量。完整读完之前不能再派发。
+            replayable = false;
+            const errorStream = geminiStream.isSseContentType(contentType);
+            if (errorStream && !isCountTokensAction) {
+              lastText = '';
+              try {
+                await geminiStream.readUpstreamSse({
+                  reader: getRuntimeResponseReader(upstream), state, envelope,
+                  capture: (text) => { lastText += text; },
+                });
+              } finally {
+                captureUsage();
+              }
+            } else {
+              lastText = await readRuntimeResponseText(upstream, { strict: true });
+            }
             let payload: unknown;
             try {
               payload = JSON.parse(lastText);
             } catch {
               // 非 JSON 错误按原始响应类型返回。
             }
-            if (!isCountTokensAction) {
-              if (payload !== undefined) geminiStream.serializeUpstreamJsonPayload(state, payload, true, envelope);
-              else if (geminiStream.isSseContentType(contentType)) geminiStream.consumeUpstreamSseBuffer(state, lastText, envelope, true);
+            if (!isCountTokensAction && payload !== undefined) {
+              geminiStream.serializeUpstreamJsonPayload(state, payload, true, envelope);
               captureUsage();
+              if (!upstreamUsagePresent && hasProxyUsagePayload(payload)) {
+                parsedUsage = parseProxyUsage(payload);
+                upstreamUsagePresent = true;
+              }
             }
-            await debugAttempt(payload === undefined ? lastText || null : payload, lastText);
+            replayable = !upstreamUsagePresent && !state.completion.candidates.size && !state.completion.blocked
+              && !state.completion.malformed;
+            // Sub2API 的其他分组在转发前就拒绝 Gemini 路径，仍可能支持 Chat 或 Messages。
+            const groupMismatch = lastStatus === 400 && normalizePlatformAlias(selected.site.platform) === 'sub2api'
+              && isRecord(payload) && isRecord(payload.error) && payload.error.message === 'API key group platform is not gemini';
+            // 只在原生路径明确不可用且没有用量时回退。原生专属输出格式不能通过转换丢弃。
+            const downgrade = tryOriginal && replayable && !isCountTokensAction && !config.disableCrossProtocolFallback
+              && !errorStream
+              && (groupMismatch || isEndpointNotFoundFailure(lastStatus, lastText))
+              && !geminiGenerateContentTransformer.inbound.validateOutputFormat(body, false);
+            await debugAttempt(payload === undefined ? lastText || null : payload, lastText, downgrade);
+            if (downgrade) {
+              upstreamHeaders = null;
+              firstByteLatencyMs = null;
+              break direct;
+            }
             // 允许换通道时，若再无可用通道，入口会按 lastContentType 原样回送本次错误。
             // 实际重试仍在写日志之后判定，以便响应期间的取消和超时继续生效。
-            const returnsRawStream = geminiStream.isSseContentType(contentType)
-              && (payload === undefined || canRetryChannelSelection(retryCount, forcedChannelId));
+            const returnsRawStream = errorStream && (payload === undefined || canChangeChannel());
             await settle(lastStatus, lastText, {
               transport: returnsRawStream ? 'sse' : 'http',
               timedOut: getObservedResponseMeta(upstream)?.timedOutBeforeFirstByte,
             });
-            if (canRetryChannelSelection(retryCount, forcedChannelId)) {
+            if (canChangeChannel()) {
               retryCount += 1;
               continue;
             }
@@ -782,7 +847,9 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         }
 
         const openAiBody = geminiGenerateContentTransformer.compatibility.buildOpenAiBodyFromGeminiRequest({
-          body: normalizedBody as Record<string, unknown>,
+          body: tryOriginal
+            ? geminiGenerateContentTransformer.inbound.normalizeRequest(body, actualModel, 'compatible')
+            : normalizedBody as Record<string, unknown>,
           modelName: actualModel,
           stream: isStreamAction,
         });
@@ -902,7 +969,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           await settle(lastStatus, endpointResult.errText, {
             channelError: endpointResult.rawErrText, timedOut: endpointResult.attemptTimedOut,
           });
-          if (canRetryChannelSelection(retryCount, forcedChannelId)) {
+          if (canChangeChannel()) {
             retryCount += 1;
             continue;
           }
@@ -1013,7 +1080,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           await finalizeDebugFailure(lastStatus, parseSurfaceProxyDebugTextPayload(lastText), upstreamPath || null);
           return;
         }
-        if (canRetryChannelSelection(retryCount, forcedChannelId)) {
+        if (canChangeChannel()) {
           retryCount += 1;
           continue;
         }

@@ -253,7 +253,8 @@ async function readUpstreamSse(input: {
         for (const event of parsed.events) applyGeminiGenerateContentAggregate(input.aggregate, event);
       }
       if (input.write) for (const line of parsed.lines) input.write(line);
-      if (done || state.completion.error) break;
+      // 转发和聚合在错误事件处结束。只收集 HTTP 错误正文时继续读完，后面可能还有用量。
+      if (done || (state.completion.error && (input.write || input.aggregate))) break;
     }
   } catch (error) {
     // 读取中断时不再写出。已完整到达但没有分隔空行的用量仍属于本次尝试。

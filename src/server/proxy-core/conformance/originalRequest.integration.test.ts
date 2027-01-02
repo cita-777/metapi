@@ -1,4 +1,4 @@
-import { clientRequest } from '../../../../test/fixtures/clients/index.mjs';
+import { clientRequest, sendClient } from '../../../../test/fixtures/clients/index.mjs';
 import { downstreamFormats as formats, downstreamPath, useProxyConformance, type DownstreamFormat } from '../../test-fixtures/proxyConformance.js';
 import { createHash } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
@@ -15,7 +15,7 @@ const harness = useProxyConformance();
 const upstream = Fastify({ forceCloseConnections: true });
 const sent: Array<{ url: string; headers: Record<string, unknown>; bytes: Buffer }> = [];
 let url: string;
-let firstError: { status: number; message: string } | undefined;
+let firstError: { status: number; message: string; usageMetadata?: { totalTokenCount: number } } | undefined;
 let pauseRetry: (() => Promise<void>) | undefined;
 let rejectedFields: string[] = [];
 const model = 'fixture-model';
@@ -35,7 +35,9 @@ beforeAll(async () => {
   upstream.get('/*', async () => ({ data: [] }));
   upstream.post('/*', async (request, reply) => {
     sent.push({ url: request.url, headers: request.headers, bytes: request.body as Buffer });
-    if (sent.length === 1 && firstError) return reply.code(firstError.status).send({ error: { message: firstError.message } });
+    if (sent.length === 1 && firstError) return reply.code(firstError.status).send({
+      error: { message: firstError.message }, usageMetadata: firstError.usageMetadata,
+    });
     if (sent.length === 2 && pauseRetry) await pauseRetry();
     if (rejectedFields.length) {
       const body = JSON.parse((request.body as Buffer).toString());
@@ -115,6 +117,61 @@ async function post(key: string, path: string, text: string, encoding = '', extr
   expect(response.status, raw).toBe(200);
   return raw;
 }
+
+it.each([
+  ['new-api', 'gemini', ''], ['new-api', 'geminiStream', '/gateway/v1'],
+  ['sub2api', 'gemini', ''], ['sub2api', 'geminiStream', '/gateway/v1'], ['sub2api', 'countGemini', '/gateway/v1'],
+] as const)('%s 开启原文转发后直接收到 %s，站点路径 %s', async (platform, name, suffix) => {
+  const { key } = await harness.fixture(platform, [
+    { url: url + suffix, sourceModel: model, preserveOriginalContent: true },
+  ], model);
+  const request = clientRequest(name, model, key.key);
+  const response = await sendClient(harness.address, request);
+  await response.text();
+  expect(response.status).toBe(200);
+  const prefix = suffix ? '/gateway' : '';
+  expect(sent).toMatchObject([{ url: prefix + request.path, headers: { 'x-goog-api-key': 'fake' } }]);
+  expect(sent[0].bytes.toString()).toBe(JSON.stringify(request.body));
+});
+
+const groupMismatch = 'API key group platform is not gemini';
+it.each([
+  ['new-api', 404, 'endpoint not found', false, false, true],
+  ['new-api', 404, 'endpoint not found', true, false, false],
+  ['new-api', 404, 'endpoint not found', false, true, false],
+  ['new-api', 404, 'model not found', false, false, false],
+  ['new-api', 429, 'rate limited', false, false, false],
+  ['sub2api', 400, groupMismatch, false, false, true],
+  ['sub2api', 400, groupMismatch, true, false, false],
+  ['sub2api', 400, groupMismatch, false, true, false],
+  ['new-api', 400, groupMismatch, false, false, false],
+] as const)('%s Gemini 原生端点返回 %s %s，禁用回退 %s，用量 %s，转兼容端点 %s', async (platform, status, message, disabled, metered, fallback) => {
+  withConfig({ disableCrossProtocolFallback: disabled });
+  const primary = { url, sourceModel: model, preserveOriginalContent: true };
+  const { key, logs } = await harness.fixture(platform, metered
+    ? [primary, { ...primary, url: url + '/backup' }]
+    : [primary], model);
+  firstError = { status, message, usageMetadata: metered ? { totalTokenCount: 4 } : undefined };
+  const request = clientRequest('gemini', model, key.key);
+  const response = await sendClient(harness.address, request);
+  await response.text();
+  expect(response.status).toBe(fallback ? 200 : status);
+  expect(sent.map(item => item.url)).toEqual(fallback ? [request.path, '/v1/chat/completions'] : [request.path]);
+  await vi.waitFor(async () => expect(await logs()).toHaveLength(1));
+  if (metered) expect((await logs())[0].totalTokens).toBe(4);
+});
+
+it('Gemini 转换前命中站点改写时仍应用改写', async () => {
+  const { normalizePayloadRulesConfig } = await import('../../services/payloadRules.js');
+  withConfig({ payloadRules: normalizePayloadRulesConfig({
+    override: [{ models: [{ name: model }], params: { temperature: 0.5 } }],
+  }) });
+  const { key } = await fixture('gemini', true, model, 'new-api');
+  const response = await sendClient(harness.address, clientRequest('gemini', model, key.key));
+  await response.text();
+  expect(sent.map(item => item.url)).toEqual(['/v1/chat/completions']);
+  expect(JSON.parse(sent[0].bytes.toString())).toHaveProperty('temperature', 0.5);
+});
 
 it.each(formats)('%s 关闭时沿用既有序列化结果', async (format) => {
   const { key } = await fixture(format, false);
