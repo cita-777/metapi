@@ -13,14 +13,22 @@ export const geminiTokenFields = [
 
 export type GeminiUsageSummary = Partial<Record<typeof geminiTokenFields[number][0], number>>;
 
+const fieldNames = new Map<string, keyof GeminiUsageSummary>();
+for (const [key, alias] of geminiTokenFields) {
+  fieldNames.set(key, key);
+  fieldNames.set(alias, key);
+}
+
 // Gemini 按分项上报累计快照。只替换实际出现的有效计数，保留显式的零。
 export function applyGeminiUsageSummary(usage: GeminiUsageSummary, payload: unknown): boolean {
   if (!isRecord(payload)) return false;
   const metadata = payload.usageMetadata === undefined ? payload.usage_metadata : payload.usageMetadata;
   if (!isRecord(metadata)) return false;
   let recognized = false;
-  for (const [key, alias] of geminiTokenFields) {
-    const raw = metadata[key] === undefined ? metadata[alias] : metadata[key];
+  for (const name in metadata) {
+    const key = fieldNames.get(name);
+    if (!key || (key !== name && metadata[key] !== undefined)) continue;
+    const raw = metadata[name];
     if (raw === undefined) continue;
     recognized = true;
     const value = parseFiniteNumber(raw);

@@ -1,7 +1,7 @@
 import { createSseBoundaryScanner, parseSseBlock } from '../transformers/shared/streamEvents.js';
 import type { ConversationProtocol } from '../../shared/proxyLogMeta.js';
 import { config } from '../config.js';
-import { captureGeminiUsage, hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../services/proxyUsageParser.js';
+import { captureChatUsage, captureGeminiUsage, captureProxyUsage, captureUsageRecord } from '../services/proxyUsageParser.js';
 import { isRecord, parseJsonSafe } from '../shared/values.js';
 import { consumeAnthropicSseEvent } from '../transformers/anthropic/messages/streamBridge.js';
 import { geminiGenerateContentStream as gemini } from '../transformers/gemini/generate-content/streamBridge.js';
@@ -141,8 +141,7 @@ export function createOriginalStreamObserver(
   onPayload?: (payload: unknown, failed?: boolean) => void,
   expectedChoices = 1,
 ) {
-  let parsedUsage = parseProxyUsage(null);
-  let upstreamUsagePresent = false;
+  let metering = captureProxyUsage();
   let completed = false;
   let output = false;
   let ready = false;
@@ -205,10 +204,9 @@ export function createOriginalStreamObserver(
         : !type || type === 'message' || Array.isArray(payload.choices));
     const envelope = protocol === 'messages' ? payload.message : protocol === 'responses' ? payload.response : null;
     const usage = isRecord(envelope) ? envelope.usage ?? payload.usage : payload.usage;
-    if (metered && hasProxyUsagePayload(usage)) {
-      parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(usage));
-      upstreamUsagePresent = true;
-    }
+    if (metered) metering = protocol === 'chat'
+      ? captureChatUsage(payload, metering)
+      : captureUsageRecord(usage, metering);
     // 异常断开时，未定界的尾帧只能补充用量，不能确认结束或更新续接状态。
     if (interruptedTail) return;
     if (protocol === 'responses' && terminal.isCompletedEvent && isRecord(envelope)
@@ -239,7 +237,7 @@ export function createOriginalStreamObserver(
         && isEmptyResponsesCompletion({
           response: payload.response,
           hasOutput: output,
-          completionTokens: parsedUsage.completionTokens,
+          completionTokens: metering.parsedUsage.completionTokens,
         })
       ) {
         failure ??= 'Upstream returned empty content';
@@ -295,7 +293,7 @@ export function createOriginalStreamObserver(
           for (const event of events) onPayload(event);
         }
       }
-      ({ parsedUsage, upstreamUsagePresent } = captureGeminiUsage(geminiState.usage));
+      metering = captureGeminiUsage(geminiState.usage);
       if (geminiState.completion.candidates.size > 1024) {
         geminiState.completion.candidates.clear();
         gap = '候选数量超过观察上限';
@@ -356,7 +354,7 @@ export function createOriginalStreamObserver(
         failure ??= 'upstream stream closed before ' + expected;
       }
       return {
-        parsedUsage, upstreamUsagePresent, failure, empty,
+        ...metering, failure, empty,
         confirmed: completed && !failure,
         unconfirmed: !completed && !failure ? gap : undefined,
       };

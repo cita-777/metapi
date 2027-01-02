@@ -56,6 +56,15 @@ it('观察异常停用解析、保留已观察用量，后续输入不再调用�
   expect(onPayload).toHaveBeenCalledTimes(1);
 });
 
+it.each([
+  { x_groq: { usage: { prompt_tokens: 20, completion_tokens: 5 } }, choices: [] },
+  { choices: [{ index: 0, delta: {}, finish_reason: 'stop', usage: { prompt_tokens: 20, completion_tokens: 5 } }] },
+])('Chat 原文转发和转换都能读取服务商的结束回执 %j', (frame) => {
+  const observer = createOriginalStreamObserver('chat');
+  observer.push(Buffer.from('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n'));
+  expect(observer.finish()).toMatchObject({ upstreamUsagePresent: true, parsedUsage: { totalTokens: 25 } });
+});
+
 it('提交前的前缀与观察器各有独立上限，多事件可以共用超过上限的传输块', () => {
   const pending = new BoundedBytes();
   const full = Buffer.alloc(ORIGINAL_PREFIX_LIMIT, 65);
@@ -128,10 +137,10 @@ it('Gemini 数组按字节切分，末帧下调输入时保留此前的思考、
   });
 });
 
-it('Responses 使用终止事件的用量，忽略非终止事件同名字段', () => {
+it('Responses 只用终止事件的回执，忽略非终止事件和回执内部的同名字段', () => {
   const observer = createOriginalStreamObserver('responses');
   observer.push(Buffer.from('data: {"type":"response.created","response":{"usage":{"input_tokens":80}}}\r\n\r\n'
-    + 'data: {"type":"response.completed","response":{"usage":{"input_tokens":3,"output_tokens":1}}}\r\n\r\n'
+    + 'data: {"type":"response.completed","response":{"usage":{"input_tokens":3,"output_tokens":1,"usage":{"total_tokens":999}}}}\r\n\r\n'
     + 'data: {"type":"future","usage":{"input_tokens":99}}\r\n\r\n'));
   expect(observer.finish()).toMatchObject({ failure: undefined, parsedUsage: { totalTokens: 4 } });
 });

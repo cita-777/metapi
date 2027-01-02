@@ -16,7 +16,7 @@ import { isRecord, parseJsonSafe } from '../../shared/values.js';
 import { fetch } from 'undici';
 import { getProxyAuthContext } from '../../middleware/auth.js';
 import { config } from '../../config.js';
-import { captureGeminiUsage, hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
+import { captureGeminiUsage, captureProxyUsage } from '../../services/proxyUsageParser.js';
 import { tokenRouter, type SelectedChannel } from '../../services/tokenRouter.js';
 import * as routeRefreshWorkflow from '../../services/routeRefreshWorkflow.js';
 import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
@@ -446,10 +446,9 @@ export async function geminiProxyRoute(app: FastifyInstance) {
       const lifecycle = getCurrentRequestLifecycle();
       let upstreamHeaders: { get(name: string): string | null } | null = null;
       let firstByteLatencyMs: number | null = null;
-      let parsedUsage = parseProxyUsage(null);
-      let upstreamUsagePresent = false;
+      let metering = captureProxyUsage();
       let replayable = true;
-      const canChangeChannel = () => replayable && !upstreamUsagePresent
+      const canChangeChannel = () => replayable && !metering.upstreamUsagePresent
         && canRetryChannelSelection(retryCount, forcedChannelId);
       let streamStarted = false;
       let settled = false;
@@ -482,7 +481,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         }
         await recordMeteredSurfaceOutcome({
           ...attemptLog, downstreamTransport: options?.transport ?? (streamStarted ? 'sse' : 'http'),
-          parsedUsage, upstreamUsagePresent, upstreamHeaders, downstreamEnded: reply.raw.writableEnded,
+          ...metering, upstreamHeaders, downstreamEnded: reply.raw.writableEnded,
           httpStatus, latencyMs, upstreamPath: upstreamPath || null, firstByteLatencyMs, failure,
           attemptTimedOut: options?.timedOut, unconfirmedStream: options?.unconfirmedStream,
         });
@@ -666,7 +665,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           const state = geminiStream.createStreamState();
           const envelope = { upstream: isInternalGemini, downstream: isGeminiCliDownstream };
           const captureUsage = () => {
-            ({ parsedUsage, upstreamUsagePresent } = captureGeminiUsage(state.usage));
+            metering = captureGeminiUsage(state.usage);
           };
           if (!upstream.ok) {
             lastStatus = upstream.status;
@@ -696,12 +695,9 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             if (!isCountTokensAction && payload !== undefined) {
               geminiStream.serializeUpstreamJsonPayload(state, payload, true, envelope);
               captureUsage();
-              if (!upstreamUsagePresent && hasProxyUsagePayload(payload)) {
-                parsedUsage = parseProxyUsage(payload);
-                upstreamUsagePresent = true;
-              }
+              if (!metering.upstreamUsagePresent) metering = captureProxyUsage(payload);
             }
-            replayable = !upstreamUsagePresent && !state.completion.candidates.size && !state.completion.blocked
+            replayable = !metering.upstreamUsagePresent && !state.completion.candidates.size && !state.completion.blocked
               && !state.completion.malformed;
             // Sub2API 的其他分组在转发前就拒绝 Gemini 路径，仍可能支持 Chat 或 Messages。
             const groupMismatch = lastStatus === 400 && normalizePlatformAlias(selected.site.platform) === 'sub2api'
@@ -749,12 +745,11 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           const originalStream = forwarded?.fallback === undefined ? forwarded : undefined;
           if (originalStream) {
             streamStarted = originalStream.started;
-            parsedUsage = originalStream.parsedUsage;
-            upstreamUsagePresent = originalStream.upstreamUsagePresent;
+            metering = { parsedUsage: originalStream.parsedUsage, upstreamUsagePresent: originalStream.upstreamUsagePresent };
             failure = originalStream.failure;
             if ('retryable' in originalStream) throw new Error(failure);
             debugBody = {
-              stream: true, usage: parsedUsage, ...(failure && { error: failure }),
+              stream: true, usage: metering.parsedUsage, ...(failure && { error: failure }),
               ...(originalStream.unconfirmed && { observation: originalStream.unconfirmed }),
             };
           } else if (geminiStream.isSseContentType(contentType)) {
@@ -777,7 +772,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             if (aggregate && !failure) {
               responsePayload = geminiStream.serializeAggregateForDownstream(aggregate, isGeminiCliDownstream);
             }
-            debugBody = captureChunks ? raw : { stream: true, usage: parsedUsage, ...(failure && { error: failure }) };
+            debugBody = captureChunks ? raw : { stream: true, usage: metering.parsedUsage, ...(failure && { error: failure }) };
           } else {
             const original = decision.mode === 'original' && !isStreamAction;
             const raw = forwarded?.fallback ?? await readRuntimeResponseText(upstream, { preserveUtf8: original, strict: original });
@@ -789,7 +784,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             captureUsage();
             responsePayload = result.payload;
             preserveEmpty = !!result.empty;
-            failure = preserveEmpty ? detectProxyFailure({ rawText: '', usage: parsedUsage })?.reason : result.failure;
+            failure = preserveEmpty ? detectProxyFailure({ rawText: '', usage: metering.parsedUsage })?.reason : result.failure;
             if (forwarded || (original && Array.isArray(responsePayload))) responseMode = { mode: 'shape' };
             if (responseMode.mode === 'original') {
               const invalid = originalJsonFailure(responsePayload);
@@ -964,8 +959,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           const payload = { error: { message: endpointResult.errText, type: 'upstream_error' } };
           lastText = JSON.stringify(payload);
           const errorPayload = parseJsonSafe(endpointResult.rawErrText ?? '');
-          parsedUsage = parseProxyUsage(errorPayload);
-          upstreamUsagePresent = hasProxyUsagePayload(errorPayload);
+          metering = captureProxyUsage(errorPayload, metering);
           await settle(lastStatus, endpointResult.errText, {
             channelError: endpointResult.rawErrText, timedOut: endpointResult.attemptTimedOut,
           });
@@ -990,10 +984,9 @@ export async function geminiProxyRoute(app: FastifyInstance) {
               model: actualModel,
               reader: getRuntimeResponseReader(upstream),
               onPayload(payload) {
-                upstreamUsagePresent ||= hasProxyUsagePayload(payload);
-                parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(payload));
+                metering = captureProxyUsage(payload, metering);
               },
-              usage: () => upstreamUsagePresent ? parsedUsage : undefined,
+              usage: () => metering.upstreamUsagePresent ? metering.parsedUsage : undefined,
               write(payload) {
                 if (wantsSseEnvelope) writeStream(geminiStream.serializeSsePayload(isGeminiCliDownstream ? { response: payload } : payload));
                 else frames.push(payload);
@@ -1009,7 +1002,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           }
           const outcome = await settle(failure ? 502 : upstream.status, failure);
           const headers = buildSurfaceProxyDebugResponseHeaders(upstream);
-          const body = { stream: true, usage: parsedUsage };
+          const body = { stream: true, usage: metering.parsedUsage };
           if (outcome.failure) {
             await finalizeDebugFailure(outcome.httpStatus, { ...body, error: outcome.failure }, upstreamPath, headers);
           } else {
@@ -1029,8 +1022,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           await finalizeDebugFailure(502, invalidResponse, upstreamPath);
           return reply.code(502).send(invalidResponse);
         }
-        parsedUsage = parseProxyUsage(upstreamData);
-        upstreamUsagePresent = hasProxyUsagePayload(upstreamData);
+        metering = captureProxyUsage(upstreamData, metering);
         const invalid = originalJsonFailure(upstreamData);
         if (invalid) {
           await settle(invalid.status, invalid.reason);
@@ -1040,7 +1032,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         const normalizedFinal = normalizeUpstreamFinalResponse(upstreamData, actualModel);
         const geminiResponse = geminiGenerateContentTransformer.compatibility.serializeNormalizedFinalToGemini({
           normalized: normalizedFinal,
-          usage: upstreamUsagePresent ? parsedUsage : undefined,
+          usage: metering.upstreamUsagePresent ? metering.parsedUsage : undefined,
         });
         await settle(upstream.status, undefined, { transport: wantsSseEnvelope ? 'sse' : 'http' });
         const downstreamPayload = isGeminiCliDownstream

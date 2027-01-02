@@ -3,7 +3,7 @@ import { collectResponsesSnapshot, getResponsesStreamFailureMessage } from '../.
 import { openAiResponsesTransformer } from '../../transformers/openai/responses/index.js';
 import { pullSseEventsWithDone } from '../../transformers/shared/streamEvents.js';
 import { classifyResponsesStreamEvent } from '../../transformers/shared/protocolLifecycle.js';
-import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
+import { captureProxyUsage } from '../../services/proxyUsageParser.js';
 import { readRuntimeResponseText, type RuntimeResponse } from '../executors/types.js';
 
 type ResponsesTerminalStatus = 'completed' | 'incomplete';
@@ -80,8 +80,7 @@ export function collectResponsesFinalPayloadFromSseText(
   const { events } = pullSseEventsWithDone(rawText, true);
   const streamContext = openAiResponsesTransformer.createStreamContext(modelName);
   const aggregateState = openAiResponsesTransformer.aggregator.createState(modelName);
-  let usage = parseProxyUsage(null);
-  let upstreamUsagePresent = false;
+  let metering = captureProxyUsage();
   let terminal: { status: ResponsesTerminalStatus; response: Record<string, unknown> } | undefined;
   let failureReason: string | undefined;
 
@@ -92,8 +91,7 @@ export function collectResponsesFinalPayloadFromSseText(
 
     const payloadType = typeof payload.type === 'string' ? payload.type : '';
     const eventType = payloadType || event.event;
-    upstreamUsagePresent ||= hasProxyUsagePayload(payload);
-    usage = mergeProxyUsage(usage, parseProxyUsage(payload));
+    metering = captureProxyUsage(payload, metering);
     if (terminal) continue;
     const outcome = classifyResponsesStreamEvent(event, payload);
     if (outcome.isFailureEvent) {
@@ -110,10 +108,12 @@ export function collectResponsesFinalPayloadFromSseText(
       ? { responsesEventType: eventType, responsesPayload: payloadType ? payload : { ...payload, type: eventType } }
       : openAiResponsesTransformer.transformStreamEvent(payload, streamContext, modelName);
     openAiResponsesTransformer.aggregator.serialize({
-      state: aggregateState, streamContext, event: normalized, usage: { ...usage, upstreamUsagePresent },
+      state: aggregateState, streamContext, event: normalized,
+      usage: { ...metering.parsedUsage, upstreamUsagePresent: metering.upstreamUsagePresent },
     });
   }
 
+  const { parsedUsage: usage, upstreamUsagePresent } = metering;
   if (!terminal) {
     // 失败终帧和提前断流都要把已报告的用量交给调用方结算。
     return {

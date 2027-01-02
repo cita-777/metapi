@@ -19,7 +19,7 @@ import {
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { config } from '../../config.js';
 import { tokenRouter } from '../../services/tokenRouter.js';
-import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
+import { captureProxyUsage } from '../../services/proxyUsageParser.js';
 import type { DownstreamFormat } from '../../transformers/shared/normalized.js';
 import { shouldForceResponsesUpstreamStream } from '../capabilities/responsesCompact.js';
 import { buildClaudeCountTokensUpstreamRequest, buildUpstreamEndpointRequest, hasAssistantToolCallHistory } from '../../services/upstreamRequestBuilder.js';
@@ -379,8 +379,7 @@ export async function handleChatSurfaceRequest(
           return writer;
         };
 
-        let parsedUsage = parseProxyUsage(null);
-        let upstreamUsagePresent = false;
+        let metering = captureProxyUsage();
         const streamResponse = {
           end() {
             if (writer) reply.raw.end();
@@ -391,14 +390,13 @@ export async function handleChatSurfaceRequest(
           modelName,
           successfulUpstreamPath,
           expectedChoices,
-          getStreamUsage: () => upstreamUsagePresent && (downstreamFormat === 'claude'
+          getStreamUsage: () => metering.upstreamUsagePresent && (downstreamFormat === 'claude'
             || (requestEnvelope.protocol === 'openai/chat' && requestEnvelope.metadata?.streamOptionsIncludeUsage === true))
-            ? parsedUsage
+            ? metering.parsedUsage
             : undefined,
           onParsedPayload: (payload) => {
             if (payload && typeof payload === 'object') {
-              upstreamUsagePresent = upstreamUsagePresent || hasProxyUsagePayload(payload);
-              parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(payload));
+              metering = captureProxyUsage(payload, metering);
             }
           },
           writeLines(lines) {
@@ -438,13 +436,12 @@ export async function handleChatSurfaceRequest(
             } catch {
               fallbackData = rawText;
             }
-            upstreamUsagePresent = upstreamUsagePresent || hasProxyUsagePayload(fallbackData);
-            parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(fallbackData));
+            metering = captureProxyUsage(fallbackData, metering);
             latency = Date.now() - startTime;
-            const failure = detectProxyFailure({ rawText, usage: parsedUsage });
+            const failure = detectProxyFailure({ rawText, usage: metering.parsedUsage });
             if (failure) {
               const result = await handleDetectedConversationFailure({
-                ...attemptContext, failure, latencyMs: latency, parsedUsage, upstreamUsagePresent,
+                ...attemptContext, failure, latencyMs: latency, ...metering,
                 failureToolkit, stickySessionKey, forcedChannelId,
               });
               if (result.retry) {
@@ -465,7 +462,7 @@ export async function handleChatSurfaceRequest(
           clearSurfaceStickyChannel({ stickySessionKey, selected });
           const message = streamResult.errorMessage;
           await failureToolkit.recordStreamFailure({
-            ...attemptContext, parsedUsage, upstreamUsagePresent, errorMessage: message, latencyMs: latency,
+            ...attemptContext, ...metering, errorMessage: message, latencyMs: latency,
             runtimeFailureStatus, downstreamEnded: reply.raw.writableEnded,
           });
           await finalizeDebugFailure(502, { error: { message, type: 'stream_error' } }, successfulUpstreamPath);
@@ -474,14 +471,14 @@ export async function handleChatSurfaceRequest(
           return;
         }
         await recordSurfaceSuccess({
-          ...attemptContext, parsedUsage, upstreamUsagePresent, latencyMs: latency,
+          ...attemptContext, ...metering, latencyMs: latency,
           downstreamEnded: reply.raw.writableEnded,
           logSuccess: failureToolkit.log,
           bestEffortMetrics: { errorLabel: '[proxy/chat] failed to record success metrics' },
         });
         await finalizeDebugSuccess(
           200, successfulUpstreamPath, buildSurfaceProxyDebugResponseHeaders(upstream),
-          debugTrace?.options.captureStreamChunks ? rawText : { stream: true, usage: parsedUsage },
+          debugTrace?.options.captureStreamChunks ? rawText : { stream: true, usage: metering.parsedUsage },
         );
         bindSurfaceStickyChannel({ stickySessionKey, selected });
         return;
@@ -491,8 +488,7 @@ export async function handleChatSurfaceRequest(
         upstream, upstreamPath: successfulUpstreamPath, modelName, decision, dispatchTrace: failureToolkit.dispatchTrace,
       });
       const latency = Date.now() - startTime;
-      const parsedUsage = collected?.parsedUsage ?? parseProxyUsage(upstreamData);
-      const upstreamUsagePresent = collected?.upstreamUsagePresent ?? hasProxyUsagePayload(upstreamData);
+      const { parsedUsage, upstreamUsagePresent } = collected ?? captureProxyUsage(upstreamData);
       const failure = collected?.failure ?? detectProxyFailure({ rawText, usage: parsedUsage })
         ?? (original ? originalJsonFailure(upstreamData) : finalResponseFailure(upstreamData));
       if (failure) {
