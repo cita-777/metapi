@@ -1912,9 +1912,18 @@ describe('responses websocket transport', () => {
       return { ...channel, site: { ...channel.site, preserveOriginalContent: true } };
     }
 
-    async function sendTurnWithDeltas() {
+    async function sendOriginalTurn(events: unknown[]) {
       selectChannelMock.mockReturnValue(originalChannel(upstreamSiteUrl));
-      const events = [
+      upstreamMessageHandler = (upstream) => {
+        for (const event of events) upstream.send(JSON.stringify(event));
+      };
+      const received = waitForSocketMessages(socket, events.length);
+      socket.send(JSON.stringify({ type: 'response.create', model, input: [user('one')] }));
+      expect(await received).toEqual(events);
+    }
+
+    async function sendTurnWithDeltas() {
+      await sendOriginalTurn([
         ...['想', '想'].map(delta => ({ type: 'response.reasoning_summary_text.delta', output_index: 0, item_id: 'rs_1', delta })),
         { type: 'response.output_item.done', output_index: 0, item: { id: 'rs_1', type: 'reasoning', summary: [] } },
         { type: 'response.output_item.added', output_index: 1, item: {
@@ -1922,13 +1931,7 @@ describe('responses websocket transport', () => {
         } },
         ...['<think>', '答', '答</think>'].map(delta => ({ type: 'response.output_text.delta', item_id: 'msg_1', delta })),
         { type: 'response.completed', response: { id: 'resp_1', status: 'completed', output: [] } },
-      ];
-      upstreamMessageHandler = (upstream) => {
-        for (const event of events) upstream.send(JSON.stringify(event));
-      };
-      const received = waitForSocketMessages(socket, events.length);
-      socket.send(JSON.stringify({ type: 'response.create', model, input: [user('one')] }));
-      expect(await received).toEqual(events);
+      ]);
       return [
         user('one'),
         { type: 'reasoning', id: 'rs_1', summary: [{ type: 'summary_text', text: '想想' }] },
@@ -1954,6 +1957,34 @@ describe('responses websocket transport', () => {
       expect(next.previous_response_id).toBeUndefined();
       expect(next.input).toMatchObject([...history, user('two')]);
       expect(logs()).not.toMatch(/想想|答答/);
+    });
+
+    it.each(['换通道', 'HTTP'] as const)('快照省略工具输入和摘要时，%s 重建历史保留原始增量', async (target) => {
+      const custom = target === '换通道';
+      const item = custom
+        ? { id: 'ct_1', type: 'custom_tool_call', call_id: 'call_1', name: 'patch', input: '', status: 'completed' }
+        : call;
+      const result = custom ? { ...toolResult, type: 'custom_tool_call_output' } : toolResult;
+      const event = custom ? 'response.custom_tool_call_input' : 'response.function_call_arguments';
+      const pieces = custom ? ['{}', ' 原文', ' 原文'] : ['{"q":"', '原文', '"}'];
+      const reasoning = { type: 'reasoning', id: 'rs_a', summary: [{ type: 'summary_text', text: '' }] };
+      await sendOriginalTurn([
+        { type: 'response.reasoning_summary_text.delta', output_index: 0, item_id: reasoning.id, delta: '摘要片段' },
+        { type: 'response.output_item.done', output_index: 0, item: reasoning },
+        { type: 'response.output_item.added', output_index: 1, item: { ...item, status: 'in_progress' } },
+        ...pieces.map(delta => ({ type: event + '.delta', item_id: item.id, delta })),
+        { type: event + '.done', item_id: item.id },
+        { type: 'response.output_item.done', output_index: 1, item },
+        { type: 'response.completed', response: { id: 'resp_1', status: 'completed', output: custom ? [reasoning, item] : [] } },
+      ]);
+      const logs = await captureTurnLogs();
+      const next = await turn(target, 2, result, []);
+      expect(next.previous_response_id).toBeUndefined();
+      expect(next.input).toMatchObject([
+        user('one'), { ...reasoning, summary: [{ text: '摘要片段' }] },
+        { ...item, [custom ? 'input' : 'arguments']: pieces.join('') }, result,
+      ]);
+      expect(logs()).not.toMatch(/摘要片段|原文/);
     });
 
     it('升级失败后以实际完成 HTTP 请求的 Codex 账号为续接来源', async () => {

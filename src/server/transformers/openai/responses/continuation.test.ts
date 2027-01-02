@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { collectResponsesHistoryItem, responsesHistoryOutput } from './history.js';
 import {
-  collectResponsesHistoryItem,
   extractResponsesTerminalResponseId,
   isResponsesPreviousResponseNotFoundError,
   shouldInferResponsesPreviousResponseId,
@@ -10,6 +10,37 @@ import {
 } from './continuation.js';
 
 describe('responses continuation helpers', () => {
+  it('稀疏终帧只给第二个工具的调用 ID，按调用归属补齐原文，保留显式快照', () => {
+    const items = new Map<number, Record<string, unknown>>();
+    const snapshot = { type: 'custom_tool_call', id: 'ct_b', call_id: 'b', name: 'patch', input: '' };
+    for (const call_id of ['a', 'b']) {
+      collectResponsesHistoryItem(items, 'response.custom_tool_call_input.delta', { call_id, delta: call_id });
+    }
+    collectResponsesHistoryItem(items, 'response.output_item.done', { item: snapshot, output_index: 1 });
+    const terminal = { type: snapshot.type, call_id: 'b', input: '' };
+    expect(responsesHistoryOutput(items, [terminal], true)).toEqual([{ ...snapshot, input: 'b' }]);
+    expect(responsesHistoryOutput(items, [{ ...terminal, input: '{}' }], true)).toEqual([{ ...snapshot, input: '{}' }]);
+    expect(responsesHistoryOutput(items, [{ ...snapshot, id: 'ct_c' }], true)).toEqual([{ ...snapshot, id: 'ct_c' }]);
+    expect(terminal.input).toBe('');
+    expect(snapshot.input).toBe('');
+  });
+
+  it('按已声明的段落顺序接收正文和拒答，不为缺失段落扩展数组', () => {
+    const items = new Map<number, Record<string, unknown>>();
+    const message = { type: 'message', role: 'assistant', id: 'msg' };
+    const part = { type: 'output_text', text: '内容' };
+    const position = { item_id: message.id, output_index: 0 };
+    collectResponsesHistoryItem(items, 'response.content_part.done', { ...position, part, content_index: 0 });
+    collectResponsesHistoryItem(items, 'response.refusal.delta', { ...position, delta: '拒答', content_index: 1 });
+    collectResponsesHistoryItem(items, 'response.content_part.done', {
+      ...position, part: { type: 'refusal', refusal: '' }, content_index: 1,
+    });
+    collectResponsesHistoryItem(items, 'response.output_text.delta', { ...position, delta: '跳过', content_index: 100_000 });
+    expect(responsesHistoryOutput(items, [{ ...message, content: [] }], true)).toEqual([{
+      ...message, content: [part, { type: 'refusal', refusal: '拒答' }],
+    }]);
+  });
+
   it.each([
     ['message', 'output_text', 'content', 'output_text'],
     ['reasoning', 'reasoning_summary_text', 'summary', 'summary_text'],

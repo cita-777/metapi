@@ -27,8 +27,8 @@ import { buildOauthProviderHeaders } from '../../services/oauth/providerHeaders.
 import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
 import { openAiResponsesTransformer } from '../../transformers/openai/responses/index.js';
 import { classifyResponsesStreamEvent } from '../../transformers/shared/protocolLifecycle.js';
+import { collectResponsesHistoryItem, responsesHistoryOutput } from '../../transformers/openai/responses/history.js';
 import {
-  collectResponsesHistoryItem,
   extractResponsesTerminalResponseId,
   isResponsesPreviousResponseNotFoundError,
   stripResponsesPreviousResponseId,
@@ -152,10 +152,6 @@ function parseJsonObject(raw: RawData): Record<string, unknown> | null {
   }
 }
 
-function cloneJsonObject<T>(value: T): T {
-  return structuredClone(value);
-}
-
 function validateTurn(parsed: Record<string, unknown>, history: ConversationHistory | null): string | null {
   const type = asTrimmedString(parsed.type);
   if (type !== 'response.create' && type !== 'response.append') return `unsupported websocket request type: ${type || 'unknown'}`;
@@ -261,49 +257,18 @@ function createOutputCollector() {
     } else {
       collectResponsesHistoryItem(outputByIndex, type, payload);
     }
-    if (terminal && isRecord(payload.response) && Array.isArray(payload.response.output)) {
-      const terminalOutput = cloneJsonObject(payload.response.output);
-      if (terminalOutput.length > 0 || outputByIndex.size === 0) {
-        completedOutput = terminalOutput;
-      }
-      return;
-    }
-    if (
-      terminal
-      && isRecord(payload.response)
-      && typeof payload.response.output_text === 'string'
-      && payload.response.output_text.trim()
-    ) {
+    const nested = terminal && isRecord(payload.response) ? payload.response : null;
+    const response = nested && (Array.isArray(nested.output) || asTrimmedString(nested.output_text)) ? nested : payload;
+    if (Array.isArray(response.output)) {
+      completedOutput = response.output;
+    } else if (typeof response.output_text === 'string' && response.output_text.trim()) {
+      const id = response === nested ? asTrimmedString(response.id) : '';
       completedOutput = [{
-        id: `msg_${asTrimmedString(payload.response.id) || type}`,
+        id: `msg_${id || type || 'response'}`,
         type: 'message',
         role: 'assistant',
-        status: asTrimmedString(payload.response.status) || fallbackStatusForType(type),
-        content: [{
-          type: 'output_text',
-          text: payload.response.output_text,
-        }],
-      }];
-      return;
-    }
-    if (Array.isArray(payload.output)) {
-      const terminalOutput = cloneJsonObject(payload.output);
-      if (terminalOutput.length > 0 || outputByIndex.size === 0) {
-        completedOutput = terminalOutput;
-      }
-      return;
-    }
-    if (typeof payload.output_text === 'string' && payload.output_text.trim()) {
-      const fallbackStatus = asTrimmedString(payload.status) || fallbackStatusForType(type || 'response.completed');
-      completedOutput = [{
-        id: `msg_${type || 'response'}`,
-        type: 'message',
-        role: 'assistant',
-        status: fallbackStatus,
-        content: [{
-          type: 'output_text',
-          text: payload.output_text,
-        }],
+        status: asTrimmedString(response.status) || fallbackStatusForType(type || 'response.completed'),
+        content: [{ type: 'output_text', text: response.output_text }],
       }];
     }
   }
@@ -313,9 +278,7 @@ function createOutputCollector() {
     get completed() { return completed; },
     result: (): TurnResult => ({
       completed, responseId, previousResponseNotFound,
-      output: completedOutput ?? [...outputByIndex.entries()]
-        .sort((left, right) => left[0] - right[0])
-        .map(([, item]) => completed && item.status === 'in_progress' ? { ...item, status: 'completed' } : item),
+      output: responsesHistoryOutput(outputByIndex, completedOutput, completed),
     }),
   };
 }
