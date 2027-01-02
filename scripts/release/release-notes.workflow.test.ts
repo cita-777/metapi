@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { load } from 'js-yaml';
 import { afterEach, describe, expect, it } from 'vitest';
 import { validateFragment } from './changelog-fragments.mjs';
@@ -118,21 +118,26 @@ describe('release notes on the GitHub release', () => {
     for (const name of files) write(root, `${name === 'app.zip' ? 'release-assets' : 'server-assets'}/${name}`, 'data');
     if (notes) write(root, `docs/releases/${tag}.md`, '## 修复\n\n- 修复 A\n');
     // 运行工作流里的命令。两端都在临时目录替换，不能读取开发者的凭据或写入真实 Release。
-    write(root, 'fixture.mjs', `globalThis.fetch = async () => Response.json(${JSON.stringify(releases)}, { status: ${fail === 'list' ? 503 : 200} });`);
+    write(root, 'fixture.mjs', `
+      import childProcess from 'node:child_process';
+      import { appendFileSync } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      globalThis.fetch = async () => Response.json(${JSON.stringify(releases)}, { status: ${fail === 'list' ? 503 : 200} });
+      // Windows 的 execFileSync 无法直接启动没有扩展名的 shell 脚本。所有平台都在启动外部命令前记录参数。
+      childProcess.execFileSync = (command, args) => {
+        if (command !== 'gh') throw new Error('Unexpected command: ' + command);
+        appendFileSync('calls', args.join(' ') + '\\n');
+        if (args[1] === process.env.FAIL) throw new Error('Simulated failure');
+      };
+      syncBuiltinESMExports();
+    `);
     write(root, 'calls', '');
-    write(root, 'bin/gh', [
-      '#!/bin/sh',
-      'echo "$*" >> calls',
-      'if [ "$2" = "$FAIL" ]; then exit 1; fi',
-      '',
-    ].join('\n'));
-    chmodSync(join(root, 'bin/gh'), 0o755);
     // 每一步是独立的 shell。前一步成功退出也要检查后续步骤是否仍然编辑了正式版本。
     const commands = publishSteps.map(step => `(\n${step.run}\n)`).join('\n');
     const result = spawnSync('bash', ['-e', '-c', commands], {
       cwd: root, encoding: 'utf8',
       env: {
-        HOME: root, PATH: `${join(root, 'bin')}:${dirname(process.execPath)}:/usr/bin:/bin`,
+        HOME: root, PATH: [dirname(process.execPath), process.env.PATH].join(delimiter),
         GH_TOKEN: 'synthetic', GITHUB_REPOSITORY: 'owner/app', NODE_OPTIONS: '--import=./fixture.mjs',
         RELEASE_TAG: tag, PRERELEASE: 'false', FAIL: fail,
       },
