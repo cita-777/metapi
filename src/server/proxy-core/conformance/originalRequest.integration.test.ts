@@ -134,16 +134,21 @@ it.each([
   expect(sent[0].bytes.toString()).toBe(JSON.stringify(request.body));
 });
 
+const groupMismatch = 'API key group platform is not gemini';
 it.each([
-  [404, 'endpoint not found', false, false, true],
-  [404, 'endpoint not found', true, false, false],
-  [404, 'endpoint not found', false, true, false],
-  [404, 'model not found', false, false, false],
-  [429, 'rate limited', false, false, false],
-] as const)('Gemini 原生端点返回 %s %s，禁用回退 %s，用量 %s，转兼容端点 %s', async (status, message, disabled, metered, fallback) => {
+  ['new-api', 404, 'endpoint not found', false, false, true],
+  ['new-api', 404, 'endpoint not found', true, false, false],
+  ['new-api', 404, 'endpoint not found', false, true, false],
+  ['new-api', 404, 'model not found', false, false, false],
+  ['new-api', 429, 'rate limited', false, false, false],
+  ['sub2api', 400, groupMismatch, false, false, true],
+  ['sub2api', 400, groupMismatch, true, false, false],
+  ['sub2api', 400, groupMismatch, false, true, false],
+  ['new-api', 400, groupMismatch, false, false, false],
+] as const)('%s Gemini 原生端点返回 %s %s，禁用回退 %s，用量 %s，转兼容端点 %s', async (platform, status, message, disabled, metered, fallback) => {
   withConfig({ disableCrossProtocolFallback: disabled });
   const primary = { url, sourceModel: model, preserveOriginalContent: true };
-  const { key, logs } = await harness.fixture('new-api', metered
+  const { key, logs } = await harness.fixture(platform, metered
     ? [primary, { ...primary, url: url + '/backup' }]
     : [primary], model);
   firstError = { status, message, usageMetadata: metered ? { totalTokenCount: 4 } : undefined };

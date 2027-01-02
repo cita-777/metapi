@@ -12,7 +12,7 @@ import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
 import { getCurrentRequestLifecycle, LogicalRequestError } from '../logicalRequestLifecycle.js';
 import { withoutConnectionHeaders } from '../../shared/headers.js';
-import { parseJsonSafe } from '../../shared/values.js';
+import { isRecord, parseJsonSafe } from '../../shared/values.js';
 import { fetch } from 'undici';
 import { getProxyAuthContext } from '../../middleware/auth.js';
 import { config } from '../../config.js';
@@ -703,10 +703,13 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             }
             replayable = !upstreamUsagePresent && !state.completion.candidates.size && !state.completion.blocked
               && !state.completion.malformed;
+            // Sub2API 的其他分组在转发前就拒绝 Gemini 路径，仍可能支持 Chat 或 Messages。
+            const groupMismatch = lastStatus === 400 && normalizePlatformAlias(selected.site.platform) === 'sub2api'
+              && isRecord(payload) && isRecord(payload.error) && payload.error.message === 'API key group platform is not gemini';
             // 只在原生路径明确不可用且没有用量时回退。原生专属输出格式不能通过转换丢弃。
             const downgrade = tryOriginal && replayable && !isCountTokensAction && !config.disableCrossProtocolFallback
               && !errorStream
-              && isEndpointNotFoundFailure(lastStatus, lastText)
+              && (groupMismatch || isEndpointNotFoundFailure(lastStatus, lastText))
               && !geminiGenerateContentTransformer.inbound.validateOutputFormat(body, false);
             await debugAttempt(payload === undefined ? lastText || null : payload, lastText, downgrade);
             if (downgrade) {
