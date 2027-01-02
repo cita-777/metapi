@@ -3417,61 +3417,42 @@ describe('responses websocket transport', () => {
     ]);
   });
 
-  it('handles generate=false locally only for non-websocket-capable upstreams', async () => {
-    const selectedChannel = createSelectedChannel({
-      sitePlatform: 'openai',
-      actualModel: 'gpt-4.1',
-    });
-    selectChannelMock.mockReturnValue(selectedChannel);
-    previewSelectedChannelMock.mockResolvedValue(selectedChannel);
-    fetchMock.mockResolvedValueOnce(createSseResponse([
-      'event: response.completed\n',
-      'data: {"type":"response.completed","response":{"id":"resp_ws_after_prewarm","model":"gpt-4.1","status":"completed","output":[{"id":"msg_2","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}\n\n',
-      'data: [DONE]\n\n',
+  it.each(['仅 HTTP', '首次升级被拒', '续接时升级被拒'])('%s，预热不调用 HTTP，下一轮只带真实输入', async (mode) => {
+    const channel = mode === '仅 HTTP'
+      ? createSelectedChannel({ sitePlatform: 'openai', actualModel: 'gpt-4.1' })
+      : selectNativeChannel(mode === '首次升级被拒' ? rejectedUpgradeSiteUrl : upstreamSiteUrl);
+    const model = channel.actualModel;
+    selectChannelMock.mockReturnValue(channel);
+    previewSelectedChannelMock.mockResolvedValue(channel);
+    fetchMock.mockImplementation(async () => createSseResponse([
+      'data: {"type":"response.completed","response":{"id":"resp_after_prewarm","status":"completed","output":[]}}\n\n',
     ]));
-
     const socket = createClientSocket(baseUrl);
     await waitForSocketOpen(socket);
-
-    const prewarmMessagesPromise = waitForSocketMessages(socket, 2);
-    socket.send(JSON.stringify({
-      type: 'response.create',
-      model: 'gpt-4.1',
-      generate: false,
-    }));
-    const prewarmMessages = await prewarmMessagesPromise;
-    expect(prewarmMessages.map((message) => message.type)).toEqual(['response.created', 'response.completed']);
-    expect(fetchMock).toHaveBeenCalledTimes(0);
-
-    const secondResponsePromise = waitForSocketMessages(socket, 1);
-    socket.send(JSON.stringify({
-      type: 'response.create',
-      previous_response_id: prewarmMessages[0]?.response?.id,
-      input: [
-        {
-          id: 'msg_followup_1',
-          type: 'message',
-          role: 'user',
-          content: [{ type: 'input_text', text: 'continue' }],
-        },
-      ],
-    }));
-    await secondResponsePromise;
-    socket.close();
-
+    const continued = mode === '续接时升级被拒';
+    if (continued) {
+      expect((await sendResponseTurn(socket, model, 'one')).type).toBe('response.completed');
+      selectNativeChannel(rejectedUpgradeSiteUrl);
+    }
+    const frames: string[] = [];
+    socket.on('message', raw => frames.push(JSON.parse(String(raw)).type));
+    const terminal = waitForSocketMessageMatching(socket, isTurnTerminal);
+    socket.send(JSON.stringify(responsePreview(model)));
+    const prewarm = await terminal;
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(frames).toEqual(['response.created', 'response.completed']);
+    expect(logValues).toHaveBeenCalledTimes(Number(continued));
+    const id = prewarm.response?.id;
+    assert(typeof id === 'string' && id);
+    expect((await sendResponseTurn(socket, model, 'two', id)).type).toBe('response.completed');
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const forwardedBody = postedJson().body;
-    expect(forwardedBody.generate).toBeUndefined();
-    expect(forwardedBody.previous_response_id).toBeUndefined();
-    expect(forwardedBody.model).toBe('gpt-4.1');
-    expect(forwardedBody.input).toEqual([
-      {
-        id: 'msg_followup_1',
-        type: 'message',
-        role: 'user',
-        content: [{ type: 'input_text', text: 'continue' }],
-      },
-    ]);
+    const { body } = postedJson();
+    expect(body).not.toHaveProperty('generate');
+    expect(body).not.toHaveProperty('previous_response_id');
+    expect(body.model).toBe(model);
+    expect(body.input).toHaveLength(continued ? 2 : 1);
+    expect(JSON.stringify(body.input)).toContain('two');
+    if (continued) expect(JSON.stringify(body.input)).toContain('one');
   });
 
   it('forwards generate=false upstream for websocket-capable upstreams instead of synthesizing prewarm events', async () => {
@@ -3485,11 +3466,7 @@ describe('responses websocket transport', () => {
     await waitForSocketOpen(socket);
     const messagesPromise = waitForSocketMessages(socket, 1);
 
-    socket.send(JSON.stringify({
-      type: 'response.create',
-      model: 'gpt-5.4',
-      generate: false,
-    }));
+    socket.send(JSON.stringify(responsePreview('gpt-5.4')));
 
     const messages = await messagesPromise;
     socket.close();

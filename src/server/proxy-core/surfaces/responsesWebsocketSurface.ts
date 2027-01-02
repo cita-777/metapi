@@ -576,6 +576,20 @@ export async function handleResponsesWebsocketConnection(
   let history: ConversationHistory | null = null;
   let selectedChannel: SelectedChannel | null = null;
 
+  async function prewarmLocally(parsed: Record<string, unknown>) {
+    // generate=false 是 WebSocket 的预热请求。HTTP 可能忽略它并执行一次收费生成。
+    const turn = prepareWebsocketTurn(parsed, history, null);
+    if (turn.requiredPreviousId) {
+      const error = new PreviousResponseNotFoundError();
+      return writeResponsesWebsocketError(socket, 400, error.message, error.payload);
+    }
+    const frames = synthesizePrewarmResponsePayloads(turn.request);
+    for (const payload of frames) await awaitRequestOperation(() => sendFrame(socket, payload));
+    history = finishWebsocketTurn(history, turn, {
+      output: [], completed: true, responseId: frames[0].response.id, previousResponseNotFound: false,
+    }, '');
+  }
+
   async function handleTurn(raw: RawData) {
     try {
       const currentAuth = await authorizeProxyRequest(request, authContext.token);
@@ -660,15 +674,7 @@ export async function handleResponsesWebsocketConnection(
         if (!preview && (forcedChannelId !== null || policy.protocolRouting?.mode === 'strict')) {
           return await reportUnavailable(requestStartedAtMs);
         }
-        if (!supportsResponsesWebsocket(preview, requestModel)) {
-          const turn = prepareWebsocketTurn(parsed, history, null);
-          const frames = synthesizePrewarmResponsePayloads(turn.request);
-          for (const payload of frames) await awaitRequestOperation(() => sendFrame(socket, payload));
-          history = finishWebsocketTurn(history, turn, {
-            output: [], completed: true, responseId: frames[0].response.id, previousResponseNotFound: false,
-          }, '');
-          return;
-        }
+        if (!supportsResponsesWebsocket(preview, requestModel)) return await prewarmLocally(parsed);
       }
 
       if (socket.readyState !== WebSocket.OPEN) return;
@@ -754,6 +760,7 @@ export async function handleResponsesWebsocketConnection(
           }
 
           if (!result) {
+            if (parsed.generate === false) return prewarmLocally(parsed);
             selected = null;
             actualSessionKey = null;
             lifecycle.websocketFallback = {
