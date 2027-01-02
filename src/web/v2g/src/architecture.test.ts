@@ -1,5 +1,4 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -61,71 +60,59 @@ it('工作台与聚合不加载服务端或数据库，聚合独立于界面，�
   expect([...transports]).toEqual([api]);
 });
 
-function browserProgram(files: Iterable<string>) {
-  return ts.createProgram(Array.from(files, file => resolve(root, file)), {
-    noResolve: true, types: [], allowJs: true, target: ts.ScriptTarget.ESNext,
-    lib: ['lib.es5.d.ts', 'lib.dom.d.ts'],
-    moduleDetection: ts.ModuleDetectionKind.Force, moduleResolution: ts.ModuleResolutionKind.Bundler,
-    jsx: ts.JsxEmit.Preserve, paths: { '@/*': [resolve(root, workbench, '*')] },
-  });
-}
+const constructors = ['XMLHttpRequest', 'WebSocket', 'EventSource'];
 
-function browserCandidates(sources: Map<string, string[]>) {
-  // 只对提到浏览器名称的源文件做初筛。无法确定的引用仍交给完整的 DOM 类型检查。
-  const program = browserProgram(sources.keys());
-  const checker = program.getTypeChecker();
-  const candidates = new Set<string>();
-  for (const [file, names] of sources) {
-    function visit(node: ts.Node): boolean {
-      if (ts.isIdentifier(node) || ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) {
-        if (!names.includes(node.text)) return false;
-        const property = node.parent;
-        if (!ts.isPropertyAssignment(property)) return true;
-        if (property.name === node) return !ts.isArrowFunction(property.initializer);
-        // 只排除期望类型和实际类型都明确为 string 的标签，不猜测注解、导入或断言的写法。
-        return !ts.isStringLiteralLike(node) || checker.getContextualType(node)?.flags !== ts.TypeFlags.String
-          || checker.getTypeAtLocation(property.name).flags !== ts.TypeFlags.String;
-      }
-      return ts.forEachChild(node, visit) || false;
+function browserReferences(file: string, code: string, names: string[]) {
+  const refs = new Set<string>();
+  function visit(node: ts.Node) {
+    if (ts.isIdentifier(node) || ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) {
+      const parent = node.parent;
+      if (ts.isPropertyAssignment(parent) && parent.name === node && ts.isArrowFunction(parent.initializer)) return;
+      if (names.includes(node.text)) refs.add(node.text);
     }
-    if (visit(program.getSourceFile(resolve(root, file))!)) candidates.add(file);
+    ts.forEachChild(node, visit);
   }
-  return candidates;
+  visit(ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true));
+  return refs;
 }
 
-it('间接调用进入符号检查，普通字符串字典不触发全量解析', ({ onTestFinished }) => {
-  const dir = mkdtempSync(resolve(tmpdir(), 'metapi-browser-'));
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  const sources = new Map<string, string[]>();
-  function add(name: string, code: string) {
-    const file = resolve(dir, name);
-    writeFileSync(file, code);
-    sources.set(file, ['fetch']);
+// 构造器只在 new 的位置检查。未绑定的全局名称只能按原名调用，局部或导入别名需要解析类型。
+function mayConstructBrowser(files: string[]) {
+  const program = ts.createProgram(files.map(file => resolve(root, file)), {
+    noLib: true, noResolve: true, types: [], allowJs: true, moduleDetection: ts.ModuleDetectionKind.Force,
+  });
+  const checker = program.getTypeChecker();
+  function visit(node: ts.Node): boolean {
+    if (ts.isNewExpression(node)) {
+      const target = node.expression;
+      if (!ts.isIdentifier(target) || constructors.includes(target.text) || checker.getSymbolAtLocation(target)) return true;
+    }
+    return ts.forEachChild(node, visit) || false;
   }
-  add('assign.ts', 'let send; ({ fetch: send } = window); send("/")');
-  add('frozen.ts', 'const keys = Object.freeze({ request: "fetch" }); globalThis[keys.request]("/")');
-  add('template.ts', 'globalThis[`fetch${""}`]("/")');
-  add('imported.ts', 'import type { Keys } from "./keys"; const keys: Keys = { request: "fetch" }; globalThis[keys.request]("/")');
-  add('dom.ts', `
-    type RequestKey = typeof globalThis extends { location: unknown } ? Lowercase<"FETCH"> : string;
-    const keys: { request: RequestKey } = { request: "fetch" };
-    globalThis[keys.request]("/");
-  `);
-  for (const tag of ['type', 'satisfies']) {
-    add(tag + '.js', `/** @${tag} {{ request: "fetch" }} */\nconst keys = { request: "fetch" }; globalThis[keys.request]("/")`);
+  return program.getSourceFiles().some(visit);
+}
+
+it('间接使用的浏览器名称也会进入符号检查', () => {
+  for (const source of [
+    'let send; ({ fetch: send } = window); send("/")',
+    'const keys = Object.freeze({ request: "fetch" }); globalThis[keys.request]("/")',
+    'globalThis[`fetch${""}`]("/")',
+    'const keys: Record<string, string> = { request: "fetch" }; globalThis[keys.request as Lowercase<"FETCH">]("/")',
+    'import { type Flag } from "./flags"; type Key = Flag extends true ? Lowercase<"FETCH"> : string; '
+      + 'const keys: { request: Key } = { request: "fetch" }; globalThis[keys.request]("/")',
+  ]) {
+    expect(browserReferences('page.ts', source, ['fetch']), source).toContain('fetch');
   }
-  const expected = new Set(sources.keys());
-  add('labels.ts', 'const labels: Record<string, string> = { label: "fetch" };');
-  expect(browserCandidates(sources)).toEqual(expected);
 });
 
 it('聚合不访问浏览器，页面通过会话传输请求，不在浏览器存业务数据，兼容局域网 HTTP', () => {
   const scripts = [...reachable].filter(file => /\.[cm]?[jt]sx?$/.test(file));
-  const requestNames = ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource'];
+  const requestNames = ['fetch', ...constructors];
   const pageNames = ['clipboard', 'subtle', 'randomUUID'];
   const globals = ['window', 'document', 'self', 'navigator', 'localStorage', 'sessionStorage'];
   // 翻译和注释里的 fetch 等词很常见。先找可用作引用的语法节点，再解析符号和跨模块别名。
-  const sources = new Map<string, string[]>();
+  const candidates = new Set<string>();
+  let onlyConstructors = true;
   for (const file of scripts) {
     if (file === transport) continue;
     const code = readFileSync(resolve(root, file), 'utf8');
@@ -134,17 +121,36 @@ it('聚合不访问浏览器，页面通过会话传输请求，不在浏览器�
       ...(file.startsWith(workbench) ? ['setItem', ...pageNames] : []),
       ...(aggregation.has(file) ? globals : []),
     ];
-    if (names.some(name => code.includes(name))) sources.set(file, names);
+    if (!names.some(name => code.includes(name))) continue;
+    for (const name of browserReferences(file, code, names)) {
+      candidates.add(file);
+      if (!constructors.includes(name)) onlyConstructors = false;
+    }
   }
-  const candidates = browserCandidates(sources);
-  if (!candidates.size) return;
-  // 保留可达模块间的别名。独立打包的 JS 文件也不应互相覆盖全局声明。
-  const program = browserProgram(scripts);
+  // 浏览器函数可能在一个模块中导出，在另一个模块用别名调用。
+  const consumers = scripts.filter(file => file !== transport && (
+    candidates.has(file) || modules[file].imports.some(edge => candidates.has(edge.path))
+  ));
+  if (!consumers.length || (onlyConstructors && !mayConstructBrowser(consumers))) return;
+  const options: ts.CompilerOptions = {
+    types: [], allowJs: true, target: ts.ScriptTarget.ESNext, lib: ['lib.es5.d.ts', 'lib.dom.d.ts'],
+    moduleDetection: ts.ModuleDetectionKind.Force, moduleResolution: ts.ModuleResolutionKind.Bundler,
+    jsx: ts.JsxEmit.Preserve, paths: { '@/*': [resolve(root, workbench, '*')] },
+  };
+  const host = ts.createCompilerHost(options);
+  // 只查询声明和类型。保留 JavaScript 的 JSDoc，省去 DOM 大量说明文字的解析。
+  host.jsDocParsingMode = ts.JSDocParsingMode.ParseForTypeInfo;
+  // 由 TypeScript 跟随本地导入（包括纯类型）。管理端只借用 AppRouter 类型，无需加载服务端实现。
+  const server = resolve(root, 'src/server').replaceAll('\\', '/') + '/';
+  host.resolveModuleNameLiterals = (names, file) => names.map(({ text }) => {
+    if (!text.startsWith('.') && !text.startsWith('@/')) return { resolvedModule: undefined };
+    const result = ts.resolveModuleName(text, file, options, host);
+    return result.resolvedModule?.resolvedFileName.startsWith(server) ? { resolvedModule: undefined } : result;
+  });
+  const program = ts.createProgram(consumers.map(file => resolve(root, file)), options, host);
   const checker = program.getTypeChecker();
   const browser = (node: ts.Node | undefined) => node && program.isSourceFileDefaultLibrary(node.getSourceFile());
-  for (const file of scripts) {
-    // 浏览器函数可能由一个模块导出，在另一个模块用别名调用。
-    if (file === transport || !(candidates.has(file) || modules[file].imports.some(edge => candidates.has(edge.path)))) continue;
+  for (const file of consumers) {
     const page = file.startsWith(workbench);
     const restricted = new Set([
       ...(aggregation.has(file) ? ['fetch', ...globals] : []),
