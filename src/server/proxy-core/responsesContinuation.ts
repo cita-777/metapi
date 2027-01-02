@@ -21,6 +21,7 @@ export type ConversationHistory = {
 };
 
 export type WebsocketTurn = {
+  sessionKey: string | null;
   request: Record<string, unknown>;
   input: unknown[];
   base: LocalResponse | null;
@@ -113,7 +114,7 @@ export function prepareWebsocketTurn(
   const rebuilt = !!base && (!canContinue || !previousId);
   if (rebuilt) request = { ...stripResponsesPreviousResponseId(request).body, input };
   return {
-    request: structuredClone(request), input, base, first, rebuilt, keepAwaitingReplay,
+    sessionKey, request: structuredClone(request), input, base, first, rebuilt, keepAwaitingReplay,
     requiredPreviousId: !rebuilt && (explicit || needsId) ? previousId : undefined,
   };
 }
@@ -148,7 +149,6 @@ export function finishWebsocketTurn(
   previous: ConversationHistory | null,
   turn: WebsocketTurn,
   result: WebsocketTurnResult | null,
-  sessionKey: string | null,
   sentPreviousId: string,
 ): ConversationHistory {
   const { model, instructions } = turn.request;
@@ -170,7 +170,8 @@ export function finishWebsocketTurn(
   return {
     model, instructions, current,
     lastSuccess: result.completed ? current : previous?.lastSuccess ?? null,
-    sessionKey: result.completed ? sessionKey : null,
+    // HTTP 转换产生的 ID 只能定位本地历史。原生 WebSocket 不经 HTTP，upstreamResponseId 保持 undefined。
+    sessionKey: result.completed && turn.upstreamResponseId !== null ? turn.sessionKey : null,
     awaitingReplay: turn.keepAwaitingReplay,
   };
 }

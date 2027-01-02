@@ -18,8 +18,10 @@ let earliestUpdateMs = Infinity;
 const SCOPED_SESSION_SEGMENT_PREFIX = 'session:';
 const SCOPED_STORE_KEY_SEGMENT_PATTERN = /^(site|account|channel):\d+$/;
 
-function buildScopedSessionSegment(sessionId: string): string {
-  return `${SCOPED_SESSION_SEGMENT_PREFIX}${encodeURIComponent(sessionId)}`;
+function buildScopedSessionSegment(sessionId: string, downstreamKeyId?: number | null): string {
+  // 换通道时会退到最后一段。把密钥 ID 放在这段内，客户端传入的冒号会编码，无法与分隔符混淆。
+  const owner = downstreamKeyId == null ? '' : `${downstreamKeyId}:`;
+  return `${SCOPED_SESSION_SEGMENT_PREFIX}${owner}${encodeURIComponent(sessionId)}`;
 }
 
 function getFallbackSessionKey(key: string): string | undefined {
@@ -70,6 +72,7 @@ function sweepExpiredSessionResponseIds(nowMs: number): void {
 
 export function buildCodexSessionResponseStoreKey(input: {
   sessionId: string;
+  downstreamKeyId?: number | null;
   siteId?: number | null;
   accountId?: number | null;
   channelId?: number | null;
@@ -80,7 +83,7 @@ export function buildCodexSessionResponseStoreKey(input: {
     input.siteId != null && Number.isFinite(input.siteId) && input.siteId > 0 ? `site:${Math.trunc(input.siteId)}` : '',
     input.accountId != null && Number.isFinite(input.accountId) && input.accountId > 0 ? `account:${Math.trunc(input.accountId)}` : '',
     input.channelId != null && Number.isFinite(input.channelId) && input.channelId > 0 ? `channel:${Math.trunc(input.channelId)}` : '',
-    buildScopedSessionSegment(normalizedSessionId),
+    buildScopedSessionSegment(normalizedSessionId, input.downstreamKeyId),
   ].filter(Boolean);
   return parts.join('|');
 }

@@ -1,4 +1,5 @@
 import { startConversationRouting } from './conversationRouting.js';
+import { classifyProxyEndpoint } from '../../../shared/proxyLogMeta.js';
 import { executeConversationEndpoints } from './conversationEndpoints.js';
 import { readConversationResponse } from './conversationResponse.js';
 import { decideOriginalResponse, originalJsonFailure, sendOriginalJson } from '../originalResponse.js';
@@ -34,7 +35,7 @@ import { ensureModelAllowedForDownstreamKey, getDownstreamRoutingPolicy, recordD
 import { createEndpointRecovery, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { finalResponseFailure } from '../../transformers/shared/protocolLifecycle.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
-import { getProxyResourceOwner } from '../../middleware/auth.js';
+import { getProxyAuthContext, getProxyResourceOwner } from '../../middleware/auth.js';
 import { normalizeInputFileBlock } from '../../transformers/shared/inputFile.js';
 import {
   ProxyInputFileResolutionError,
@@ -269,17 +270,6 @@ export async function handleOpenAiResponsesSurfaceRequest(
       const codexSessionId = isCodexSite
         ? getCodexSessionHeaderValue(downstreamHeaders)
         : '';
-      const codexSessionStoreKey = (
-        isCodexSite
-        && codexSessionId
-      )
-        ? buildCodexSessionResponseStoreKey({
-          sessionId: codexSessionId,
-          siteId: selected.site.id,
-          accountId: selected.account.id,
-          channelId: selected.channel.id,
-        })
-        : '';
       // WebSocket 升级失败后，内部 HTTP 可能在首发或重试时改选其他账号。
       let websocketTurn;
       try {
@@ -288,6 +278,15 @@ export async function handleOpenAiResponsesSurfaceRequest(
         if (error instanceof PreviousResponseNotFoundError) return rejectContinuation(error);
         throw error;
       }
+      // 原生 WebSocket 回退时沿用实际选中通道的续接范围，普通 HTTP 仍只推断 Codex 会话。
+      const codexSessionStoreKey = websocketTurn?.sessionKey ?? (codexSessionId
+        ? buildCodexSessionResponseStoreKey({
+          sessionId: codexSessionId,
+          downstreamKeyId: getProxyAuthContext(request)?.keyId,
+          siteId: selected.site.id,
+          accountId: selected.account.id,
+          channelId: selected.channel.id,
+        }) : '');
       const requestBody = websocketTurn
         ? openAiResponsesTransformer.inbound.sanitizeProxyBody(websocketTurn.request, requestedModel, isStream, { defaultEncryptedReasoningInclude })
         : requestEnvelope.parsed.normalizedBody;
@@ -402,7 +401,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
         },
       });
       let sentPreviousId = '';
-      const onUnconfirmed = isStream && codexSessionStoreKey && !websocketTransportRequest && selected.site.preserveOriginalContent
+      const clearPriorResponse = isStream && codexSessionStoreKey && (websocketTurn || selected.site.preserveOriginalContent)
         ? prepareCodexSessionResponseCleanup(codexSessionStoreKey) : undefined;
       let restoredHistory = websocketTurn?.rebuilt ?? false;
       let restoredResponsesBody: Record<string, unknown> | undefined;
@@ -689,7 +688,11 @@ export async function handleOpenAiResponsesSurfaceRequest(
         });
 
         const { upstream, upstreamPath: successfulUpstreamPath, expectedChoices } = endpointResult;
+        const fromResponses = classifyProxyEndpoint(successfulUpstreamPath)?.protocol === 'responses';
+        if (websocketTurn) websocketTurn.upstreamResponseId = null;
         const trackResponseId = (payload: unknown) => {
+          if (!fromResponses) return;
+          if (websocketTurn) websocketTurn.upstreamResponseId ??= extractResponsesTerminalResponseId(payload);
           // HTTP 200 也可能在终帧拒绝续接。流转换前记下错误，不能把失败帧的 ID 写回缓存。
           if (isNonNullObject(payload)
             && (payload.error || payload.type === 'error' || payload.type === 'response.failed' || payload.type === 'response.incomplete')
@@ -707,7 +710,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
             request, reply, upstream, decision, selected, stickySessionKey, requestedModel, modelName, startTime,
             upstreamPath: successfulUpstreamPath, firstByteLatencyMs, retryCount, forcedChannelId, failureToolkit, debugTrace,
             onPayload: codexSessionStoreKey ? trackResponseId : undefined,
-            onUnconfirmed,
+            onUnconfirmed: clearPriorResponse,
           });
           if (!retry) return;
           lastRetryFailure = retry;
@@ -734,6 +737,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
           streamDebugBody: unknown,
           upstreamUsagePresent: boolean,
         ) => {
+          // 转换成功后重连也不能沿用更早的响应。并发请求新写入的 ID 保留。
+          if (websocketTurn?.upstreamResponseId === null) clearPriorResponse?.();
           try {
             await recordSurfaceSuccess({
               selected,
@@ -815,7 +820,6 @@ export async function handleOpenAiResponsesSurfaceRequest(
             getUsage: () => upstreamUsagePresent ? parsedUsage : { ...parsedUsage, upstreamUsagePresent },
             onParsedPayload: (payload) => {
               if (payload && typeof payload === 'object') {
-                if (websocketTurn) websocketTurn.upstreamResponseId ??= extractResponsesTerminalResponseId(payload);
                 trackResponseId(payload);
                 if (!sawUpstreamPayload && websocketTransportRequest && isNonNullObject(payload)) {
                   initialTerminal = payload.type === 'response.completed' || payload.type === 'response.incomplete';

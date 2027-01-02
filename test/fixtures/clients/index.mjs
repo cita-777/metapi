@@ -49,12 +49,17 @@ export function sendClient(base, { method, path, headers, body }) {
 }
 
 export function responsePreview(model) {
-  return { ...structuredClone(samples.preview), model };
+  return responseFrame('preview', model);
+}
+
+export function responseFrame(name, model) {
+  const frame = samples[name];
+  if (frame?.type !== 'response.create') throw new Error('Unknown WebSocket sample: ' + name);
+  return { ...structuredClone(frame), model };
 }
 
 export function responseTurn(model, text, previousResponseId) {
-  const frame = structuredClone(samples.websocket);
-  frame.model = model;
+  const frame = responseFrame('websocket', model);
   frame.input[0].content = text;
   return { ...frame, previous_response_id: previousResponseId };
 }

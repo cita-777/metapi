@@ -60,6 +60,8 @@ export class SiteApiEndpointRequestError extends Error {
   readonly attemptTimedOut: boolean;
   readonly siteConcurrencyTimeout: boolean;
   readonly addressIndependent: boolean;
+  /** 地址仍按实际故障记账，但本次请求已经发出，不能再换地址派发。 */
+  readonly preventReplay: boolean;
 
   constructor(message: string, options?: {
     status?: number | null;
@@ -68,6 +70,7 @@ export class SiteApiEndpointRequestError extends Error {
     attemptTimedOut?: boolean;
     siteConcurrencyTimeout?: boolean;
     addressIndependent?: boolean;
+    preventReplay?: boolean;
     cause?: unknown;
   }) {
     super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
@@ -82,6 +85,7 @@ export class SiteApiEndpointRequestError extends Error {
     this.siteConcurrencyTimeout = options?.siteConcurrencyTimeout === true;
     this.attemptTimedOut = options?.attemptTimedOut === true;
     this.addressIndependent = options?.addressIndependent === true;
+    this.preventReplay = options?.preventReplay === true;
   }
 }
 
@@ -431,18 +435,26 @@ export async function runWithSiteApiEndpointPool<T>(
         if (!target.endpointId || (error instanceof SiteApiEndpointRequestError && error.addressIndependent)) {
           throw error;
         }
+        const preventReplay = error instanceof SiteApiEndpointRequestError && error.preventReplay;
         if (excludedBaseUrls) {
-          if (!options?.tryNext(error)) throw error;
+          if (preventReplay || !options?.tryNext(error)) throw error;
           excludedBaseUrls.add(target.baseUrl);
           continue;
         }
 
-        const recordedFailure = await recordSiteApiEndpointFailure(target.endpointId, {
-          status: error instanceof SiteApiEndpointRequestError ? error.status : undefined,
-          message: errorMessage(error ?? ''),
-          error,
-        });
-        if (!recordedFailure.rotateToNextEndpoint) {
+        let recordedFailure: RecordedSiteApiEndpointFailure;
+        try {
+          recordedFailure = await recordSiteApiEndpointFailure(target.endpointId, {
+            status: error instanceof SiteApiEndpointRequestError ? error.status : undefined,
+            message: errorMessage(error ?? ''),
+            error,
+          });
+        } catch {
+          // 健康记录写入失败不能吞掉上游的错误帧和用量。
+          console.warn('[siteApiEndpointService] failed to record endpoint failure');
+          throw error;
+        }
+        if (preventReplay || !recordedFailure.rotateToNextEndpoint) {
           throw error;
         }
 

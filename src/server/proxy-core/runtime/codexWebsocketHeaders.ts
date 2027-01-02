@@ -1,5 +1,24 @@
 import { getRawStringHeader } from '../../shared/headers.js';
 import { config } from '../../config.js';
+import type { ClientRequest } from 'node:http';
+
+// ws 已为本次连接生成密钥、目标 Host 和扩展协商字段。只调顺序和大小写，不复制任何下游值。
+export function finishWebsocketHandshake(request: ClientRequest, order: string[]) {
+  const fields = request.getHeaders();
+  for (const name of Object.keys(fields)) request.removeHeader(name);
+  for (const name of order) {
+    const key = name.toLowerCase();
+    const value = fields[key];
+    if (value !== undefined) {
+      request.setHeader(name, value);
+      delete fields[key];
+    }
+  }
+  for (const [name, value] of Object.entries(fields)) {
+    if (value !== undefined) request.setHeader(name, value);
+  }
+  request.end();
+}
 
 export function buildCodexWebsocketHandshakeHeaders(headers: Record<string, string>): Record<string, string> {
   const next = { ...headers };

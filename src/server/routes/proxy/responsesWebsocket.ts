@@ -6,7 +6,6 @@ import { WebSocketServer } from 'ws';
 import { asTrimmedString } from '../../shared/values.js';
 import { extractBearerToken, headerValueToString } from '../../shared/headers.js';
 import { authorizeProxyRequest } from '../../middleware/auth.js';
-import { createCodexWebsocketRuntime } from '../../proxy-core/runtime/codexWebsocketRuntime.js';
 import { handleResponsesWebsocketConnection } from '../../proxy-core/surfaces/responsesWebsocketSurface.js';
 
 const installedApps = new WeakSet<FastifyInstance>();
@@ -40,7 +39,7 @@ export function ensureResponsesWebsocketTransport(app: FastifyInstance) {
   if (installedApps.has(app)) return;
   installedApps.add(app);
 
-  const codexWebsocketRuntime = createCodexWebsocketRuntime();
+  const connections = new Set<Promise<void>>();
   const websocketServer = new WebSocketServer({ noServer: true });
   websocketServer.on('headers', (headers, request) => {
     const turnState = headerValueToString(request.headers[WS_TURN_STATE_HEADER]);
@@ -60,8 +59,10 @@ export function ensureResponsesWebsocketTransport(app: FastifyInstance) {
         return;
       }
       websocketServer.handleUpgrade(request, socket, head, (client) => {
-        void handleResponsesWebsocketConnection(app, client, request, authResult, codexWebsocketRuntime)
+        const closed = handleResponsesWebsocketConnection(app, client, request, authResult)
           .catch(() => client.terminate());
+        connections.add(closed);
+        void closed.then(() => connections.delete(closed));
       });
     })().catch(() => {
       writeUpgradeHttpError(socket, 500, 'internal websocket proxy error');
@@ -73,6 +74,6 @@ export function ensureResponsesWebsocketTransport(app: FastifyInstance) {
     await new Promise<void>((resolve) => {
       websocketServer.close(() => resolve());
     });
-    await codexWebsocketRuntime.closeAllSessions();
+    await Promise.all(connections);
   });
 }

@@ -236,9 +236,9 @@ const REQUEST_MORE: SettingsField[] = [
   },
   {
     key: 'codexUpstreamWebsocketEnabled',
-    label: 'Codex 上游使用 WebSocket',
+    label: 'Responses 上游使用 WebSocket',
     kind: 'boolean',
-    hint: 'Codex 客户端也要开启 WebSocket',
+    hint: '客户端需使用 WebSocket。除 Codex 外，普通 API Key 站点还需开启「同协议时保留原始内容」',
   },
   {
     key: 'responsesCompactFallbackToResponsesEnabled',

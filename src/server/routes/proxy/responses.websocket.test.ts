@@ -1,3 +1,5 @@
+import { responseFrame, responsePreview, responseTurn } from '../../../../test/fixtures/clients/index.mjs';
+import { chatCompletionBody, chatStreamChunks } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
 import { logValues, resolveUsage } from '../../test-fixtures/proxyAccountingMock.js';
 import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
@@ -18,7 +20,7 @@ import {
 } from '../../proxy-core/logicalRequestLifecycle.js';
 import * as websocketSurface from '../../proxy-core/surfaces/responsesWebsocketSurface.js';
 import {
-  isTurnTerminal, messageBody, waitForSocketMessageMatching, waitForSocketMessages,
+  isTurnTerminal, messageBody, sendResponseTurn, waitForSocketMessageMatching, waitForSocketMessages,
 } from '../../test-fixtures/responsesWebsocket.js';
 import { prepareWebsocketTurn } from '../../proxy-core/responsesContinuation.js';
 import { proxyChannelCoordinator } from '../../services/proxyChannelCoordinator.js';
@@ -35,6 +37,7 @@ const recordFailureMock = vi.fn();
 const endpointUpdate = vi.fn();
 const authorizeDownstreamTokenMock = vi.fn();
 const consumeManagedKeyRequestMock = vi.fn();
+const recordManagedKeyCostUsageMock = vi.fn().mockResolvedValue(undefined);
 const refreshModelsAndRebuildRoutesMock = vi.fn();
 const reportProxyAllFailedMock = vi.fn();
 const reportTokenExpiredMock = vi.fn();
@@ -68,7 +71,7 @@ vi.mock('../../services/alertService.js', () => ({
 vi.mock('../../services/downstreamApiKeyService.js', () => ({
   authorizeDownstreamToken: (...args: unknown[]) => authorizeDownstreamTokenMock(...args),
   consumeManagedKeyRequest: (...args: unknown[]) => consumeManagedKeyRequestMock(...args),
-  recordManagedKeyCostUsage: vi.fn(),
+  recordManagedKeyCostUsage: (...args: unknown[]) => recordManagedKeyCostUsageMock(...args),
   isModelAllowedByPolicyOrAllowedRoutes: async (
     model: string,
     policy: { supportedModels?: string[]; allowedRouteIds?: number[]; denyAllWhenEmpty?: boolean },
@@ -246,6 +249,8 @@ describe('responses websocket transport', () => {
   let upstreamSiteUrl: string;
   let upstreamConnectionCount: number;
   let upstreamUpgradeHeaders: Record<string, string>;
+  let upstreamPath: string | undefined;
+  let upstreamFrames: string[];
   let upstreamRequests: Record<string, unknown>[];
   let upstreamMessageHandler: (socket: WebSocket, parsed: Record<string, unknown>, requestIndex: number) => void;
   let rejectedUpgradeServer: Server;
@@ -269,11 +274,13 @@ describe('responses websocket transport', () => {
     upstreamServer = new WebSocketServer({ port: 0, host: '127.0.0.1' });
     upstreamServer.on('connection', (socket, request) => {
       upstreamConnectionCount += 1;
+      upstreamPath = request.url;
       upstreamUpgradeHeaders = Object.fromEntries(
         Object.entries(request.headers)
           .map(([key, value]) => [key, Array.isArray(value) ? value[0] || '' : value || '']),
       );
       socket.on('message', (payload) => {
+        upstreamFrames.push(String(payload));
         const parsed = messageBody.parse(JSON.parse(String(payload)));
         upstreamRequests.push(parsed);
         upstreamMessageHandler(socket, parsed, upstreamRequests.length);
@@ -313,6 +320,7 @@ describe('responses websocket transport', () => {
     debugValues.mockClear();
     authorizeDownstreamTokenMock.mockReset();
     consumeManagedKeyRequestMock.mockReset();
+    recordManagedKeyCostUsageMock.mockClear();
     refreshModelsAndRebuildRoutesMock.mockReset();
     reportProxyAllFailedMock.mockReset();
     reportTokenExpiredMock.mockReset();
@@ -326,6 +334,7 @@ describe('responses websocket transport', () => {
     upstreamConnectionCount = 0;
     upstreamUpgradeHeaders = {};
     upstreamRequests = [];
+    upstreamFrames = [];
     withConfig({
       codexUpstreamWebsocketEnabled: true,
       openAiServiceTierRules: undefined,
@@ -529,6 +538,253 @@ describe('responses websocket transport', () => {
     expect(messages[3]).toHaveProperty('response.output.0.content.0.text', 'pong');
     expect(fetchMock).toHaveBeenCalledTimes(0);
     expect(upstreamConnectionCount).toBe(1);
+  });
+
+  function selectNativeChannel(siteUrl = upstreamSiteUrl) {
+    const channel = createSelectedChannel({ sitePlatform: 'openai', siteUrl: new URL(siteUrl).origin });
+    const selected = { ...channel, site: { ...channel.site, preserveOriginalContent: true } };
+    selectChannelMock.mockReturnValue(selected);
+    previewSelectedChannelMock.mockResolvedValue(selected);
+    return selected;
+  }
+
+  it('仅映射模型时保留其他字节，命中服务等级策略则按策略去掉字段', async () => {
+    const { actualModel } = selectNativeChannel();
+    const socket = createClientSocket(baseUrl);
+    await waitForSocketOpen(socket);
+    const alias = 'requested';
+    const frame = responseFrame('websocketPriority', alias);
+    const send = async () => {
+      const terminal = waitForSocketMessageMatching(socket, isTurnTerminal);
+      socket.send(JSON.stringify(frame, null, 2));
+      expect((await terminal).type).toBe('response.completed');
+    };
+    await send();
+    expect(upstreamFrames[0]).toBe(JSON.stringify({ ...frame, model: actualModel }, null, 2));
+    config.openAiServiceTierRules = [{ action: 'filter', tiers: ['priority'], platforms: ['openai'] }];
+    await send();
+    expect(upstreamRequests[1]).not.toHaveProperty('service_tier');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('同协议 WebSocket 先按当前调用者解析本地文件，文件不存在时不派发', async () => {
+    const { actualModel } = selectNativeChannel();
+    const lookup = vi.spyOn(await import('../../services/proxyFileStore.js'), 'getProxyFileByPublicIdForOwner')
+      .mockResolvedValue(null);
+    onTestFinished(() => lookup.mockRestore());
+    const socket = createClientSocket(baseUrl);
+    await waitForSocketOpen(socket);
+    const terminal = waitForSocketMessageMatching(socket, isTurnTerminal);
+    socket.send(JSON.stringify(responseFrame('websocketFile', actualModel)));
+    expect(await terminal).toMatchObject({ type: 'error', status: 404 });
+    expect(lookup).toHaveBeenCalledWith('file-metapi-deleted', { ownerType: 'global_proxy_token', ownerId: 'global' });
+    expect(upstreamConnectionCount).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('共用会话 ID 的两个客户端各自握手，关闭其中一个不影响另一个', async () => {
+    const { actualModel } = selectNativeChannel();
+    const connect = (agent: string) => createClientSocket(baseUrl, { 'session-id': 'conversation', 'User-Agent': agent });
+    const first = connect('first');
+    const second = connect('second');
+    await Promise.all([waitForSocketOpen(first), waitForSocketOpen(second)]);
+    await sendResponseTurn(first, actualModel);
+    expect(upstreamUpgradeHeaders['user-agent']).toBe('first');
+    await sendResponseTurn(second, actualModel);
+    expect(upstreamUpgradeHeaders['user-agent']).toBe('second');
+    await terminateClientSocket(first);
+    await sendResponseTurn(second, actualModel, 'Reply only OK', 'resp_upstream_2');
+    expect(upstreamConnectionCount).toBe(2);
+    expect(upstreamRequests[2].previous_response_id).toBe('resp_upstream_2');
+  });
+
+  it('失败帧已含用量时只结算一次，不换地址或改走 HTTP 重发', async () => {
+    const { actualModel } = selectNativeChannel();
+    siteApiEndpointRows = [{ id: 901, siteId: 44, url: upstreamSiteUrl, enabled: true, sortOrder: 0 }];
+    const failure = JSON.stringify({
+      type: 'error', status: 503, error: { message: 'unavailable' },
+      usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
+    }, null, 2);
+    upstreamMessageHandler = (upstream) => upstream.send(failure);
+    const socket = createClientSocket(baseUrl);
+    await waitForSocketOpen(socket);
+    const received = once(socket, 'message');
+    expect((await sendResponseTurn(socket, actualModel)).type).toBe('error');
+    expect(String((await received)[0])).toBe(failure);
+    expect(upstreamRequests).toHaveLength(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(1));
+    expect(logValues.mock.calls[0][0]).toMatchObject({ totalTokens: 4, status: 'failed' });
+    expect(endpointUpdate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      cooldownUntil: expect.any(String), lastFailureReason: expect.stringContaining('503'),
+    }));
+  });
+
+  it('上游收到生成请求后直接断连，记录地址故障并停止派发', async () => {
+    const { actualModel } = selectNativeChannel();
+    siteApiEndpointRows = [{ id: 901, siteId: 44, url: upstreamSiteUrl, enabled: true, sortOrder: 0 }];
+    upstreamMessageHandler = (ws) => {
+      siteApiEndpointRows = [];
+      ws.terminate();
+    };
+    const socket = createClientSocket(baseUrl);
+    await waitForSocketOpen(socket);
+    expect((await sendResponseTurn(socket, actualModel)).type).toBe('error');
+    expect(upstreamRequests).toHaveLength(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(endpointUpdate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      cooldownUntil: expect.any(String), lastFailureReason: expect.any(String),
+    }));
+  });
+
+  it('下游已经开始关闭时到达的上游事件不会使地址进入冷却', async () => {
+    const { actualModel } = selectNativeChannel();
+    siteApiEndpointRows = [{ id: 901, siteId: 44, url: upstreamSiteUrl, enabled: true, sortOrder: 0 }];
+    const socket = createClientSocket(baseUrl);
+    await waitForSocketOpen(socket);
+    const downstream = handleConnection.mock.calls[0][1];
+    const finish = upstreamMessageHandler;
+    upstreamMessageHandler = (...args) => {
+      // 让服务端保持在 CLOSING，直到它处理完最后一帧。
+      socket.pause();
+      downstream.close();
+      finish(...args);
+    };
+    try {
+      socket.send(JSON.stringify(responseTurn(actualModel, 'Reply only OK')));
+      await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(1));
+      expect(endpointUpdate).not.toHaveBeenCalled();
+      expect(upstreamRequests).toHaveLength(1);
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      socket.resume();
+    }
+  });
+
+  it.each([
+    ['codex', false], ['codex', true], ['openai', false], ['openai', true],
+  ] as const)('%s 同一会话只在同一下游密钥重连时续接，回退 HTTP %s', async (platform, fallback) => {
+    const selected = platform === 'openai' ? selectNativeChannel() : createSelectedChannel({ siteUrl: upstreamSiteUrl });
+    selectChannelMock.mockReturnValue(selected);
+    const model = selected.actualModel;
+    const connect = async (id: number) => {
+      authorizeDownstreamTokenMock.mockResolvedValue({
+        ok: true, source: 'managed', key: { id, name: 'test' }, token: 'local-' + id,
+        policy: { supportedModels: [], allowedRouteIds: [], siteWeightMultipliers: {} },
+      });
+      const socket = createClientSocket(baseUrl, { session_id: 'shared', Authorization: 'Bearer local-' + id });
+      await waitForSocketOpen(socket);
+      return socket;
+    };
+    const first = await connect(1);
+    expect((await sendResponseTurn(first, model)).type).toBe('response.completed');
+    await terminateClientSocket(first);
+    if (fallback) {
+      if (platform === 'openai') selectNativeChannel(rejectedUpgradeSiteUrl);
+      else selectChannelMock.mockReturnValue(createSelectedChannel({ siteUrl: rejectedUpgradeSiteUrl }));
+      fetchMock.mockImplementation(async () => createSseResponse([
+        'data: {"type":"response.completed","response":{"id":"resp_fallback","status":"completed","output":[]}}\n\n',
+      ]));
+    }
+    for (const [id, expected] of [[2, undefined], [1, 'resp_upstream_1'], [1, fallback ? 'resp_fallback' : 'resp_upstream_3']] as const) {
+      const socket = await connect(id);
+      const received = waitForSocketMessageMatching(socket, isTurnTerminal);
+      socket.send(JSON.stringify(responseFrame('websocketToolResult', model)));
+      expect((await received).type).toBe('response.completed');
+      await terminateClientSocket(socket);
+      const body = fallback ? postedJson(fetchMock.mock.calls.length - 1).body : upstreamRequests.at(-1);
+      expect(body?.previous_response_id).toBe(expected);
+    }
+  });
+
+  it.each(['json', 'sse'])('HTTP 回退到 Chat %s 后，显式续接转换得到的 ID 使用完整历史', async (format) => {
+    const { actualModel } = selectNativeChannel(rejectedUpgradeSiteUrl);
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith('/responses')) return Response.json({ error: { message: 'endpoint not found' } }, { status: 404 });
+      return format === 'sse' ? createSseResponse([chatStreamChunks(actualModel)]) : Response.json(chatCompletionBody(actualModel));
+    });
+    const sessionId = 'converted-chat';
+    const sessionKey = buildCodexSessionResponseStoreKey({ sessionId, siteId: 44, accountId: 33, channelId: 11 });
+    setCodexSessionResponseId(sessionKey, 'resp_stale');
+    const socket = createClientSocket(baseUrl, { session_id: sessionId });
+    await waitForSocketOpen(socket);
+    const first = await sendResponseTurn(socket, actualModel, 'one');
+    expect(first.type).toBe('response.completed');
+    const id = first.response?.id;
+    assert(typeof id === 'string' && id);
+    const second = await sendResponseTurn(socket, actualModel, 'two', id);
+    expect(second.type).toBe('response.completed');
+    const last = postedJson(fetchMock.mock.calls.length - 1);
+    expect(last.url).toContain('/chat/completions');
+    expect(last.body).not.toHaveProperty('previous_response_id');
+    expect(last.body.messages).toMatchObject([{ role: 'user' }, { role: 'assistant' }, { role: 'user' }]);
+    await terminateClientSocket(socket);
+    await handleConnection.mock.results[0].value;
+    selectNativeChannel();
+    const reconnected = createClientSocket(baseUrl, { session_id: sessionId });
+    await waitForSocketOpen(reconnected);
+    const terminal = waitForSocketMessageMatching(reconnected, isTurnTerminal);
+    reconnected.send(JSON.stringify(responseFrame('websocketToolResult', actualModel)));
+    expect((await terminal).type).toBe('response.completed');
+    expect(upstreamRequests.at(-1)).not.toHaveProperty('previous_response_id');
+  });
+
+  it('握手后的密钥归属变化时不派发，也不消费新密钥的次数', async () => {
+    const { actualModel } = selectNativeChannel();
+    const socket = createClientSocket(baseUrl);
+    await waitForSocketOpen(socket);
+    authorizeDownstreamTokenMock.mockResolvedValueOnce({
+      ok: true, source: 'managed', key: { id: 3, name: 'test' }, token: 'local',
+      policy: { supportedModels: [], allowedRouteIds: [], siteWeightMultipliers: {} },
+    });
+    expect(await sendResponseTurn(socket, actualModel)).toMatchObject({ type: 'error', status: 401 });
+    expect(consumeManagedKeyRequestMock).not.toHaveBeenCalled();
+    expect(upstreamConnectionCount).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('同协议 API Key 保留预览、续接与上游事件的原文，握手只沿用允许的客户端字段', async () => {
+    const channel = selectNativeChannel();
+    const socket = createClientSocket(baseUrl, {
+      'X-Stainless-Lang': 'js', 'X-Codex-Exclude': 'field', 'X-Metapi-Internal': 'private', Cookie: 'private',
+    });
+    await waitForSocketOpen(socket);
+    const responses: string[] = [];
+    upstreamMessageHandler = (ws, _, index) => {
+      const created = { type: 'response.created', response: { id: 'resp_' + index, status: 'in_progress' } };
+      const completed = {
+        type: 'response.completed',
+        response: { id: 'resp_' + index, status: 'completed', output: [],
+          ...(index === 2 ? { usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 } } : {}) },
+      };
+      for (const event of [created, completed]) {
+        responses.push(JSON.stringify(event, null, 2));
+        ws.send(responses.at(-1)!);
+      }
+    };
+    const received: string[] = [];
+    socket.on('message', (bytes) => received.push(String(bytes)));
+    const frames = [responsePreview(channel.actualModel), responseTurn(channel.actualModel, 'Reply only OK', 'resp_1')]
+      .map((turn) => JSON.stringify(turn, null, 2));
+    for (const frame of frames) {
+      const terminal = waitForSocketMessageMatching(socket, isTurnTerminal);
+      socket.send(frame);
+      expect((await terminal).type).toBe('response.completed');
+    }
+    socket.close();
+    expect(upstreamConnectionCount).toBe(1);
+    expect(upstreamPath).toBe('/v1/responses');
+    expect(upstreamFrames).toEqual(frames);
+    expect(received).toEqual(responses);
+    expect(upstreamUpgradeHeaders).toMatchObject({
+      authorization: 'Bearer ' + channel.tokenValue, 'x-stainless-lang': 'js', 'x-codex-exclude': 'field',
+    });
+    for (const name of ['cookie', 'x-metapi-internal', 'openai-beta', 'originator', 'content-type', 'session_id']) {
+      expect(upstreamUpgradeHeaders).not.toHaveProperty(name);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(2));
+    expect(logValues.mock.calls.map(([row]) => row.totalTokens)).toEqual([null, 4]);
   });
 
   it('uses the configured site api endpoint pool for codex websocket transport', async () => {
@@ -2538,17 +2794,18 @@ describe('responses websocket transport', () => {
         });
 
         it('WebSocket 直连已输出后续接失败，只结算一次被替换的失败终帧用量', async () => {
+          authorizeDownstreamTokenMock.mockResolvedValue({
+            ok: true, source: 'managed', token: 'synthetic', key: { id: 99, name: 'managed' },
+            policy: { supportedModels: [], allowedRouteIds: [], siteWeightMultipliers: {} },
+          });
+          await reopen();
           await begin(false, false);
           await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(1));
           logValues.mockClear();
           resolveUsage.mockClear();
           recordSuccessMock.mockClear();
+          recordManagedKeyCostUsageMock.mockClear();
           const stickyChannel = bindChannel(originalChannel(upstreamSiteUrl), 99);
-          authorizeDownstreamTokenMock.mockResolvedValueOnce({
-            ok: true, source: 'managed', token: 'synthetic', key: { id: 99, name: 'managed' },
-            policy: { supportedModels: [], allowedRouteIds: [], siteWeightMultipliers: {} },
-          });
-          const { recordManagedKeyCostUsage } = await import('../../services/downstreamApiKeyService.js');
           const price = vi.spyOn(await import('../../services/modelPricingService.js'), 'estimateProxyCost').mockResolvedValue(0.012);
           onTestFinished(() => price.mockRestore());
           const created = { type: 'response.created', response: { id: 'resp_new', status: 'in_progress' } };
@@ -2569,7 +2826,7 @@ describe('responses websocket transport', () => {
           expect(row).toMatchObject({ status: 'failed', httpStatus: 400, promptTokens: 11, completionTokens: 3, totalTokens: 14 });
           expect(parseProxyLogMetadata(row.errorMessage ?? '').usageSource).toBe('upstream');
           expect(resolveUsage).toHaveBeenCalledTimes(1);
-          expect(recordManagedKeyCostUsage).toHaveBeenCalledExactlyOnceWith(99, 0.012);
+          expect(recordManagedKeyCostUsageMock).toHaveBeenCalledExactlyOnceWith(99, 0.012);
           expect(recordFailureMock).not.toHaveBeenCalled();
           expect(recordSuccessMock).not.toHaveBeenCalled();
           expect(stickyChannel()).toBe(11);
@@ -3160,61 +3417,42 @@ describe('responses websocket transport', () => {
     ]);
   });
 
-  it('handles generate=false locally only for non-websocket-capable upstreams', async () => {
-    const selectedChannel = createSelectedChannel({
-      sitePlatform: 'openai',
-      actualModel: 'gpt-4.1',
-    });
-    selectChannelMock.mockReturnValue(selectedChannel);
-    previewSelectedChannelMock.mockResolvedValue(selectedChannel);
-    fetchMock.mockResolvedValueOnce(createSseResponse([
-      'event: response.completed\n',
-      'data: {"type":"response.completed","response":{"id":"resp_ws_after_prewarm","model":"gpt-4.1","status":"completed","output":[{"id":"msg_2","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}\n\n',
-      'data: [DONE]\n\n',
+  it.each(['仅 HTTP', '首次升级被拒', '续接时升级被拒'])('%s，预热不调用 HTTP，下一轮只带真实输入', async (mode) => {
+    const channel = mode === '仅 HTTP'
+      ? createSelectedChannel({ sitePlatform: 'openai', actualModel: 'gpt-4.1' })
+      : selectNativeChannel(mode === '首次升级被拒' ? rejectedUpgradeSiteUrl : upstreamSiteUrl);
+    const model = channel.actualModel;
+    selectChannelMock.mockReturnValue(channel);
+    previewSelectedChannelMock.mockResolvedValue(channel);
+    fetchMock.mockImplementation(async () => createSseResponse([
+      'data: {"type":"response.completed","response":{"id":"resp_after_prewarm","status":"completed","output":[]}}\n\n',
     ]));
-
     const socket = createClientSocket(baseUrl);
     await waitForSocketOpen(socket);
-
-    const prewarmMessagesPromise = waitForSocketMessages(socket, 2);
-    socket.send(JSON.stringify({
-      type: 'response.create',
-      model: 'gpt-4.1',
-      generate: false,
-    }));
-    const prewarmMessages = await prewarmMessagesPromise;
-    expect(prewarmMessages.map((message) => message.type)).toEqual(['response.created', 'response.completed']);
-    expect(fetchMock).toHaveBeenCalledTimes(0);
-
-    const secondResponsePromise = waitForSocketMessages(socket, 1);
-    socket.send(JSON.stringify({
-      type: 'response.create',
-      previous_response_id: prewarmMessages[0]?.response?.id,
-      input: [
-        {
-          id: 'msg_followup_1',
-          type: 'message',
-          role: 'user',
-          content: [{ type: 'input_text', text: 'continue' }],
-        },
-      ],
-    }));
-    await secondResponsePromise;
-    socket.close();
-
+    const continued = mode === '续接时升级被拒';
+    if (continued) {
+      expect((await sendResponseTurn(socket, model, 'one')).type).toBe('response.completed');
+      selectNativeChannel(rejectedUpgradeSiteUrl);
+    }
+    const frames: string[] = [];
+    socket.on('message', raw => frames.push(JSON.parse(String(raw)).type));
+    const terminal = waitForSocketMessageMatching(socket, isTurnTerminal);
+    socket.send(JSON.stringify(responsePreview(model)));
+    const prewarm = await terminal;
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(frames).toEqual(['response.created', 'response.completed']);
+    expect(logValues).toHaveBeenCalledTimes(Number(continued));
+    const id = prewarm.response?.id;
+    assert(typeof id === 'string' && id);
+    expect((await sendResponseTurn(socket, model, 'two', id)).type).toBe('response.completed');
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const forwardedBody = postedJson().body;
-    expect(forwardedBody.generate).toBeUndefined();
-    expect(forwardedBody.previous_response_id).toBeUndefined();
-    expect(forwardedBody.model).toBe('gpt-4.1');
-    expect(forwardedBody.input).toEqual([
-      {
-        id: 'msg_followup_1',
-        type: 'message',
-        role: 'user',
-        content: [{ type: 'input_text', text: 'continue' }],
-      },
-    ]);
+    const { body } = postedJson();
+    expect(body).not.toHaveProperty('generate');
+    expect(body).not.toHaveProperty('previous_response_id');
+    expect(body.model).toBe(model);
+    expect(body.input).toHaveLength(continued ? 2 : 1);
+    expect(JSON.stringify(body.input)).toContain('two');
+    if (continued) expect(JSON.stringify(body.input)).toContain('one');
   });
 
   it('forwards generate=false upstream for websocket-capable upstreams instead of synthesizing prewarm events', async () => {
@@ -3228,11 +3466,7 @@ describe('responses websocket transport', () => {
     await waitForSocketOpen(socket);
     const messagesPromise = waitForSocketMessages(socket, 1);
 
-    socket.send(JSON.stringify({
-      type: 'response.create',
-      model: 'gpt-5.4',
-      generate: false,
-    }));
+    socket.send(JSON.stringify(responsePreview('gpt-5.4')));
 
     const messages = await messagesPromise;
     socket.close();

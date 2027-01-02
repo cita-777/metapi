@@ -30,5 +30,8 @@
   "responsesHistory": {"method":"POST","path":"/v1/responses","auth":"authorization","headers":{"accept":"application/json","content-type":"application/json"},"body":{"model":"gpt-4.1","input":[{"role":"user","content":"Reply only OK"},{"type":"function_call","call_id":"call_1","name":"read","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","output":"ok"},{"role":"user","content":"Reply only OK"}]}},
   "messagesHistory": {"method":"POST","path":"/v1/messages","auth":"authorization","headers":{"accept":"application/json","content-type":"application/json","anthropic-version":"2026-10-21"},"body":{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"Reply only OK"},{"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"read","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":"ok"},{"type":"text","text":"Reply only OK"}]}],"max_tokens":16}},
   "websocket": {"type":"response.create","model":"gpt-4.1","input":[{"role":"user","content":"Reply only OK"}]},
-  "preview": {"type":"response.create","model":"gpt-4.1","generate":false,"input":[]}
+  "preview": {"type":"response.create","model":"gpt-4.1","generate":false,"input":[]},
+  "websocketFile": {"type":"response.create","model":"gpt-4.1","input":[{"role":"user","content":[{"type":"input_file","file_id":"file-metapi-deleted"},{"type":"input_text","text":"Reply only OK"}]}]},
+  "websocketPriority": {"type":"response.create","model":"gpt-4.1","input":[{"role":"user","content":"Reply only OK"}],"service_tier":"priority"},
+  "websocketToolResult": {"type":"response.create","model":"gpt-4.1","input":[{"type":"function_call_output","call_id":"call_1","output":"ok"}]}
 }
