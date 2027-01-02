@@ -11,13 +11,8 @@ describe('gemini generate-content response bridge', () => {
     const payload = serializeGeminiGenerateContentAggregateResponse({
       responseId: 'resp-1',
       modelVersion: 'gemini-2.5-pro',
-      finishReason: 'STOP',
-      parts: [{ text: 'hello' }],
-      candidates: [{ index: 0, finishReason: 'STOP', parts: [{ text: 'hello' }] }],
-      groundingMetadata: [],
-      citations: [],
-      thoughtSignatures: [],
-      usage: {
+      candidates: [{ index: 0, finishReason: 'STOP', content: { parts: [{ text: 'hello' }] } }],
+      usageMetadata: {
         promptTokenCount: 10,
         candidatesTokenCount: 4,
         totalTokenCount: 14,
@@ -47,13 +42,13 @@ describe('gemini generate-content response bridge', () => {
     const payload = {
       responseId: 'resp-1',
       modelVersion: 'gemini-2.5-pro',
-      finishReason: 'STOP',
-      parts: [{ text: 'hello', thoughtSignature: 'sig-1', thought: true }],
-      candidates: [],
-      groundingMetadata: [{ webSearchQueries: ['cat'] }],
-      citations: [{ citations: [{ uri: 'https://a.example' }] }],
-      thoughtSignatures: ['sig-1'],
-      usage: {
+      candidates: [{
+        finishReason: 'STOP',
+        content: { parts: [{ text: 'hello', thoughtSignature: 'sig-1', thought: true }] },
+        groundingMetadata: { webSearchQueries: ['cat'] },
+        citationMetadata: { citations: [{ uri: 'https://a.example' }] },
+      }],
+      usageMetadata: {
         promptTokenCount: 10,
         candidatesTokenCount: 4,
         totalTokenCount: 14,

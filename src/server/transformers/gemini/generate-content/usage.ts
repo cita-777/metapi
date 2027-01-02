@@ -68,7 +68,7 @@ export function normalizeGeminiUsage(usage: GeminiUsageSummary) {
 }
 
 export function extractGeminiUsage(payload: unknown): NormalizedUsage {
-  const summary = isRecord(payload) && Array.isArray(payload.parts) && isRecord(payload.usage)
+  const summary = isRecord(payload) && payload.candidates instanceof Map && isRecord(payload.usage)
     ? payload.usage
     : readGeminiUsageSummary(payload);
   return summary ? normalizeGeminiUsage(summary) : createEmptyNormalizedUsage();

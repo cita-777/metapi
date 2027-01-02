@@ -526,9 +526,11 @@ describe('geminiGenerateContentTransformer.aggregator', () => {
       },
     ]);
 
-    expect(state.groundingMetadata).toEqual([{ webSearchQueries: ['cat'] }]);
-    expect(state.citations).toEqual([{ citations: [{ uri: 'https://example.com' }] }]);
-    expect(state.thoughtSignatures).toEqual(['sig-1']);
+    expect(extractGeminiGenerateContentResponseMetadata(state)).toMatchObject({
+      groundingMetadata: [{ webSearchQueries: ['cat'] }],
+      citations: [{ citations: [{ uri: 'https://example.com' }] }],
+      thoughtSignatures: ['sig-1'],
+    });
     expect(state.usage).toEqual({
       promptTokenCount: 10,
       candidatesTokenCount: 4,

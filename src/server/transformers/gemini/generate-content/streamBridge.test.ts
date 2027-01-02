@@ -256,7 +256,7 @@ describe('gemini generate-content stream bridge', () => {
       },
     ]);
     expect(result.rest).toBe('data: {"responseId":"partial"');
-    expect(state.parts).toEqual([]);
+    expect(state.candidates.size).toBe(0);
     expect(extractGeminiUsage(state)).toEqual({
       promptTokens: 10,
       completionTokens: 4,
@@ -315,7 +315,7 @@ describe('gemini generate-content stream bridge', () => {
     };
     expect(serializeUpstreamJsonPayload(state, payload, stream)).toBe(payload);
     expect(state.usage.totalTokenCount).toBe(8);
-    expect(state.candidates).toEqual([]);
+    expect(state.candidates.size).toBe(0);
   });
 
   it('内部 JSON 数组只在需要时拆封或包装，分帧统计用量', () => {
@@ -345,7 +345,7 @@ describe('gemini generate-content stream bridge', () => {
     }];
     consumeUpstreamSseBuffer(state, `data: ${JSON.stringify(frame)}\n\ndata: {"usageMetadata":{"totalTokenCount":9}}\n\n`);
     expect(state.usage).toEqual({ promptTokenCount: 4, totalTokenCount: 9 });
-    expect(state.parts).toEqual([]);
+    expect(state.candidates.size).toBe(0);
   });
 
   it('保留被阻止时的空候选和缺省字段', () => {
@@ -386,7 +386,7 @@ describe('gemini generate-content stream bridge', () => {
     ];
 
     expect(serializeUpstreamJsonPayload(state, payload, true)).toEqual(payload);
-    expect(state.parts).toEqual([]);
+    expect(state.candidates.size).toBe(0);
     expect(extractGeminiUsage(state)).toEqual({
       promptTokens: 8,
       completionTokens: 5,
