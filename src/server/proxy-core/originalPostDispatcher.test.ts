@@ -47,8 +47,24 @@ it('等待响应头和正文分别计时，单个 HTTP/2 流停顿不影响同�
     await headers;
     await Promise.all([unansweredClosed, partialClosed]);
     expect([unanswered.rstCode, stream.rstCode]).toEqual([constants.NGHTTP2_CANCEL, constants.NGHTTP2_CANCEL]);
+    // 在超时探测后再发一帧，等待前面的 ACK 处理完。
+    await new Promise<void>((resolve, reject) => session.ping(error => error ? reject(error) : resolve()));
     expect(session.destroyed).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
+
+    // 同时停顿且连接不再应答时，只做一次探测，避免下一个请求继续使用失联的连接。
+    const ping = vi.spyOn(session, 'ping').mockReturnValue(true);
+    const fourth = once(server, 'stream');
+    const firstLost = expect(post()).rejects.toMatchObject({ code: 'UND_ERR_HEADERS_TIMEOUT' });
+    await fourth;
+    const fifth = once(server, 'stream');
+    const secondLost = expect(post()).rejects.toMatchObject({ code: 'UND_ERR_HEADERS_TIMEOUT' });
+    await fifth;
+    await vi.runAllTimersAsync();
+    await Promise.all([firstLost, secondLost]);
+    expect(ping).toHaveBeenCalledOnce();
+    expect(session.destroyed).toBe(true);
+    ping.mockRestore();
   } finally {
     request.mockRestore();
     resolve.mockRestore();

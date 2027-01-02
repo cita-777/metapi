@@ -1,15 +1,28 @@
 import { request as httpRequest, type ClientRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { constants, type ClientHttp2Session, type ClientHttp2Stream } from 'node:http2';
+import { constants, type Http2Session, type ClientHttp2Stream } from 'node:http2';
 import { isIP } from 'node:net';
 import http2 from 'http2-wrapper';
 import { errors, getGlobalDispatcher, type Dispatcher } from 'undici';
 
-// 沿用 Undici 的连接、响应头和正文空闲默认值。收到 SETTINGS 后连接可长期复用，后续只管理单个流。
+// 沿用 Undici 的连接、响应头和正文空闲默认值。收到 SETTINGS 后连接可长期复用。
 const connectTimeout = 10_000;
 const responseTimeout = 300_000;
 const h2Agent = new http2.Agent({ timeout: connectTimeout });
-h2Agent.on('session', (session: ClientHttp2Session) => session.setTimeout(0));
+h2Agent.on('session', (session: Http2Session) => session.setTimeout(0));
+
+// 单个流慢时保留同连接上的其他流。多条流同时超时也只探测一次，剔除没有收到 FIN/RST 的失联连接。
+const checking = new WeakSet<Http2Session>();
+function checkSession(session: Http2Session) {
+  if (session.destroyed || session.closed || checking.has(session)) return;
+  checking.add(session);
+  const deadline = setTimeout(() => session.destroy(), connectTimeout).unref();
+  session.ping(error => {
+    clearTimeout(deadline);
+    checking.delete(session);
+    if (error && !session.closed) session.destroy();
+  });
+}
 
 type OriginalPost = { order: string[]; headers: Record<string, string>; body: string };
 
@@ -89,8 +102,13 @@ async function postDirect(
     handler.onComplete?.([]);
   }
   function stopTransport(error: Error) {
-    if (active && 'rstCode' in active) active.close(constants.NGHTTP2_CANCEL);
-    else active?.destroy(error);
+    if (active && 'rstCode' in active) {
+      const { session } = active;
+      active.close(constants.NGHTTP2_CANCEL);
+      if (session && (error instanceof errors.HeadersTimeoutError || error instanceof errors.BodyTimeoutError)) {
+        checkSession(session);
+      }
+    } else active?.destroy(error);
   }
   function abort(error = new Error('Request aborted')) {
     if (finished) return;
