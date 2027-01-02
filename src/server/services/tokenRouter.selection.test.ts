@@ -126,6 +126,44 @@ describe('TokenRouter selection scoring', () => {
     }).returning().get();
   }
 
+  it('通道读取期间的限流、恢复和手动停用对本次和下次选路都生效', async () => {
+    withConfig({ tokenRouterCacheTtlMs: 60_000 });
+    const model = 'updating-channel';
+    const site = await createSite('updating');
+    const account = await createAccount(site.id, 'updating');
+    const route = await createRoute(model);
+    const channel = await db.insert(schema.routeChannels).values({
+      routeId: route.id, accountId: account.id,
+    }).returning().get();
+    const router = new TokenRouter();
+    const source = (await router.selectChannel(model))!.sourceSnapshot;
+
+    const credentials = await import('./routeChannelCredentials.js');
+    const load = credentials.loadRouteCredentials;
+    async function selectDuring(write: () => Promise<void>) {
+      invalidateTokenRouterCache();
+      const reading = vi.spyOn(credentials, 'loadRouteCredentials').mockImplementationOnce(async (...args) => {
+        await write();
+        return load(...args);
+      });
+      try {
+        return [await router.selectChannel(model), await router.selectChannel(model)].map(item => item?.channel.id);
+      } finally {
+        reading.mockRestore();
+      }
+    }
+
+    const limit = { status: 429, errorText: 'rate limit exceeded', modelName: model };
+    expect(await selectDuring(() => router.recordFailure(channel.id, limit, account.id, source)))
+      .toEqual([undefined, undefined]);
+    expect(await selectDuring(() => router.recordSuccess(channel.id, 50, 0, model, account.id, source)))
+      .toEqual([channel.id, channel.id]);
+    expect(await selectDuring(async () => {
+      await db.update(schema.routeChannels).set({ enabled: false }).where(eq(schema.routeChannels.id, channel.id)).run();
+      invalidateTokenRouterCache();
+    })).toEqual([undefined, undefined]);
+  });
+
   it('reuses a preferred channel only while it remains healthy', async () => {
     withConfig({ routingWeights: baseOnlyWeights });
 
