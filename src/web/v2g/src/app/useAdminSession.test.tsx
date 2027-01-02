@@ -65,7 +65,7 @@ describe('admin session lifecycle', () => {
     expect(result.current.status).toBe('login');
     expect(result.current.error).toContain('浏览器存储');
     expect(storage.getItem('auth_token')).toBeNull();
-    expect(storage.getItem('auth_token_expires_at')).toBeNull();
+    expect(getAuthToken()).toBeNull();
     full = false;
     await act(async () => {
       expect(await result.current.login('token-a')).toBe(true);

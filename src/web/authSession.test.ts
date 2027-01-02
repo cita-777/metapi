@@ -131,4 +131,29 @@ describe('authSession', () => {
     expect(observed).not.toContain('old/2000');
     expect(getAuthSession(storage, 1)).toMatchObject({ token: 'new', expiresAt: 2000 });
   });
+
+  it('保存失败后读到的状态已过期时，不会清掉另一页刚完成的登录', () => {
+    const otherTab = createMemoryStorage();
+    let failed = false;
+    const storage = {
+      ...otherTab,
+      setItem(key: string, value: string) {
+        if (key === 'auth_token') {
+          failed = true;
+          throw new DOMException('full', 'QuotaExceededError');
+        }
+        otherTab.setItem(key, value);
+      },
+      getItem(key: string) {
+        const value = otherTab.getItem(key);
+        if (failed && key === 'auth_token_expires_at') {
+          failed = false;
+          persistAuthSession(otherTab, 'other', 3000, 0);
+        }
+        return value;
+      },
+    };
+    expect(persistAuthSession(storage, 'first', 2000, 0)).toBe(false);
+    expect(getAuthSession(otherTab, 1)).toMatchObject({ token: 'other', expiresAt: 3000 });
+  });
 });

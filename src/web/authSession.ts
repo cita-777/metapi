@@ -132,13 +132,8 @@ export function persistAuthSession(
     return true;
   }
 
-  // 只清掉旧身份或本次没写完的有效期。其他标签页刚写入的会话交给正常的读取流程。
-  if (saved && (!saved.token || saved.token === previous.token) &&
-    (saved.expiresAt === previous.expiresAt || saved.expiresAt === expiry)) {
-    clearAuthSession(target);
-  } else {
-    publishSession(target, null, null);
-  }
+  // 孤立的时间戳不能登录，下次保存会覆盖它。按回读结果删除键会误删另一页随后写入的会话。
+  publishSession(target, null, null);
   return false;
 }
 
