@@ -96,8 +96,37 @@ describe('TokenRouter oauth route units', () => {
       id: channel.id, accountId: accountA.id, oauthRouteUnitId: channel.oauthRouteUnitId,
       tokenId: null, sourceModel: null, priority: 0, weight: 10, enabled: true,
     };
-    return { site, channel, draftChannel, accountA, accountB, router: new TokenRouter() };
+    return { site, channel, routeUnit, draftChannel, accountA, accountB, router: new TokenRouter() };
   }
+
+  it('停用的池不能经普通、首选和列表请求派发，恢复后继续轮询', async () => {
+    const { channel, routeUnit, draftChannel, router, accountA, accountB } = await createRoundRobinPool();
+    const model = 'gpt-5.4';
+    const setEnabled = async (enabled: boolean) => {
+      await db.update(schema.oauthRouteUnits).set({ enabled })
+        .where(eq(schema.oauthRouteUnits.id, routeUnit.id)).run();
+      invalidateTokenRouterCache();
+    };
+    expect((await router.selectChannel(model))?.account.id).toBe(accountA.id);
+    await setEnabled(false);
+    const preview = await router.previewRouteDraft({
+      model, iterations: 3, route: {
+        id: channel.routeId, modelPattern: model, enabled: true, routeMode: 'pattern',
+        sourceRouteIds: [], channels: [draftChannel],
+      },
+    });
+    expect(preview.counts).toEqual({});
+    expect((await router.explainSelection(model)).candidates).toMatchObject([{
+      eligible: false, probability: 0, reason: '路由池已停用或不存在',
+    }]);
+    expect((await router.countModelProtocolChannels([model]))[model].responses.supported).toBe(0);
+    expect(await router.selectChannel(model)).toBeNull();
+    expect(await router.selectPreferredChannel(model, channel.id)).toBeNull();
+    expect(await router.selectPreferredChannel(model, channel.id, undefined, [], { pinnedAccountId: accountA.id })).toBeNull();
+    expect(await router.selectModelListSource([model], EMPTY_DOWNSTREAM_ROUTING_POLICY, [], () => true)).toBeNull();
+    await setEnabled(true);
+    expect((await router.selectChannel(model))?.account.id).toBe(accountB.id);
+  });
 
   it('多个模型和群组共用一个池时立即同步轮询、冷却和恢复', async () => {
     withConfig({ tokenRouterCacheTtlMs: 60_000 });
