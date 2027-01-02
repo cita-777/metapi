@@ -23,6 +23,13 @@ const server = createServer(async (req, res) => {
   const { headers, method, url: path } = req;
   const form = headers['content-type']?.startsWith('multipart/form-data;');
   const body = form ? Object.fromEntries(await new Response(req, { headers }).formData()) : await json(req);
+  if (form) {
+    for (const [key, file] of Object.entries(body)) {
+      if (file instanceof File) {
+        body[key] = { name: file.name, type: file.type, base64: Buffer.from(await file.arrayBuffer()).toString('base64') };
+      }
+    }
+  }
   const auth = ['authorization', 'x-api-key', 'x-goog-api-key'].find(key => headers[key]);
   assert(auth && headers[auth] === (auth === 'authorization' ? 'Bearer ' + apiKey : apiKey), 'Unexpected SDK auth');
   const safe = Object.fromEntries(['accept', 'content-type', 'anthropic-version']
@@ -80,7 +87,16 @@ try {
   }).asResponse());
   await capture('embeddings', openai.embeddings.create({ model: 'text-embedding-3-small', input, encoding_format: 'float' }).asResponse());
   await capture('images', openai.images.generate({ model: 'gpt-image-1', prompt: 'A pelican.' }).asResponse());
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const image = new File([png], 'pixel.png', { type: 'image/png' });
+  const edit = { model: 'gpt-image-1', prompt: 'Draw a pelican.' };
+  await capture('imageEdit', openai.images.edit({ ...edit, images: [{ file_id: 'file-abc123' }] }).asResponse());
+  await capture('imageUpload', openai.images.edit({ ...edit, image }).asResponse());
+  await capture('variation', openai.images.createVariation({ model: 'dall-e-2', image }).asResponse());
   await capture('videos', openai.videos.create({ model: 'sora-2', prompt: 'A pelican flying.' }).asResponse());
+  await capture('videoUpload', openai.videos.create({
+    model: 'sora-2', prompt: 'A pelican flying.', input_reference: image,
+  }).asResponse());
   await capture('compact', openai.responses.compact({ model, input: messages }).asResponse());
   await capture('countMessages', anthropic.messages.countTokens(claude).asResponse());
   await capture('countMessagesTool', anthropic.messages.countTokens({

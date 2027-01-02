@@ -37,7 +37,10 @@ export function clientRequest(name, model, token = '') {
   else path = path.replace(/\/models\/[^:]+:/, () => '/models/' + encodeURIComponent(model) + ':');
   if (headers['content-type'] === 'multipart/form-data') {
     const form = new FormData();
-    for (const [key, value] of Object.entries(body)) form.append(key, value);
+    for (const [key, value] of Object.entries(body)) {
+      form.append(key, typeof value === 'string' ? value
+        : new File([Buffer.from(value.base64, 'base64')], value.name, { type: value.type }));
+    }
     delete headers['content-type'];
     return { method, path, headers, body: form };
   }

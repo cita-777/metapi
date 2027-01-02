@@ -1,3 +1,5 @@
+import { ensureMultipartBufferParser } from '../../services/multipart.js';
+import { clientForm } from '../../test-fixtures/clientPost.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -97,20 +99,6 @@ vi.mock('../../db/index.js', () => ({
 describe('/v1/videos routes', () => {
   let app: FastifyInstance;
 
-  const buildMultipartBody = (boundary: string) => Buffer.from(
-    `--${boundary}\r\n`
-      + `Content-Disposition: form-data; name="model"\r\n\r\n`
-      + `sora-2\r\n`
-      + `--${boundary}\r\n`
-      + `Content-Disposition: form-data; name="prompt"\r\n\r\n`
-      + `a cat walking\r\n`
-      + `--${boundary}\r\n`
-      + `Content-Disposition: form-data; name="input_reference"; filename="cat.png"\r\n`
-      + `Content-Type: image/png\r\n\r\n`
-      + `pngdata\r\n`
-      + `--${boundary}--\r\n`,
-  );
-
   beforeAll(async () => {
     const { videosProxyRoute } = await import('./videos.js');
     app = Fastify();
@@ -171,14 +159,7 @@ describe('/v1/videos routes', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/videos',
-      payload: {
-        model: 'sora-2',
-        prompt: 'a cat walking',
-      },
-    });
+    const response = await app.inject(await clientForm('videos', 'sora-2', { prompt: 'a cat walking' }));
 
     expect(response.statusCode).toBe(200);
     expect(saveProxyVideoTaskMock).toHaveBeenCalledWith(expect.objectContaining({
@@ -218,7 +199,7 @@ describe('/v1/videos routes', () => {
       return Response.json({ id: 'upstream-task', status: 'queued' });
     });
     saveProxyVideoTaskMock.mockRejectedValue(new Error('storage error with private fields'));
-    const response = await app.inject({ method: 'POST', url: '/v1/videos', payload: { model: 'sora-2' } });
+    const response = await app.inject(await clientForm('videos', 'sora-2'));
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(selectNextChannelMock).not.toHaveBeenCalled();
     expect(response.statusCode).toBe(502);
@@ -229,6 +210,7 @@ describe('/v1/videos routes', () => {
 
   it.each(['POST', 'DELETE'] as const)('视频 %s 不跟随会重放写入的重定向', async (method) => {
     await using upstream = Fastify({ forceCloseConnections: true });
+    ensureMultipartBufferParser(upstream);
     const received: string[] = [];
     upstream.all('/*', async (request, reply) => {
       received.push(request.url);
@@ -246,7 +228,7 @@ describe('/v1/videos routes', () => {
     shouldRetryProxyRequestMock.mockReturnValue(true);
 
     const response = method === 'POST'
-      ? await app.inject({ method, url: '/v1/videos', payload: { model: 'sora-2' } })
+      ? await app.inject(await clientForm('videos', 'sora-2'))
       : await app.inject({ method, url: '/v1/videos/local' });
 
     expect(received).toEqual([method === 'POST' ? '/v1/videos' : '/v1/videos/upstream']);
@@ -265,7 +247,7 @@ describe('/v1/videos routes', () => {
     for (const status of [400, 502]) {
       fetchMock.mockResolvedValueOnce(new Response(`video rejected: ${tokenValue}`, { status }));
       const response = method === 'POST'
-        ? await app.inject({ method, url: '/v1/videos', payload: { model: 'sora-2' } })
+        ? await app.inject(await clientForm('videos', 'sora-2'))
         : await app.inject({ method, url: '/v1/videos/local' });
       expect(response.statusCode).toBe(status);
       expect(response.body).toContain('video rejected');
@@ -282,7 +264,7 @@ describe('/v1/videos routes', () => {
     fetchMock.mockResolvedValueOnce(new Response('rate limit', { status: 429 }))
       .mockResolvedValueOnce(Response.json({ id: 'accepted' }));
     saveProxyVideoTaskMock.mockResolvedValueOnce({ publicId: 'public' });
-    const response = await app.inject({ method: 'POST', url: '/v1/videos', payload: { model: 'sora-2' } });
+    const response = await app.inject(await clientForm('videos', 'sora-2'));
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(saveProxyVideoTaskMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ channelId: 12, upstreamVideoId: 'accepted' }));
     expect(response.json()).toEqual({ id: 'public' });
@@ -303,17 +285,12 @@ describe('/v1/videos routes', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const boundary = 'metapi-video-boundary';
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/videos',
-      headers: {
-        'content-type': `multipart/form-data; boundary=${boundary}`,
-      },
-      payload: buildMultipartBody(boundary),
-    });
+    const response = await app.inject(await clientForm('videoUpload', 'sora-2'));
 
     expect(response.statusCode).toBe(200);
+    const upload = fetchMock.mock.calls[0][1].body.get('input_reference');
+    expect(upload).toMatchObject({ type: 'image/png', name: 'pixel.png' });
+    expect(upload.size).toBeGreaterThan(0);
     expect(response.json()).toMatchObject({
       id: 'vid_local_456',
       object: 'video',
@@ -353,14 +330,7 @@ describe('/v1/videos routes', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/videos',
-      payload: {
-        model: 'sora-2',
-        prompt: 'split-host create',
-      },
-    });
+    const response = await app.inject(await clientForm('videos', 'sora-2', { prompt: 'split-host create' }));
 
     expect(response.statusCode).toBe(200);
     expect(saveProxyVideoTaskMock).toHaveBeenCalledWith(expect.objectContaining({
@@ -624,11 +594,7 @@ describe('/v1/videos routes', () => {
   ] as const)('rejects $method $url without a proxy auth context', async ({ method, url }) => {
     getProxyResourceOwnerMock.mockReturnValue(null);
 
-    const response = await app.inject({
-      method,
-      url,
-      ...(method === 'POST' ? { payload: { model: 'sora-2', prompt: 'a cat walking' } } : {}),
-    });
+    const response = await app.inject(method === 'POST' ? await clientForm('videos', 'sora-2') : { method, url });
 
     expect(response.statusCode).toBe(401);
     expect(response.json()).toMatchObject({

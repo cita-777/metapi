@@ -1,3 +1,4 @@
+import { clientPost } from '../../test-fixtures/clientPost.js';
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { fetchMock, postedJson } from '../../test-fixtures/undiciMock.js';
 import { insertProxyLog, tokenRouter } from '../../test-fixtures/proxyRouteMocks.js';
@@ -7,10 +8,9 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 describe('/v1/search route', () => {
   let app: FastifyInstance;
   const result = { object: 'search.result', data: [{ title: 'AxonHub' }] };
-  const search = (fields: { max_results?: number; stream?: boolean } = {}) => app.inject({
-    method: 'POST', url: '/v1/search', headers: { authorization: 'Bearer sk-demo' },
-    payload: { query: 'axonhub', ...fields },
-  });
+  const search = (fields: { max_results?: number; stream?: boolean } = {}) => app.inject(clientPost('search', '__search', {
+    headers: { authorization: 'Bearer sk-demo' }, payload: { query: 'axonhub', ...fields },
+  }));
 
   beforeAll(async () => {
     await migrateTestDb();

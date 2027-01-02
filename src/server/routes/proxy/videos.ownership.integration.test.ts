@@ -1,3 +1,4 @@
+import { clientForm } from '../../test-fixtures/clientPost.js';
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import type { FastifyInstance } from 'fastify';
@@ -80,12 +81,9 @@ describe('video task ownership through proxy auth', () => {
   });
 
   it('keeps a managed key video task private to the key that created it', async () => {
-    const created = await app.inject({
-      method: 'POST',
-      url: '/v1/videos',
-      headers: { authorization: `Bearer ${OWNER_KEY}` },
-      payload: { model: 'sora-2', prompt: 'owner-only prompt' },
-    });
+    const created = await app.inject(await clientForm('videos', 'sora-2', {
+      headers: { authorization: `Bearer ${OWNER_KEY}` }, prompt: 'owner-only prompt',
+    }));
     expect(created.statusCode, created.body).toBe(200);
     const { id: publicId } = created.json<{ id: string }>();
     expect(publicId).toMatch(/^vid_[0-9a-f]{32}$/);

@@ -10,7 +10,11 @@
 
 Gemini CLI 的订阅接口有独立的[采集脚本](../../scripts/e2e/capture-gemini-cli.mjs)和[样本](gemini-cli.json)。脚本从官方客户端交给 OAuth 传输层的数据里取出路径、方法与正文。计数的资源名和生成的模型名分别在不同层级。
 
-[读取样本](index.mjs)时按用例替换路由模型、临时密钥和多轮会话的变量。搜索与重排分别按 [Perplexity Search](https://docs.perplexity.ai/api-reference/search-post) 和 [Cohere Rerank](https://docs.cohere.com/v1/reference/rerank) 的请求字段走 Metapi 对应入口。兼容性和错误处理用例会改动待验证的字段。回环上游的响应由用例控制，不代表供应商实测结果。
+[读取样本](index.mjs)时按用例替换路由模型、临时密钥和多轮会话的变量。搜索与重排分别按 [Perplexity Search](https://docs.perplexity.ai/api-reference/search-post) 和 [Cohere Rerank](https://docs.cohere.com/v1/reference/rerank) 的请求字段走 Metapi 对应入口。兼容性和错误处理用例会改动待验证的字段。上传样本记录 SDK 发出的字段、文件名、MIME 类型和文件字节，回放时由 FormData 生成本次请求的边界。
+
+## 回环上游如何回答
+
+[黑盒测试上游](../upstream/mock-upstream.mjs)用 Node.js HTTP 服务按协议生成 JSON 和 SSE。常规成功场景把 `ok ` 与模型名拼成回复，用量取预设值。Chat 流式请求显式要求用量时才会收到用量帧。其他用例可单独控制缺失用量、断流和错误帧。这些回包用于检查转发和结算，不能证明供应商实际支持某个端点或模型。
 
 ## 更新样本
 
