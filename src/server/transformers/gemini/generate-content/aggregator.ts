@@ -3,45 +3,36 @@ import { isRecord, cloneJsonValue } from '../../../shared/values.js';
 import { applyGeminiUsageSummary, geminiTokenFields, type GeminiUsageSummary } from './usage.js';
 type GeminiRecord = Record<string, unknown>;
 
-function stableSerialize(value: unknown): string {
-  return JSON.stringify(value);
+function copyField(target: GeminiRecord, key: string, value: unknown) {
+  if (key === '__proto__') {
+    Object.defineProperty(target, key, { value: cloneJsonValue(value), writable: true, enumerable: true, configurable: true });
+  } else target[key] = cloneJsonValue(value);
 }
 
-function mergeJsonArrays(existing: unknown[], incoming: unknown[]): unknown[] {
-  const merged = existing.map((item) => cloneJsonValue(item));
-  const seen = new Set(merged.map((item) => stableSerialize(item)));
-  for (const item of incoming) {
-    const cloned = cloneJsonValue(item);
-    const serialized = stableSerialize(cloned);
-    if (seen.has(serialized)) continue;
-    seen.add(serialized);
-    merged.push(cloned);
-  }
-  return merged;
+// 累计的对象由本次聚合独占。第一次见到数组时照原样复制，后续帧只追加未出现的元素。
+function mergeField(state: GeminiGenerateContentAggregateState, target: GeminiRecord, key: string, value: unknown): void {
+  const previous = Object.hasOwn(target, key) ? target[key] : undefined;
+  if (value === undefined && previous !== undefined) return;
+  if (Array.isArray(previous) && Array.isArray(value)) {
+    const index = state.arrayKeys ??= new WeakMap();
+    let keys = index.get(previous);
+    if (!keys) {
+      keys = new Set(previous.map(item => JSON.stringify(item)));
+      index.set(previous, keys);
+    }
+    for (const item of value) {
+      const serialized = JSON.stringify(item);
+      if (keys.has(serialized)) continue;
+      keys.add(serialized);
+      previous.push(cloneJsonValue(item));
+    }
+  } else if (isRecord(previous) && isRecord(value)) {
+    mergeFields(state, previous, value);
+  } else copyField(target, key, value);
 }
 
-function mergeJsonValues(existing: unknown, incoming: unknown): unknown {
-  if (incoming === undefined) return cloneJsonValue(existing);
-  if (existing === undefined) return cloneJsonValue(incoming);
-  if (Array.isArray(existing) && Array.isArray(incoming)) {
-    return mergeJsonArrays(existing, incoming);
-  }
-  if (isRecord(existing) && isRecord(incoming)) {
-    return mergeJsonRecords(existing, incoming);
-  }
-  return cloneJsonValue(incoming);
-}
-
-function mergeJsonRecords(existing: GeminiRecord, incoming: GeminiRecord): GeminiRecord {
-  const merged: GeminiRecord = Object.fromEntries(
-    Object.entries(existing).map(([key, value]) => [key, cloneJsonValue(value)]),
-  );
-
-  for (const [key, value] of Object.entries(incoming)) {
-    merged[key] = mergeJsonValues(merged[key], value);
-  }
-
-  return merged;
+function mergeFields(state: GeminiGenerateContentAggregateState, target: GeminiRecord, fields: GeminiRecord) {
+  for (const [key, value] of Object.entries(fields)) mergeField(state, target, key, value);
 }
 
 function mergeSafetyRatings(previous: unknown, incoming: unknown[]): unknown[] {
@@ -50,13 +41,13 @@ function mergeSafetyRatings(previous: unknown, incoming: unknown[]): unknown[] {
     // 同一类别只保留最新整条记录。缺少类别的扩展项仍按原内容区分。
     const key = isRecord(rating) && typeof rating.category === 'string' && rating.category
       ? `category:${rating.category}`
-      : stableSerialize(rating);
+      : JSON.stringify(rating);
     ratings.set(key, rating);
   }
   return cloneJsonValue([...ratings.values()]);
 }
 
-function appendLogprobs(previous: unknown, incoming: GeminiRecord): GeminiRecord {
+function appendLogprobs(state: GeminiGenerateContentAggregateState, previous: unknown, incoming: GeminiRecord): GeminiRecord {
   const result = isRecord(previous) ? previous : {};
   for (const [key, value] of Object.entries(incoming)) {
     if (key === 'chosenCandidates' || key === 'topCandidates') {
@@ -68,67 +59,52 @@ function appendLogprobs(previous: unknown, incoming: GeminiRecord): GeminiRecord
     } else if (key === 'logProbabilitySum') {
       if (typeof value === 'number' && Number.isFinite(value)) result[key] = value;
     } else {
-      result[key] = mergeJsonValues(result[key], value);
+      mergeField(state, result, key, value);
     }
   }
   return result;
 }
 
 function applyResponseMetadata(
+  state: GeminiGenerateContentAggregateState,
   target: GeminiRecord,
-  fields: GeminiRecord,
+  key: string, value: unknown,
   scope: 'response' | 'promptFeedback' | 'candidate',
 ): void {
-  for (const [key, value] of Object.entries(fields)) {
-    if (scope === 'response' && key === 'promptFeedback' && isRecord(value)) {
-      const feedback = isRecord(target[key]) ? target[key] : {};
-      applyResponseMetadata(feedback, value, 'promptFeedback');
-      target[key] = feedback;
-    } else if (scope !== 'response' && key === 'safetyRatings') {
-      if (Array.isArray(value)) target[key] = mergeSafetyRatings(target[key], value);
-    } else if (scope === 'candidate' && key === 'logprobsResult') {
-      if (isRecord(value)) target[key] = appendLogprobs(target[key], value);
-    } else if (scope === 'candidate' && key === 'avgLogprobs') {
-      // 候选平均值和全部 token 的对数概率和均取上游的最近一次有效报告。
-      if (typeof value === 'number' && Number.isFinite(value)) target[key] = value;
-    } else {
-      target[key] = mergeJsonValues(target[key], value);
-    }
+  if (scope === 'response' && key === 'promptFeedback' && isRecord(value)) {
+    const feedback = isRecord(target[key]) ? target[key] : {};
+    for (const name of Object.keys(value)) applyResponseMetadata(state, feedback, name, value[name], 'promptFeedback');
+    target[key] = feedback;
+  } else if (scope !== 'response' && key === 'safetyRatings') {
+    if (Array.isArray(value)) target[key] = mergeSafetyRatings(target[key], value);
+  } else if (scope === 'candidate' && key === 'logprobsResult') {
+    if (isRecord(value)) target[key] = appendLogprobs(state, target[key], value);
+  } else if (scope === 'candidate' && key === 'avgLogprobs') {
+    // 候选平均值和全部 token 的对数概率和均取上游的最近一次有效报告。
+    if (typeof value === 'number' && Number.isFinite(value)) target[key] = value;
+  } else {
+    mergeField(state, target, key, value);
   }
-}
-
-function pushUniqueJson(target: GeminiRecord[], incoming: GeminiRecord): void {
-  const serialized = stableSerialize(incoming);
-  if (target.some((item) => stableSerialize(item) === serialized)) return;
-  target.push(cloneJsonValue(incoming));
 }
 
 function isTextPart(value: unknown): value is GeminiRecord & { text: string } {
   return isRecord(value) && typeof value.text === 'string';
 }
 
-function appendPart(
-  state: GeminiGenerateContentAggregateState,
-  candidate: GeminiGenerateContentCandidateAggregate,
-  part: GeminiRecord,
-): void {
-  const previous = candidate.parts.at(-1);
-  if (isTextPart(previous) && isTextPart(part)) {
-    const { text: _previousText, ...previousFields } = previous;
-    const { text, ...fields } = part;
-    if (isDeepStrictEqual(previousFields, fields)) {
-      previous.text += text;
-      return;
-    }
+function canJoinText(previous: GeminiRecord, part: GeminiRecord) {
+  const previousKeys = Object.keys(previous);
+  const keys = Object.keys(part);
+  if (previousKeys.length !== keys.length) return false;
+  for (const key of keys) {
+    if (key !== 'text' && (!Object.hasOwn(previous, key) || !isDeepStrictEqual(previous[key], part[key]))) return false;
   }
+  return true;
+}
 
-  const next = cloneJsonValue(part);
-  candidate.parts.push(next);
-  state.parts.push(next);
-  if (typeof part.thoughtSignature === 'string' && part.thoughtSignature.trim()
-      && !state.thoughtSignatures.includes(part.thoughtSignature)) {
-    state.thoughtSignatures.push(part.thoughtSignature);
-  }
+function appendPart(candidate: GeminiGenerateContentCandidateAggregate, part: GeminiRecord) {
+  const previous = candidate.parts.at(-1);
+  if (isTextPart(previous) && isTextPart(part) && canJoinText(previous, part)) previous.text += part.text;
+  else candidate.parts.push(cloneJsonValue(part));
 }
 
 type GeminiGenerateContentCandidateAggregate = {
@@ -145,28 +121,19 @@ export type GeminiGenerateContentAggregateState = {
   metadata?: GeminiRecord;
   responseId: string | null;
   modelVersion: string | null;
-  finishReason: string | null;
-  parts: GeminiRecord[];
-  citations: GeminiRecord[];
-  groundingMetadata: GeminiRecord[];
-  thoughtSignatures: string[];
   usage: GeminiUsageSummary;
   usageMetadata?: GeminiRecord;
   hasMergedUsage?: boolean;
-  candidates: GeminiGenerateContentCandidateAggregate[];
+  candidates: Map<number, GeminiGenerateContentCandidateAggregate>;
+  arrayKeys?: WeakMap<unknown[], Set<string>>;
 };
 
 export function createGeminiGenerateContentAggregateState(): GeminiGenerateContentAggregateState {
   return {
     responseId: null,
     modelVersion: null,
-    finishReason: null,
-    parts: [],
-    citations: [],
-    groundingMetadata: [],
-    thoughtSignatures: [],
     usage: {},
-    candidates: [],
+    candidates: new Map(),
   };
 }
 
@@ -201,17 +168,49 @@ function ensureCandidateAggregate(
   state: GeminiGenerateContentAggregateState,
   index: number,
 ): GeminiGenerateContentCandidateAggregate {
-  let existing = state.candidates.find((candidate) => candidate.index === index);
+  let existing = state.candidates.get(index);
   if (!existing) {
     existing = {
       index,
       finishReason: null,
       parts: [],
     };
-    state.candidates.push(existing);
-    state.candidates.sort((left, right) => left.index - right.index);
+    state.candidates.set(index, existing);
   }
   return existing;
+}
+
+function applyCandidate(state: GeminiGenerateContentAggregateState, index: number, candidate: GeminiRecord) {
+  const aggregate = ensureCandidateAggregate(state, index);
+  for (const key of Object.keys(candidate)) {
+    const value = candidate[key];
+    switch (key) {
+      case 'index':
+        break;
+      case 'finishReason':
+        if (typeof value === 'string' && value.trim()) aggregate.finishReason = value;
+        break;
+      case 'groundingMetadata':
+      case 'citationMetadata':
+        if (isRecord(value)) mergeFields(state, aggregate[key] ??= {}, value);
+        break;
+      case 'content': {
+        if (!isRecord(value)) break;
+        const metadata = aggregate.contentMetadata ??= {};
+        for (const name of Object.keys(value)) {
+          if (name !== 'parts') copyField(metadata, name, value[name]);
+        }
+        if (Array.isArray(value.parts)) {
+          for (const part of value.parts) {
+            if (isRecord(part)) appendPart(aggregate, part);
+          }
+        }
+        break;
+      }
+      default:
+        applyResponseMetadata(state, aggregate.metadata ??= {}, key, value, 'candidate');
+    }
+  }
 }
 
 export function applyGeminiGenerateContentAggregate(
@@ -221,10 +220,23 @@ export function applyGeminiGenerateContentAggregate(
   const payloads = Array.isArray(payload) ? payload : [payload];
   for (const item of payloads) {
     if (!isRecord(item)) continue;
-    const { responseId, modelVersion, candidates, usage_metadata, usageMetadata = usage_metadata, ...fields } = item;
-    if (typeof responseId === 'string' && responseId.trim()) state.responseId = responseId;
-    if (typeof modelVersion === 'string' && modelVersion.trim()) state.modelVersion = modelVersion;
-    if (Object.keys(fields).length) applyResponseMetadata(state.metadata ??= {}, fields, 'response');
+    for (const key of Object.keys(item)) {
+      switch (key) {
+        case 'responseId':
+        case 'modelVersion': {
+          const value = item[key];
+          if (typeof value === 'string' && value.trim()) state[key] = value;
+          break;
+        }
+        case 'candidates':
+        case 'usageMetadata':
+        case 'usage_metadata':
+          break;
+        default:
+          applyResponseMetadata(state, state.metadata ??= {}, key, item[key], 'response');
+      }
+    }
+    const { candidates, usageMetadata = item.usage_metadata } = item;
     if (isRecord(usageMetadata)) {
       // 明细取最近一次快照，计费用的分项只接受有效数字，避免后续空值抹掉已有用量。
       state.usageMetadata = { ...state.usageMetadata, ...cloneJsonValue(usageMetadata) };
@@ -236,31 +248,11 @@ export function applyGeminiGenerateContentAggregate(
 
     if (!Array.isArray(candidates)) continue;
     if (candidates.length === 0) state.metadata = { ...state.metadata, candidates: [] };
-    for (const [index, candidate] of indexedGeminiCandidates(candidates)) {
-      const { index: _index, content, finishReason, groundingMetadata, citationMetadata, ...extra } = candidate;
-      const aggregate = ensureCandidateAggregate(state, index);
-      if (Object.keys(extra).length) applyResponseMetadata(aggregate.metadata ??= {}, extra, 'candidate');
-      if (isRecord(groundingMetadata)) {
-        pushUniqueJson(state.groundingMetadata, groundingMetadata);
-        aggregate.groundingMetadata = mergeJsonRecords(aggregate.groundingMetadata ?? {}, groundingMetadata);
-      }
-      if (isRecord(citationMetadata)) {
-        pushUniqueJson(state.citations, citationMetadata);
-        aggregate.citationMetadata = mergeJsonRecords(aggregate.citationMetadata ?? {}, citationMetadata);
-      }
-      if (typeof finishReason === 'string' && finishReason.trim()) {
-        state.finishReason = finishReason;
-        aggregate.finishReason = finishReason;
-      }
-      if (isRecord(content)) {
-        const { parts, ...contentFields } = content;
-        aggregate.contentMetadata = { ...aggregate.contentMetadata, ...cloneJsonValue(contentFields) };
-        if (Array.isArray(parts)) {
-          for (const part of parts) {
-            if (isRecord(part)) appendPart(state, aggregate, part);
-          }
-        }
-      }
+    if (candidates.length === 1) {
+      const candidate = candidates[0];
+      if (isRecord(candidate)) applyCandidate(state, geminiCandidateIndex(candidate.index), candidate);
+    } else {
+      for (const [index, candidate] of indexedGeminiCandidates(candidates)) applyCandidate(state, index, candidate);
     }
   }
 

@@ -19,7 +19,7 @@ import {
 type GeminiRecord = Record<string, unknown>;
 
 function isAggregateState(value: unknown): value is GeminiGenerateContentAggregateState {
-  return isRecord(value) && Array.isArray(value.parts) && Array.isArray(value.groundingMetadata) && Array.isArray(value.citations);
+  return isRecord(value) && value.candidates instanceof Map;
 }
 
 function ensureAggregateState(payload: unknown): GeminiGenerateContentAggregateState {
@@ -43,8 +43,15 @@ function buildUsageMetadata(state: GeminiGenerateContentAggregateState): GeminiR
   return metadata;
 }
 
+// 同一候选可跨帧更新。只在输出时排列，避免为每个新增候选重复排序。
+function orderedCandidates(state: GeminiGenerateContentAggregateState) {
+  const candidates = [...state.candidates.values()];
+  if (candidates.length > 1) candidates.sort((left, right) => left.index - right.index);
+  return candidates;
+}
+
 function buildCandidates(state: GeminiGenerateContentAggregateState): GeminiRecord[] {
-  return state.candidates.map((candidate) => {
+  return orderedCandidates(state).map((candidate) => {
     const next: GeminiRecord = { ...candidate.metadata, index: candidate.index };
     if (candidate.finishReason) next.finishReason = candidate.finishReason;
     if (candidate.contentMetadata || candidate.parts.length > 0) {
@@ -56,56 +63,28 @@ function buildCandidates(state: GeminiGenerateContentAggregateState): GeminiReco
   });
 }
 
-function extractOrderedCandidateMetadata(
-  state: GeminiGenerateContentAggregateState,
-  key: 'groundingMetadata' | 'citationMetadata',
-): GeminiRecord[] {
-  if (state.candidates.length > 0) {
-    return state.candidates
-      .slice()
-      .sort((left, right) => left.index - right.index)
-      .map((candidate) => candidate[key])
-      .filter((item): item is GeminiRecord => isRecord(item))
-      .map((item) => cloneJsonValue(item));
-  }
-
-  const fallback = key === 'groundingMetadata' ? state.groundingMetadata : state.citations;
-  return fallback.map((item) => cloneJsonValue(item));
-}
-
-function extractOrderedThoughtSignatures(
-  state: GeminiGenerateContentAggregateState,
-): {
-  all: string[];
-  preferred: string | undefined;
-} {
-  const ordered = new Set<string>();
-  const preferredThoughts = new Set<string>();
-
-  const candidates = state.candidates.length > 0
-    ? state.candidates.slice().sort((left, right) => left.index - right.index)
-    : [{ index: 0, finishReason: state.finishReason, parts: state.parts }];
-
-  for (const candidate of candidates) {
+function collectCandidateMetadata(state: GeminiGenerateContentAggregateState, metadata: TransformerMetadata) {
+  const citations: GeminiRecord[] = [];
+  const grounding: GeminiRecord[] = [];
+  const signatures = new Set<string>();
+  let preferred: string | undefined;
+  for (const candidate of orderedCandidates(state)) {
+    if (candidate.citationMetadata) citations.push(cloneJsonValue(candidate.citationMetadata));
+    if (candidate.groundingMetadata) grounding.push(cloneJsonValue(candidate.groundingMetadata));
     for (const part of candidate.parts) {
-      if (!isRecord(part) || typeof part.thoughtSignature !== 'string' || !part.thoughtSignature.trim()) {
-        continue;
-      }
-      ordered.add(part.thoughtSignature);
-      if (part.thought === true) {
-        preferredThoughts.add(part.thoughtSignature);
-      }
+      const signature = part.thoughtSignature;
+      if (typeof signature !== 'string' || !signature.trim()) continue;
+      signatures.add(signature);
+      if (part.thought === true) preferred ??= signature;
     }
   }
-
-  const orderedList = [...ordered];
-  const preferred = [...preferredThoughts][0]
-    ?? (orderedList.length === 1 ? orderedList[0] : undefined);
-
-  return {
-    all: orderedList.length > 0 ? orderedList : [...state.thoughtSignatures],
-    preferred,
-  };
+  if (citations.length) metadata.citations = citations;
+  if (grounding.length) metadata.groundingMetadata = grounding;
+  if (signatures.size) {
+    const all = [...signatures];
+    if (preferred || all.length === 1) metadata.thoughtSignature = preferred ?? all[0];
+    metadata.thoughtSignatures = all;
+  }
 }
 
 function ensurePassthrough(metadata: TransformerMetadata): Record<string, unknown> {
@@ -158,7 +137,7 @@ export function serializeGeminiGenerateContentAggregateResponse(
   const response: GeminiRecord = { ...state.metadata };
   if (state.responseId) response.responseId = state.responseId;
   if (state.modelVersion) response.modelVersion = state.modelVersion;
-  if (state.candidates.length > 0) response.candidates = buildCandidates(state);
+  if (state.candidates.size > 0) response.candidates = buildCandidates(state);
 
   const usageMetadata = buildUsageMetadata(state);
   if (usageMetadata) {
@@ -172,18 +151,7 @@ export function extractGeminiGenerateContentTransformerMetadata(payload: unknown
   const state = ensureAggregateState(payload);
   const metadata = extractRequestSemantics(requestPayload);
 
-  const citations = extractOrderedCandidateMetadata(state, 'citationMetadata');
-  const groundingMetadata = extractOrderedCandidateMetadata(state, 'groundingMetadata');
-  const thoughtSignatures = extractOrderedThoughtSignatures(state);
-
-  if (citations.length > 0) metadata.citations = citations;
-  if (groundingMetadata.length > 0) metadata.groundingMetadata = groundingMetadata;
-  if (thoughtSignatures.all.length > 0) {
-    if (thoughtSignatures.preferred) {
-      metadata.thoughtSignature = thoughtSignatures.preferred;
-    }
-    metadata.thoughtSignatures = thoughtSignatures.all;
-  }
+  collectCandidateMetadata(state, metadata);
   const usageMetadata = buildUsageMetadata(state);
   if (usageMetadata) metadata.usageMetadata = usageMetadata;
 

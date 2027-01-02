@@ -532,6 +532,30 @@ describe('Gemini aggregate/outbound/usage', () => {
     ]);
   });
 
+  it('每个候选独立追加新引用，字段清空后可以再次收到相同的来源', () => {
+    const state = createGeminiGenerateContentAggregateState();
+    const source = { web: { uri: 'https://example.com/cats' } };
+    const extra = { web: { uri: 'https://example.com/dogs' } };
+    const first = { groundingChunks: [source, source] };
+    const incoming = { groundingChunks: [source, extra, extra] };
+    for (const groundingMetadata of [first, incoming]) {
+      applyGeminiGenerateContentAggregate(state, {
+        candidates: [{ index: 1, groundingMetadata }, { index: 0, groundingMetadata }],
+      });
+    }
+    applyGeminiGenerateContentAggregate(state, [
+      { candidates: [{ index: 0, groundingMetadata: { groundingChunks: null } }] },
+      { candidates: [{ index: 0, groundingMetadata: { groundingChunks: [extra] } }] },
+      { candidates: [{ index: 0, groundingMetadata: incoming }] },
+    ]);
+    expect(first.groundingChunks).toEqual([source, source]);
+    expect(incoming.groundingChunks).toEqual([source, extra, extra]);
+    expect(serializeGeminiGenerateContentAggregateResponse(state).candidates).toMatchObject([
+      { index: 0, groundingMetadata: { groundingChunks: [extra, source] } },
+      { index: 1, groundingMetadata: { groundingChunks: [source, source, extra] } },
+    ]);
+  });
+
   it('preserves multi-candidate tool thought signatures in serialized Gemini responses', () => {
     const state = createGeminiGenerateContentAggregateState();
     applyGeminiGenerateContentAggregate(state, [
