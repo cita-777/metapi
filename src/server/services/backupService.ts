@@ -64,6 +64,7 @@ type AccountRow = typeof schema.accounts.$inferSelect;
 type AccountTokenRow = typeof schema.accountTokens.$inferSelect;
 type TokenRouteRow = typeof schema.tokenRoutes.$inferSelect;
 type RouteChannelRow = typeof schema.routeChannels.$inferSelect;
+type PoolMemberRow = typeof schema.oauthRouteUnitMembers.$inferSelect;
 type RouteGroupSourceRow = typeof schema.routeGroupSources.$inferSelect;
 type SiteDisabledModelRow = typeof schema.siteDisabledModels.$inferSelect;
 type ModelAvailabilityRow = typeof schema.modelAvailability.$inferSelect;
@@ -78,29 +79,10 @@ type BackupSiteRow = SiteRow & { legacyPayloadProtocol?: string };
 type BackupAccountRow = Omit<AccountRow, 'balanceUsed' | 'lastCheckinAt' | 'lastBalanceRefresh'>
   & Partial<Pick<AccountRow, 'balanceUsed' | 'lastCheckinAt' | 'lastBalanceRefresh'>>;
 
-type BackupRouteChannelRow = Omit<RouteChannelRow,
-  'successCount'
-  | 'failCount'
-  | 'totalLatencyMs'
-  | 'totalCost'
-  | 'lastUsedAt'
-  | 'lastSelectedAt'
-  | 'lastFailAt'
-  | 'consecutiveFailCount'
-  | 'cooldownLevel'
-  | 'cooldownUntil'
-> & Partial<Pick<RouteChannelRow,
-  'successCount'
-  | 'failCount'
-  | 'totalLatencyMs'
-  | 'totalCost'
-  | 'lastUsedAt'
-  | 'lastSelectedAt'
-  | 'lastFailAt'
-  | 'consecutiveFailCount'
-  | 'cooldownLevel'
-  | 'cooldownUntil'
->>;
+// 旧备份可以携带运行数据。新备份只导出配置，普通通道和池成员遵循相同规则。
+type BackupRouteRow<T extends RouteRuntime> = Omit<T, keyof RouteRuntime> & Partial<RouteRuntime>;
+type BackupRouteChannelRow = BackupRouteRow<RouteChannelRow>;
+type BackupPoolMemberRow = BackupRouteRow<PoolMemberRow>;
 
 type BackupSiteDisabledModelRow = Pick<SiteDisabledModelRow, 'siteId' | 'modelName'>;
 type BackupManualModelRow = {
@@ -127,7 +109,7 @@ type BackupDownstreamApiKeyRow = Pick<DownstreamApiKeyRow,
 interface AccountsBackupSection {
   identityOperations?: Array<typeof schema.resourceIdentityOperations.$inferSelect>;
   oauthRouteUnits?: Array<typeof schema.oauthRouteUnits.$inferSelect>;
-  oauthRouteUnitMembers?: Array<typeof schema.oauthRouteUnitMembers.$inferSelect>;
+  oauthRouteUnitMembers?: BackupPoolMemberRow[];
   sites: BackupSiteRow[];
   siteApiEndpoints?: SiteApiEndpointRow[];
   accounts: BackupAccountRow[];
@@ -161,18 +143,23 @@ type AccountRuntimeSnapshot = {
   lastBalanceRefresh: string | null;
 };
 
-type RouteChannelRuntimeSnapshot = Pick<RouteChannelRow,
-  'successCount'
-  | 'failCount'
-  | 'totalLatencyMs'
-  | 'totalCost'
-  | 'lastUsedAt'
-  | 'lastSelectedAt'
-  | 'lastFailAt'
-  | 'consecutiveFailCount'
-  | 'cooldownLevel'
-  | 'cooldownUntil'
->;
+type RouteRuntime = ReturnType<typeof splitRouteRuntime>['runtime'];
+
+function splitRouteRuntime<T extends Partial<RouteChannelRow | PoolMemberRow>>(row: T) {
+  const {
+    successCount = 0, failCount = 0, totalLatencyMs = 0, totalCost = 0,
+    lastUsedAt = null, lastSelectedAt = null, lastFailAt = null,
+    consecutiveFailCount, cooldownLevel, cooldownUntil = null,
+    ...config
+  } = row;
+  return {
+    config,
+    runtime: {
+      successCount, failCount, totalLatencyMs, totalCost, lastUsedAt, lastSelectedAt, lastFailAt,
+      consecutiveFailCount: consecutiveFailCount ?? 0, cooldownLevel: cooldownLevel ?? 0, cooldownUntil,
+    },
+  };
+}
 
 type ProxyLogLinks = Pick<ProxyLogRow, 'accountId' | 'routeId' | 'channelId' | 'downstreamApiKeyId'>;
 
@@ -204,7 +191,8 @@ interface RuntimeIdentityKeys {
 
 interface RuntimeStateSnapshot {
   accountRuntimeByKey: Map<string, AccountRuntimeSnapshot>;
-  routeChannelRuntimeByKey: Map<string, RouteChannelRuntimeSnapshot>;
+  routeChannelRuntimeByKey: Map<string, RouteRuntime>;
+  poolRuntimeByAccount: Map<string, RouteRuntime>;
   siteAnnouncements: SiteAnnouncementSnapshot[];
   nonManualAvailability: ModelAvailabilitySnapshot[];
   tokenAvailability: TokenModelAvailabilitySnapshot[];
@@ -376,20 +364,23 @@ function buildAccountIdentityKey(input: {
   oauthProvider?: string | null;
   oauthAccountKey?: string | null;
   oauthProjectId?: string | null;
-}): string {
+}): string | undefined {
   const oauthProvider = asString(input.oauthProvider).toLowerCase();
   const oauthAccountKey = asString(input.oauthAccountKey);
   const oauthProjectId = asString(input.oauthProjectId);
+  const apiToken = asString(input.apiToken);
+  const accessToken = asString(input.accessToken);
   if (oauthProvider || oauthAccountKey || oauthProjectId) {
-    return `oauth::${input.siteKey}::${oauthProvider}::${oauthAccountKey}::${oauthProjectId}`;
+    // 旧数据可能只有提供方，没有上游账号标识。此时只有凭据相同才沿用运行记录。
+    if (!oauthAccountKey && !apiToken && !accessToken) return undefined;
+    return JSON.stringify(['oauth', input.siteKey, oauthProvider, oauthProjectId,
+      oauthAccountKey || [apiToken, accessToken]]);
   }
 
-  const apiToken = asString(input.apiToken);
   if (apiToken) {
     return `api::${input.siteKey}::${apiToken}`;
   }
 
-  const accessToken = asString(input.accessToken);
   if (accessToken) {
     return `session::${input.siteKey}::${accessToken}`;
   }
@@ -472,25 +463,16 @@ function buildImportedIndexes(section: AccountsBackupSection, siteKeyById: Map<n
 async function collectCurrentRuntimeStateSnapshot(
   database: typeof db, siteKeyById: Map<number, string>, accounts: AccountRow[], accountTokens: AccountTokenRow[],
 ): Promise<RuntimeStateSnapshot> {
-  const [
-    tokenRoutes,
-    routeChannels,
-    lastProxyLog,
-    checkinLogs,
-    siteAnnouncements,
-    modelAvailability,
-    tokenModelAvailability,
-    downstreamApiKeys,
-  ] = await Promise.all([
-    database.select().from(schema.tokenRoutes).all() as Promise<TokenRouteRow[]>,
-    database.select().from(schema.routeChannels).all() as Promise<RouteChannelRow[]>,
-    database.select({ id: max(schema.proxyLogs.id) }).from(schema.proxyLogs).get(),
-    database.select().from(schema.checkinLogs).all() as Promise<CheckinLogRow[]>,
-    database.select().from(schema.siteAnnouncements).all() as Promise<SiteAnnouncementRow[]>,
-    database.select().from(schema.modelAvailability).all() as Promise<ModelAvailabilityRow[]>,
-    database.select().from(schema.tokenModelAvailability).all() as Promise<TokenModelAvailabilityRow[]>,
-    database.select().from(schema.downstreamApiKeys).all() as Promise<DownstreamApiKeyRow[]>,
-  ]);
+  // 维护事务只持有一个连接，顺序读取以免在同一 PostgreSQL 客户端上并发查询。
+  const tokenRoutes: TokenRouteRow[] = await database.select().from(schema.tokenRoutes).all();
+  const routeChannels: RouteChannelRow[] = await database.select().from(schema.routeChannels).all();
+  const poolMembers: PoolMemberRow[] = await database.select().from(schema.oauthRouteUnitMembers).all();
+  const lastProxyLog = await database.select({ id: max(schema.proxyLogs.id) }).from(schema.proxyLogs).get();
+  const checkinLogs: CheckinLogRow[] = await database.select().from(schema.checkinLogs).all();
+  const siteAnnouncements: SiteAnnouncementRow[] = await database.select().from(schema.siteAnnouncements).all();
+  const modelAvailability: ModelAvailabilityRow[] = await database.select().from(schema.modelAvailability).all();
+  const tokenModelAvailability: TokenModelAvailabilityRow[] = await database.select().from(schema.tokenModelAvailability).all();
+  const downstreamApiKeys: DownstreamApiKeyRow[] = await database.select().from(schema.downstreamApiKeys).all();
 
   const { accountKeyById, tokenKeyById, routeKeyById, channelKeyById } = buildRuntimeIdentityKeys(
     { accounts, accountTokens, tokenRoutes, routeChannels }, siteKeyById,
@@ -506,22 +488,16 @@ async function collectCurrentRuntimeStateSnapshot(
     });
   }
 
-  const routeChannelRuntimeByKey = new Map<string, RouteChannelRuntimeSnapshot>();
+  const routeChannelRuntimeByKey = new Map<string, RouteRuntime>();
   for (const row of routeChannels) {
-    const channelKey = channelKeyById.get(row.id);
-    if (!channelKey) continue;
-    routeChannelRuntimeByKey.set(channelKey, {
-      successCount: row.successCount,
-      failCount: row.failCount,
-      totalLatencyMs: row.totalLatencyMs,
-      totalCost: row.totalCost,
-      lastUsedAt: row.lastUsedAt ?? null,
-      lastSelectedAt: row.lastSelectedAt ?? null,
-      lastFailAt: row.lastFailAt ?? null,
-      consecutiveFailCount: row.consecutiveFailCount,
-      cooldownLevel: row.cooldownLevel,
-      cooldownUntil: row.cooldownUntil ?? null,
-    });
+    const key = channelKeyById.get(row.id);
+    if (key) routeChannelRuntimeByKey.set(key, splitRouteRuntime(row).runtime);
+  }
+  // 一个账号至多属于一个 OAuth 池。备份的池、成员与账号 ID 均可能与本机不同。
+  const poolRuntimeByAccount = new Map<string, RouteRuntime>();
+  for (const row of poolMembers) {
+    const key = accountKeyById.get(row.accountId);
+    if (key) poolRuntimeByAccount.set(key, splitRouteRuntime(row).runtime);
   }
 
   const downstreamKeyById = new Map<number, string>();
@@ -542,6 +518,7 @@ async function collectCurrentRuntimeStateSnapshot(
   return {
     accountRuntimeByKey,
     routeChannelRuntimeByKey,
+    poolRuntimeByAccount,
     siteAnnouncements: siteAnnouncements.map((row) => ({
       ...row,
       siteKey: siteKeyById.get(row.siteId) || null,
@@ -1291,28 +1268,17 @@ async function readAccountsSection(tx: typeof db): Promise<AccountsBackupSection
     .orderBy(asc(schema.downstreamApiKeys.id)).all();
   const identityOperations = await tx.select().from(schema.resourceIdentityOperations).all();
   const oauthRouteUnits = await tx.select().from(schema.oauthRouteUnits).all();
-  const oauthRouteUnitMembers = await tx.select().from(schema.oauthRouteUnitMembers).all();
+  const oauthRouteUnitMembers: PoolMemberRow[] = await tx.select().from(schema.oauthRouteUnitMembers).all();
 
   return {
-    identityOperations, oauthRouteUnits, oauthRouteUnitMembers,
+    identityOperations, oauthRouteUnits,
+    oauthRouteUnitMembers: oauthRouteUnitMembers.map(row => splitRouteRuntime(row).config),
     sites,
     siteApiEndpoints,
     accounts: accounts.map(({ balanceUsed: _balanceUsed, lastCheckinAt: _lastCheckinAt, lastBalanceRefresh: _lastBalanceRefresh, ...row }) => row),
     accountTokens,
     tokenRoutes,
-    routeChannels: routeChannels.map(({
-      successCount: _successCount,
-      failCount: _failCount,
-      totalLatencyMs: _totalLatencyMs,
-      totalCost: _totalCost,
-      lastUsedAt: _lastUsedAt,
-      lastSelectedAt: _lastSelectedAt,
-      lastFailAt: _lastFailAt,
-      consecutiveFailCount: _consecutiveFailCount,
-      cooldownLevel: _cooldownLevel,
-      cooldownUntil: _cooldownUntil,
-      ...row
-    }) => row),
+    routeChannels: routeChannels.map(row => splitRouteRuntime(row).config),
     routeGroupSources,
     siteDisabledModels: siteDisabledModels.map((row) => ({
       siteId: row.siteId,
@@ -1410,7 +1376,7 @@ function coerceAccountsSection(input: unknown): AccountsBackupSection | null {
   const extraSections = {
     identityOperations: Array.isArray(input.identityOperations) ? input.identityOperations as Array<typeof schema.resourceIdentityOperations.$inferSelect> : undefined,
     oauthRouteUnits: Array.isArray(input.oauthRouteUnits) ? input.oauthRouteUnits as Array<typeof schema.oauthRouteUnits.$inferSelect> : undefined,
-    oauthRouteUnitMembers: Array.isArray(input.oauthRouteUnitMembers) ? input.oauthRouteUnitMembers as Array<typeof schema.oauthRouteUnitMembers.$inferSelect> : undefined,
+    oauthRouteUnitMembers: Array.isArray(input.oauthRouteUnitMembers) ? input.oauthRouteUnitMembers as BackupPoolMemberRow[] : undefined,
   };
   return {
     ...extraSections,
@@ -1499,6 +1465,41 @@ function detectImportMetadata(data: RawBackupData): {
     summary: allApiHubV2.summary,
     warnings: allApiHubV2.warnings.length > 0 ? allApiHubV2.warnings : undefined,
   };
+}
+
+async function restoreChannels(
+  tx: typeof db,
+  section: AccountsBackupSection,
+  indexes: ReturnType<typeof buildImportedIndexes>,
+  local: RuntimeStateSnapshot,
+) {
+  for (const row of section.oauthRouteUnits ?? []) await tx.insert(schema.oauthRouteUnits).values(row).run();
+  for (const row of section.oauthRouteUnitMembers ?? []) {
+    const key = indexes.accountKeyById.get(row.accountId);
+    const current = key ? local.poolRuntimeByAccount.get(key) : undefined;
+    const { config, runtime } = splitRouteRuntime(row);
+    await tx.insert(schema.oauthRouteUnitMembers).values({ ...config, ...(current ?? runtime) }).run();
+  }
+
+  for (const row of section.routeChannels) {
+    const key = indexes.channelKeyById.get(row.id);
+    const current = key ? local.routeChannelRuntimeByKey.get(key) : undefined;
+    // 已清除的冷却也是有效状态。按整条记录选择来源，不用备份覆盖本机的 null。
+    await tx.insert(schema.routeChannels).values({
+      id: row.id,
+      routeId: row.routeId,
+      accountId: row.accountId,
+      tokenId: row.tokenId,
+      oauthRouteUnitId: section.oauthRouteUnits ? row.oauthRouteUnitId ?? null : null,
+      sortOrder: row.sortOrder ?? 0,
+      sourceModel: row.sourceModel ?? null,
+      priority: row.priority,
+      weight: row.weight,
+      enabled: row.enabled,
+      manualOverride: row.manualOverride,
+      ...(current ?? splitRouteRuntime(row).runtime),
+    }).run();
+  }
 }
 
 async function importAccountsSection(section: AccountsBackupSection): Promise<void> {
@@ -1615,8 +1616,8 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         isPinned: row.isPinned ?? false,
         sortOrder: row.sortOrder ?? 0,
         checkinEnabled: row.checkinEnabled,
-        lastCheckinAt: runtimeAccount?.lastCheckinAt ?? row.lastCheckinAt,
-        lastBalanceRefresh: runtimeAccount?.lastBalanceRefresh ?? row.lastBalanceRefresh,
+        lastCheckinAt: runtimeAccount ? runtimeAccount.lastCheckinAt : row.lastCheckinAt,
+        lastBalanceRefresh: runtimeAccount ? runtimeAccount.lastBalanceRefresh : row.lastBalanceRefresh,
         extraConfig: row.extraConfig,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
@@ -1678,37 +1679,8 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
       }).run();
     }
 
-    for (const row of section.oauthRouteUnits ?? []) await tx.insert(schema.oauthRouteUnits).values(row).run();
-    for (const row of section.oauthRouteUnitMembers ?? []) await tx.insert(schema.oauthRouteUnitMembers).values(row).run();
+    await restoreChannels(tx, section, importedIndexes, runtimeState);
     for (const row of section.identityOperations ?? []) await tx.insert(schema.resourceIdentityOperations).values(row).run();
-
-    for (const row of section.routeChannels) {
-      const channelKey = importedIndexes.channelKeyById.get(row.id);
-      const runtimeChannel = channelKey ? runtimeState.routeChannelRuntimeByKey.get(channelKey) : undefined;
-      await tx.insert(schema.routeChannels).values({
-        id: row.id,
-        routeId: row.routeId,
-        accountId: row.accountId,
-        tokenId: row.tokenId,
-        oauthRouteUnitId: section.oauthRouteUnits ? row.oauthRouteUnitId ?? null : null,
-        sortOrder: row.sortOrder ?? 0,
-        sourceModel: row.sourceModel ?? null,
-        priority: row.priority,
-        weight: row.weight,
-        enabled: row.enabled,
-        manualOverride: row.manualOverride,
-        successCount: runtimeChannel?.successCount ?? row.successCount,
-        failCount: runtimeChannel?.failCount ?? row.failCount,
-        totalLatencyMs: runtimeChannel?.totalLatencyMs ?? row.totalLatencyMs,
-        totalCost: runtimeChannel?.totalCost ?? row.totalCost,
-        lastUsedAt: runtimeChannel?.lastUsedAt ?? row.lastUsedAt,
-        lastSelectedAt: runtimeChannel?.lastSelectedAt ?? row.lastSelectedAt ?? null,
-        lastFailAt: runtimeChannel?.lastFailAt ?? row.lastFailAt,
-        consecutiveFailCount: runtimeChannel?.consecutiveFailCount ?? row.consecutiveFailCount ?? 0,
-        cooldownLevel: runtimeChannel?.cooldownLevel ?? row.cooldownLevel ?? 0,
-        cooldownUntil: runtimeChannel?.cooldownUntil ?? row.cooldownUntil,
-      }).run();
-    }
 
     if (shouldReplaceSiteDisabledModels) {
       for (const row of section.siteDisabledModels || []) {
@@ -1822,7 +1794,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
           siteWeightMultipliers: row.siteWeightMultipliers ?? null,
           excludedSiteIds: row.excludedSiteIds ?? null,
           excludedCredentialRefs: row.excludedCredentialRefs ?? null,
-          lastUsedAt: runtimeDownstream?.lastUsedAt ?? row.lastUsedAt ?? null,
+          lastUsedAt: runtimeDownstream ? runtimeDownstream.lastUsedAt : row.lastUsedAt ?? null,
         }).run();
         const downstreamApiKeyId = existingId ?? requireInsertedRowId(
           insertedKey,

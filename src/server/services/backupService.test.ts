@@ -241,6 +241,42 @@ describe('backupService', () => {
     }
   });
 
+  it('恢复 OAuth 池配置时按成员身份保留本机统计，不重新启用已经清除的冷却', async () => {
+    const { clearRouteCooldown } = await import('./routeCooldownService.js');
+    const stale = { successCount: 3, failCount: 4, cooldownUntil: '2099-01-01T00:00:00.000Z' };
+    await db.insert(schema.sites).values({ id: 1, name: 'pool', platform: 'codex', url: origin }).run();
+    await db.insert(schema.accounts).values([1, 2].map(id => ({
+      id, siteId: 1, accessToken: 'session-' + id, oauthProvider: 'codex', oauthAccountKey: 'user-' + id,
+    }))).run();
+    await db.insert(schema.oauthRouteUnits).values({ id: 7, name: 'pool', siteId: 1, provider: 'codex' }).run();
+    await db.insert(schema.oauthRouteUnitMembers).values([1, 2].map(id => ({
+      ...stale, id, unitId: 7, accountId: id, sortOrder: id,
+    }))).run();
+    await db.insert(schema.tokenRoutes).values({ id: 1, modelPattern: 'fixture' }).run();
+    await db.insert(schema.routeChannels).values({ ...stale, id: 1, routeId: 1, accountId: 1, oauthRouteUnitId: 7 }).run();
+    const backup = await backupService.exportBackup('accounts');
+    assert('accounts' in backup);
+    const { accounts, routeChannels, oauthRouteUnitMembers } = backup.accounts;
+    assert(oauthRouteUnitMembers);
+    expect(oauthRouteUnitMembers[0]).not.toHaveProperty('cooldownUntil');
+    expect(oauthRouteUnitMembers[0]).not.toHaveProperty('successCount');
+
+    await clearRouteCooldown(1);
+    await db.update(schema.oauthRouteUnitMembers).set({ successCount: 11, totalCost: 5 })
+      .where(eq(schema.oauthRouteUnitMembers.accountId, 2)).run();
+    // 旧版文件带有过期运行状态，另一台机器上的账号 ID 也可能不同。
+    for (const row of [...oauthRouteUnitMembers, ...routeChannels]) Object.assign(row, stale);
+    for (const account of accounts) account.id = 3 - account.id;
+    for (const row of [...oauthRouteUnitMembers, ...routeChannels]) row.accountId = 3 - row.accountId;
+    await backupService.importBackup(backup);
+    expect(await db.select().from(schema.oauthRouteUnitMembers).orderBy(asc(schema.oauthRouteUnitMembers.sortOrder)).all())
+      .toMatchObject([
+        { accountId: 2, successCount: 3, failCount: 0, cooldownUntil: null },
+        { accountId: 1, successCount: 11, totalCost: 5, failCount: 0, cooldownUntil: null },
+      ]);
+    expect(await db.select().from(schema.routeChannels).get()).toMatchObject({ accountId: 2, failCount: 0, cooldownUntil: null });
+  });
+
   it('旧备份按账号恢复缺失的 OAuth 路由单元时，管理回执提示重建且不回传备份内容', async () => {
     const { importAdminBackup } = await import('./adminBackupService.js');
     const result = await importAdminBackup({ data: { timestamp: Date.now(), accounts: {
@@ -252,6 +288,35 @@ describe('backupService', () => {
     expect(await db.select().from(schema.routeChannels).all()).toMatchObject([{ accountId: 1, oauthRouteUnitId: null }]);
     expect(result).toMatchObject({ allImported: true, warningCount: 1, warningCodes: ['recreateOauthRouteUnits'] });
     expect(JSON.stringify(result)).not.toContain('private-backup-value');
+  });
+
+  it('OAuth 缺少账号标识时，仅凭相同站点和提供方不能继承另一成员的冷却', async () => {
+    await db.insert(schema.sites).values({ id: 1, name: 'pool', platform: 'codex', url: origin }).run();
+    await db.insert(schema.accounts).values({ id: 1, siteId: 1, accessToken: 'first', oauthProvider: 'codex' }).run();
+    await db.insert(schema.oauthRouteUnits).values({ id: 7, name: 'pool', siteId: 1, provider: 'codex' }).run();
+    const cooldownUntil = '2099-01-01T00:00:00.000Z';
+    await db.insert(schema.oauthRouteUnitMembers).values({ unitId: 7, accountId: 1, cooldownUntil }).run();
+    const backup = await backupService.exportBackup('accounts');
+    assert('accounts' in backup);
+    await backupService.importBackup(backup);
+    expect((await db.select().from(schema.oauthRouteUnitMembers).get())?.cooldownUntil).toBe(cooldownUntil);
+    backup.accounts.accounts[0].accessToken = 'second';
+    await backupService.importBackup(backup);
+    expect((await db.select().from(schema.oauthRouteUnitMembers).get())?.cooldownUntil).toBeNull();
+  });
+
+  it('导入带时间戳的旧备份不会给本机未使用的账号和密钥补上活动记录', async () => {
+    await db.insert(schema.sites).values({ ...native, id: 1, name: 'site' }).run();
+    await db.insert(schema.accounts).values({ id: 1, siteId: 1, accessToken: 'fixture' }).run();
+    await db.insert(schema.downstreamApiKeys).values({ name: 'fixture', key: 'fixture' }).run();
+    const backup = await backupService.exportBackup('accounts');
+    assert('accounts' in backup && backup.accounts.downstreamApiKeys);
+    const stale = '2025-01-01T12:00:00.000Z';
+    Object.assign(backup.accounts.accounts[0], { lastCheckinAt: stale, lastBalanceRefresh: stale });
+    backup.accounts.downstreamApiKeys[0].lastUsedAt = stale;
+    await backupService.importBackup(backup);
+    expect(await db.select().from(schema.accounts).get()).toMatchObject({ lastCheckinAt: null, lastBalanceRefresh: null });
+    expect(await db.select().from(schema.downstreamApiKeys).get()).toMatchObject({ lastUsedAt: null });
   });
 
   it('账号和路由互换 ID 时，跨页日志只更换归属，保留原始用量和未知值', async () => {
