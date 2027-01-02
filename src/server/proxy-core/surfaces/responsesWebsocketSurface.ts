@@ -40,7 +40,7 @@ import { resolveChannelProxyUrl } from '../../services/siteProxy.js';
 import { hasLocalResponsesFile } from '../../services/proxyInputFileResolver.js';
 import { config } from '../../config.js';
 import { awaitRequestOperation, createLogicalRequestLifecycle, getCurrentRequestLifecycle, LogicalRequestError, runWithLogicalRequest, throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
-import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
+import { captureProxyUsage } from '../../services/proxyUsageParser.js';
 import { detectDownstreamClientContext } from '../downstreamClientContext.js';
 import { runProxyBestEffort, writeSurfaceProxyLog } from '../proxyAccounting.js';
 import { recordMeteredSurfaceOutcome, writeNoChannelProxyLog } from './sharedSurface.js';
@@ -403,8 +403,7 @@ async function forwardCodexWebsocketTurn(input: {
   const output = createOutputCollector();
   const startedAt = Date.now();
   let firstByteLatencyMs: number | null = null;
-  let parsedUsage = parseProxyUsage(null);
-  let upstreamUsagePresent = false;
+  let metering = captureProxyUsage();
   let upstreamPath: string | null = null;
   let failure: string | undefined;
   let httpStatus = 200;
@@ -413,10 +412,7 @@ async function forwardCodexWebsocketTurn(input: {
   let continuationError: PreviousResponseNotFoundError | undefined;
 
   function captureUsage(event: Record<string, unknown>) {
-    if (hasProxyUsagePayload(event)) {
-      upstreamUsagePresent = true;
-      parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(event));
-    }
+    metering = captureProxyUsage(event, metering);
   }
 
   async function forward(event: Record<string, unknown>, text?: string) {
@@ -491,7 +487,7 @@ async function forwardCodexWebsocketTurn(input: {
         }
         // 已提交但连接中断，或失败事件已携带用量时，不能换地址重新派发。
         const preventReplay = runtimeError.outputStarted || (submitted && (!runtimeError.events.length
-          || runtimeError.events.some((event) => hasProxyUsagePayload(event))));
+          || runtimeError.events.some((event) => captureProxyUsage(event).upstreamUsagePresent)));
         throw new SiteApiEndpointRequestError(runtimeError.message, {
           status: runtimeError.status ?? (submitted ? 502 : undefined), cause: runtimeError, preventReplay,
         });
@@ -539,7 +535,7 @@ async function forwardCodexWebsocketTurn(input: {
         clientContext: detectDownstreamClientContext({ downstreamPath: '/v1/responses', headers: downstreamHeaders, body: input.body }),
         failure, httpStatus, isStream: true, firstByteLatencyMs,
         requestStartedAtMs: startedAt, latencyMs: Date.now() - startedAt, retryCount: 0,
-        parsedUsage, upstreamUsagePresent, upstreamHeaders: null,
+        ...metering, upstreamHeaders: null,
         recordDownstreamCost: async (cost) => {
           if (downstreamKeyId !== null) await recordManagedKeyCostUsage(downstreamKeyId, cost);
         },

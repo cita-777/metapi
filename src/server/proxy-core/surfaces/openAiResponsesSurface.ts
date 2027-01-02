@@ -20,7 +20,7 @@ import {
 } from './conversationFailure.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '../../config.js';
-import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
+import { captureProxyUsage, type ParsedProxyUsage } from '../../services/proxyUsageParser.js';
 import { openAiResponsesTransformer } from '../../transformers/openai/responses/index.js';
 import { applyResponsesStorePolicy } from '../../transformers/openai/responses/codexCompatibility.js';
 import {
@@ -186,7 +186,7 @@ function shouldRefreshOauthResponsesRequest(input: {
   return /\b(invalid_token|expired_token|expired|invalid|unauthorized|account mismatch|authentication)\b/i.test(combined);
 }
 
-type UsageSummary = ReturnType<typeof parseProxyUsage>;
+type UsageSummary = ParsedProxyUsage;
 
 export async function handleOpenAiResponsesSurfaceRequest(
   request: FastifyRequest,
@@ -786,13 +786,12 @@ export async function handleOpenAiResponsesSurfaceRequest(
             reply.raw.setHeader('X-Accel-Buffering', 'no');
           };
 
-          let parsedUsage = parseProxyUsage(null);
-          let upstreamUsagePresent = false;
+          let metering = captureProxyUsage();
           const recordStreamFailure = (message: string | null, latencyMs: number, runtimeFailureStatus?: number) => {
             const affectsChannelHealth = !websocketFallback?.previousResponseNotFound;
             if (affectsChannelHealth) clearSurfaceStickyChannel({ stickySessionKey, selected });
             return failureToolkit.recordStreamFailure({
-              ...failureContext, parsedUsage, upstreamUsagePresent, latencyMs, runtimeFailureStatus,
+              ...failureContext, ...metering, latencyMs, runtimeFailureStatus,
               errorMessage: message, affectsChannelHealth, downstreamEnded: reply.raw.writableEnded,
             });
           };
@@ -819,7 +818,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
             modelName,
             successfulUpstreamPath,
             expectedChoices,
-            getUsage: () => upstreamUsagePresent ? parsedUsage : { ...parsedUsage, upstreamUsagePresent },
+            getUsage: () => metering.upstreamUsagePresent ? metering.parsedUsage : { ...metering.parsedUsage, upstreamUsagePresent: false },
             onParsedPayload: (payload) => {
               if (payload && typeof payload === 'object') {
                 trackResponseId(payload);
@@ -827,8 +826,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
                   initialTerminal = payload.type === 'response.completed' || payload.type === 'response.incomplete';
                 }
                 sawUpstreamPayload = true;
-                upstreamUsagePresent = upstreamUsagePresent || hasProxyUsagePayload(payload);
-                parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(payload));
+                metering = captureProxyUsage(payload, metering);
               }
             },
             writeLines,
@@ -857,10 +855,10 @@ export async function handleOpenAiResponsesSurfaceRequest(
 	              }
 
 	              await finalizeStreamSuccess(
-                  parsedUsage,
+                  metering.parsedUsage,
                   latency,
-                  debugTrace?.options.captureStreamChunks ? rawText : { stream: true, usage: parsedUsage },
-                  upstreamUsagePresent,
+                  debugTrace?.options.captureStreamChunks ? rawText : { stream: true, usage: metering.parsedUsage },
+                  metering.upstreamUsagePresent,
                 );
 	              bindSurfaceStickyChannel({
 	                stickySessionKey,
@@ -875,16 +873,15 @@ export async function handleOpenAiResponsesSurfaceRequest(
               upstreamData = rawText;
             }
             trackResponseId(upstreamData);
-            parsedUsage = parseProxyUsage(upstreamData);
-            upstreamUsagePresent = upstreamUsagePresent || hasProxyUsagePayload(upstreamData);
+            metering = captureProxyUsage(upstreamData, metering);
             const latency = Date.now() - startTime;
             if (websocketFallback?.previousResponseNotFound) {
-              return rejectMeteredContinuation(parsedUsage, upstreamUsagePresent, latency);
+              return rejectMeteredContinuation(metering.parsedUsage, metering.upstreamUsagePresent, latency);
             }
-            const failure = detectProxyFailure({ rawText, usage: parsedUsage });
+            const failure = detectProxyFailure({ rawText, usage: metering.parsedUsage });
             if (failure) {
               const result = await handleDetectedConversationFailure({
-                ...failureContext, failure, latencyMs: latency, parsedUsage, upstreamUsagePresent,
+                ...failureContext, failure, latencyMs: latency, ...metering,
                 failureToolkit, stickySessionKey, forcedChannelId,
               });
               if (result.retry) {
@@ -910,10 +907,10 @@ export async function handleOpenAiResponsesSurfaceRequest(
 	            }
 
 	            await finalizeStreamSuccess(
-                parsedUsage,
+                metering.parsedUsage,
                 latency,
                 debugTrace?.options.captureStreamChunks ? rawText : upstreamData,
-                upstreamUsagePresent,
+                metering.upstreamUsagePresent,
               );
 	            bindSurfaceStickyChannel({
 	              stickySessionKey,
@@ -949,10 +946,10 @@ export async function handleOpenAiResponsesSurfaceRequest(
 	          // handled in-band by the proxy stream session.
 
 	          await finalizeStreamSuccess(
-              parsedUsage,
+              metering.parsedUsage,
               latency,
-              debugTrace?.options.captureStreamChunks ? rawText : { stream: true, usage: parsedUsage },
-              upstreamUsagePresent,
+              debugTrace?.options.captureStreamChunks ? rawText : { stream: true, usage: metering.parsedUsage },
+              metering.upstreamUsagePresent,
             );
 	          bindSurfaceStickyChannel({
 	            stickySessionKey,
@@ -966,8 +963,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
         });
         trackResponseId(upstreamData);
         const latency = Date.now() - startTime;
-        const parsedUsage = collected?.parsedUsage ?? parseProxyUsage(upstreamData);
-        const upstreamUsagePresent = collected?.upstreamUsagePresent ?? hasProxyUsagePayload(upstreamData);
+        const { parsedUsage, upstreamUsagePresent } = collected ?? captureProxyUsage(upstreamData);
         if (websocketFallback?.previousResponseNotFound) {
           return rejectMeteredContinuation(parsedUsage, upstreamUsagePresent, latency);
         }

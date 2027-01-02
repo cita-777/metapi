@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  hasProxyUsagePayload,
+  captureProxyUsage,
   mergeProxyUsage,
   parseProxyUsage,
   pullSseDataEvents,
@@ -26,7 +26,7 @@ describe('proxyUsageParser', () => {
     const mixed = { usage: { prompt_tokens: 2, completion_tokens: [999], cache_read_input_tokens: true } };
     expect(readDirectUsage(mixed)).toMatchObject({ totalTokens: 2, cacheReadTokens: 0 });
     expect(parseProxyUsage(mixed)).toEqual(readDirectUsage(mixed));
-    expect(hasProxyUsagePayload({ usage: { completion_tokens: [999] } })).toBe(false);
+    expect(captureProxyUsage({ usage: { completion_tokens: [999] } }).upstreamUsagePresent).toBe(false);
   });
 
   it('嵌套回执只报缓存时保留账单匹配信息，不凭空增加普通计费量', () => {
@@ -87,7 +87,7 @@ describe('proxyUsageParser', () => {
     [{ thoughtsTokenCount: 0, thoughts_token_count: 4, cachedContentTokenCount: 0 }, 0, 0, 0, 0],
   ] as const)('Gemini 只采用实报分项 %j', (usageMetadata, promptTokens, completionTokens, totalTokens, read) => {
     const payload = { usageMetadata };
-    expect(hasProxyUsagePayload(payload)).toBe(true);
+    expect(captureProxyUsage(payload).upstreamUsagePresent).toBe(true);
     const usage = parseProxyUsage(payload);
     expect(usage).toMatchObject({
       promptTokens, completionTokens, totalTokens, cacheReadTokens: read ?? 0,
@@ -128,12 +128,12 @@ describe('proxyUsageParser', () => {
 
   it('Gemini 缺失与明确上报零分开处理，不从候选的工具参数取用量', () => {
     for (const key of ['thoughts_token_count', 'cached_content_token_count', 'tool_use_prompt_token_count']) {
-      expect(hasProxyUsagePayload({ response: { usage_metadata: { [key]: 0 } } })).toBe(true);
-      expect(hasProxyUsagePayload({ usage_metadata: { [key]: null } })).toBe(false);
+      expect(captureProxyUsage({ response: { usage_metadata: { [key]: 0 } } }).upstreamUsagePresent).toBe(true);
+      expect(captureProxyUsage({ usage_metadata: { [key]: null } }).upstreamUsagePresent).toBe(false);
     }
     const args = { usageMetadata: { thoughtsTokenCount: 100, candidatesTokenCount: 100 } };
     const payload = { candidates: [{ content: { parts: [{ functionCall: { args } }] } }] };
-    expect(hasProxyUsagePayload(payload)).toBe(false);
+    expect(captureProxyUsage(payload).upstreamUsagePresent).toBe(false);
     expect(parseProxyUsage({ ...payload, usageMetadata: { thoughtsTokenCount: 3 } }).completionTokens).toBe(3);
   });
 
@@ -173,12 +173,40 @@ describe('proxyUsageParser', () => {
     });
   });
 
+  it('正文、工具参数和重排文档不能补报或覆盖回执，包括明确为零的回执', () => {
+    const extra = { usage: { total_tokens: 999 } };
+    for (const body of [
+      { choices: [{ message: { metadata: extra } }] },
+      { type: 'response.output_item.added', item: { arguments: extra } },
+      { type: 'content_block_start', content_block: { type: 'tool_use', input: extra } },
+      { results: [{ document: extra }] },
+    ]) {
+      expect(captureProxyUsage(body).upstreamUsagePresent).toBe(false);
+      const zero = { ...body, usage: { total_tokens: 0 } };
+      expect(captureProxyUsage(zero).upstreamUsagePresent).toBe(true);
+      expect(parseProxyUsage(zero).totalTokens).toBe(0);
+    }
+    const message = { usage: { input_tokens: 3 }, content: [{ type: 'tool_use', input: extra }] };
+    expect(parseProxyUsage({ type: 'message_start', message }).totalTokens).toBe(3);
+  });
+
+  it('按协议识别内层回执，长输出不会把后面的回执挤掉', () => {
+    const usage = { total_tokens: 4 };
+    const outer = { usage: { total_tokens: 999 } };
+    expect(parseProxyUsage({ type: 'response.completed', ...outer, response: { usage } }).totalTokens).toBe(4);
+    expect(parseProxyUsage({ type: 'message_start', ...outer, message: { usage } }).totalTokens).toBe(4);
+    const output = Array.from({ length: 300 }, (_, index) => ({ index }));
+    expect(parseProxyUsage({ response: { output, data: { result: { usage } } } }).totalTokens).toBe(4);
+    expect(parseProxyUsage({ results: [{ document: outer }], meta: { billed_units: { input_tokens: 4 } } }).totalTokens).toBe(4);
+  });
+
   it('falls back to usage detail objects when aggregate fields are absent', () => {
     const usage = parseProxyUsage({
       usage: {
         prompt_tokens_details: {
           text_tokens: 7,
           cached_tokens: 3,
+          duration_ms: 999,
         },
         completion_tokens_details: {
           reasoning_tokens: 20,
@@ -196,6 +224,19 @@ describe('proxyUsageParser', () => {
       reportedCache: { read: 3 },
       promptTokensIncludeCache: true,
     });
+  });
+
+  it('明细中的耗时和倍率不是用量，缓存写入明细不额外增加输入', () => {
+    expect(readDirectUsage({ usage: { completion_tokens_details: { duration_ms: 999 } } })).toBeNull();
+    expect(readDirectUsage({ usage: { cache_creation: { multiplier: 2 } } })).toBeNull();
+    const input_tokens_details = { cached_tokens: 3, cache_write_tokens: 4 };
+    const usage = { input_tokens: 12, output_tokens: 2, input_tokens_details };
+    expect(readDirectUsage({ usage })).toMatchObject({
+      totalTokens: 14, cacheReadTokens: 3, cacheCreationTokens: 4, promptTokensIncludeCache: true,
+      reportedCache: { read: 3, creation: 4 },
+    });
+    expect(readDirectUsage({ usage: { input_tokens_details: { cache_write_tokens: 0 } } })?.reportedCache)
+      .toEqual({ creation: 0, includedInPrompt: true });
   });
 
   it('parses anthropic cache usage fields without treating input tokens as cache-inclusive', () => {
@@ -292,27 +333,27 @@ describe('proxyUsageParser', () => {
   });
 
   it('does not treat null placeholders as explicit upstream usage', () => {
-    expect(hasProxyUsagePayload({
+    expect(captureProxyUsage({
       usage: {
         total_tokens: null,
         cache_creation: {},
       },
-    })).toBe(false);
+    }).upstreamUsagePresent).toBe(false);
   });
 
   it('treats explicit zero usage values as upstream usage', () => {
-    expect(hasProxyUsagePayload({
+    expect(captureProxyUsage({
       usage: {
         total_tokens: 0,
       },
-    })).toBe(true);
-    expect(hasProxyUsagePayload({
+    }).upstreamUsagePresent).toBe(true);
+    expect(captureProxyUsage({
       usage: {
         prompt_tokens_details: {
           cached_tokens: 0,
         },
       },
-    })).toBe(true);
+    }).upstreamUsagePresent).toBe(true);
   });
 
   it('单 CR、跨块 CRLF 与空行共存时完整提取计量事件', () => {

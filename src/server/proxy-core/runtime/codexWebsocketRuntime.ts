@@ -2,7 +2,7 @@ import { on } from 'node:events';
 import { errorMessage } from '../../shared/errors.js';
 import { asTrimmedString, isRecord, parseJsonSafe } from '../../shared/values.js';
 import { asFiniteNumber } from '../../shared/numbers.js';
-import { hasProxyUsagePayload } from '../../services/proxyUsageParser.js';
+import { captureProxyUsage } from '../../services/proxyUsageParser.js';
 import type { IncomingMessage } from 'node:http';
 import WebSocket from 'ws';
 import { awaitRequestOperation, combineRequestSignal } from '../logicalRequestLifecycle.js';
@@ -358,7 +358,7 @@ async function sendSessionRequest(
       }
 
       clearCodexSessionResponseId(session.sessionId, asTrimmedString(currentBody.previous_response_id));
-      if (previousResponseRecoveryTried || error.outputStarted || hasProxyUsagePayload(error.payload)) throw error;
+      if (previousResponseRecoveryTried || error.outputStarted || captureProxyUsage(error.payload).upstreamUsagePresent) throw error;
       const fullInput = responsesRecoveryInput(currentBody, continuation?.turn, input.body);
       const retry = fullInput && continuation ? continuation.rebuild(fullInput) : currentBody;
       currentBody = stripResponsesPreviousResponseId(retry).body;

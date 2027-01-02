@@ -1,7 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '../../config.js';
 import { getProxyAuthContext } from '../../middleware/auth.js';
-import { hasProxyUsagePayload, parseProxyUsage } from '../../services/proxyUsageParser.js';
+import { captureProxyUsage } from '../../services/proxyUsageParser.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
 import {
   SurfaceEndpointError,
@@ -126,13 +126,11 @@ export async function handleRerankSurfaceRequest(
         // 上游可能返回非 JSON 文本，保持原始响应，避免把成功响应误判为协议失败。
       }
       const latency = Date.now() - startTime;
-      const parsedUsage = parseProxyUsage(data);
       await recordSurfaceSuccess({
         selected,
         requestedModel,
         modelName: upstreamModel,
-        parsedUsage,
-        upstreamUsagePresent: hasProxyUsagePayload(data),
+        ...captureProxyUsage(data),
         requestStartedAtMs: startTime,
         latencyMs: latency,
         retryCount,

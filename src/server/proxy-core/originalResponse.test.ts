@@ -128,10 +128,10 @@ it('Gemini 数组按字节切分，末帧下调输入时保留此前的思考、
   });
 });
 
-it('Responses 使用终止事件的用量，忽略非终止事件同名字段', () => {
+it('Responses 只用终止事件的回执，忽略非终止事件和回执内部的同名字段', () => {
   const observer = createOriginalStreamObserver('responses');
   observer.push(Buffer.from('data: {"type":"response.created","response":{"usage":{"input_tokens":80}}}\r\n\r\n'
-    + 'data: {"type":"response.completed","response":{"usage":{"input_tokens":3,"output_tokens":1}}}\r\n\r\n'
+    + 'data: {"type":"response.completed","response":{"usage":{"input_tokens":3,"output_tokens":1,"usage":{"total_tokens":999}}}}\r\n\r\n'
     + 'data: {"type":"future","usage":{"input_tokens":99}}\r\n\r\n'));
   expect(observer.finish()).toMatchObject({ failure: undefined, parsedUsage: { totalTokens: 4 } });
 });
