@@ -1,4 +1,5 @@
 import { classifyProxyEndpoint } from '../../shared/proxyLogMeta.js';
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { hasOauthProvider, isApiKeyConnection } from '../services/accountExtraConfig.js';
 
 export type OriginalContentSource = {
@@ -8,6 +9,12 @@ export type OriginalContentSource = {
 
 export function usesPlainApiKey({ account }: OriginalContentSource) {
   return !hasOauthProvider(account) && isApiKeyConnection(account);
+}
+
+// Sub2API 的公开 Responses 接口接受客户端的 stream、store。订阅执行器和转换请求仍按原策略构造。
+export function preservesSub2ApiResponses(selected: OriginalContentSource & { site: { platform: string } }) {
+  return selected.site.preserveOriginalContent && normalizePlatformAlias(selected.site.platform) === 'sub2api'
+    && usesPlainApiKey(selected);
 }
 
 // 候选名称不代表实际路径。计数、压缩上下文和生成动作也要一致。

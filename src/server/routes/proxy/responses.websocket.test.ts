@@ -540,8 +540,8 @@ describe('responses websocket transport', () => {
     expect(upstreamConnectionCount).toBe(1);
   });
 
-  function selectNativeChannel(siteUrl = upstreamSiteUrl) {
-    const channel = createSelectedChannel({ sitePlatform: 'openai', siteUrl: new URL(siteUrl).origin });
+  function selectNativeChannel(siteUrl = upstreamSiteUrl, sitePlatform = 'openai') {
+    const channel = createSelectedChannel({ sitePlatform, siteUrl: new URL(siteUrl).origin });
     const selected = { ...channel, site: { ...channel.site, preserveOriginalContent: true } };
     selectChannelMock.mockReturnValue(selected);
     previewSelectedChannelMock.mockResolvedValue(selected);
@@ -743,8 +743,8 @@ describe('responses websocket transport', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('同协议 API Key 保留预览、续接与上游事件的原文，握手只沿用允许的客户端字段', async () => {
-    const channel = selectNativeChannel();
+  it.each(['openai', 'sub2api'])('%s 同协议 API Key 保留预览、续接与上游事件的原文，握手只沿用允许的客户端字段', async (platform) => {
+    const channel = selectNativeChannel(upstreamSiteUrl, platform);
     const socket = createClientSocket(baseUrl, {
       'X-Stainless-Lang': 'js', 'X-Codex-Exclude': 'field', 'X-Metapi-Internal': 'private', Cookie: 'private',
     });

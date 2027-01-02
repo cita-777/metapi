@@ -6,7 +6,7 @@ import type { SelectedChannel } from '../services/tokenRouter.js';
 import { buildOriginalRequestHeaders } from '../services/upstreamRequestBuilder.js';
 import { getInputHeader, isHopByHopHeader } from '../shared/headers.js';
 import { applyResponsesStorePolicy } from '../transformers/openai/responses/codexCompatibility.js';
-import { matchingConversationEndpoint, usesPlainApiKey } from './originalContent.js';
+import { matchingConversationEndpoint, preservesSub2ApiResponses, usesPlainApiKey } from './originalContent.js';
 import { patchOriginalModel } from './originalModel.js';
 import type { WebsocketTurn } from './responsesContinuation.js';
 
@@ -34,7 +34,8 @@ export function originalWebsocketFrame(
   const { site } = selected;
   const { body, text } = frame;
   if (body.type !== 'response.create' || turn.rebuilt || turn.request.previous_response_id !== body.previous_response_id
-    || turn.request.instructions !== body.instructions || applyResponsesStorePolicy(body, site.platform) !== body) return;
+    || turn.request.instructions !== body.instructions) return;
+  if (!preservesSub2ApiResponses(selected) && applyResponsesStorePolicy(body, site.platform) !== body) return;
   if (!matchingConversationEndpoint('/v1/responses', path) || matchesPayloadRules({
     rules: config.payloadRules, protocol: site.platform, siteId: site.id, modelName: model, requestedModel,
   })) return;

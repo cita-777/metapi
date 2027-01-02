@@ -782,8 +782,8 @@ it('原样 Messages 保留 SSE 媒体类型大小写，记录流传输、首字�
   expect(parseProxyLogMetadata(log.errorMessage!).protocol).toMatchObject({ downstreamTransport: 'sse', streamEndReason: 'completed' });
 });
 
-it('Responses 按平台要求将 store 从 true 改为 false 后仍原样返回 SSE', async () => {
-  const f = await harness.fixture('sub2api', [{ url, sourceModel: 'up-model', preserveOriginalContent: true }], 'up-model');
+it.each([['sub2api', true], ['codex', false]] as const)('%s 按上游协议处理 store 后仍原样返回 SSE', async (platform, store) => {
+  const f = await harness.fixture(platform, [{ url, sourceModel: 'up-model', preserveOriginalContent: true }], 'up-model');
   let sent = '';
   respond = (res, _, body) => {
     sent = body;
@@ -794,7 +794,7 @@ it('Responses 按平台要求将 store 从 true 改为 false 后仍原样返回 
   expect(await response.text()).toBe(prelude + streams.responses);
   expect(response.status).toBe(201);
   expect(requests).toBe(1);
-  expect(JSON.parse(sent)).toMatchObject({ stream: true, store: false });
+  expect(JSON.parse(sent)).toMatchObject({ stream: true, store });
   await harness.expectBilledOnce(f, { channelId: f.channelIds[0], stream: true, usage });
 });
 

@@ -325,13 +325,15 @@ it('Chat 流没有用量时不补参数，不增加计费', async () => {
   }
 });
 
-it('强制转换流式形态时按关闭开关的方式发送', async () => {
+it('普通 Sub2API 的非流式 Responses 仅在开启保留原文后沿用客户端的流式选择', async () => {
+  const { path, body } = clientRequest('responses', model);
+  const source = JSON.stringify(body);
   for (const enabled of [false, true]) {
     const { key } = await fixture('responses', enabled, model, 'sub2api');
-    await post(key.key, '/v1/responses', sample('responses'));
+    await post(key.key, path, source);
   }
-  expect(JSON.parse(sent[0].bytes.toString()).stream).toBe(true);
-  expect(hash(sent[1].bytes)).toBe(hash(sent[0].bytes));
+  expect(JSON.parse(sent[0].bytes.toString())).toMatchObject({ stream: true, store: false });
+  expect(sent[1].bytes.toString()).toBe(source);
 });
 
 it.each([
@@ -359,16 +361,17 @@ it.each([
 
 it.each([
   ['sub2api', false, 'original'],
-  ['sub2api', true, 'policy'],
-  ['sub2api', undefined, 'policy'],
+  ['sub2api', true, 'original'],
+  ['sub2api', undefined, 'original'],
   ['codex', false, 'original'],
   ['codex', true, 'policy'],
   ['codex', undefined, 'policy'],
   ['openai', true, 'original'],
 ] as const)('%s 普通 Responses 收到 store=%s 时按 %s 发送', async (platform, store, mode) => {
   const { key, logs } = await fixture('responses', true, model, platform);
-  const text = JSON.stringify({ model, input: [], stream: true, store, extension: 1 }, null, 2);
-  await post(key.key, '/v1/responses', text);
+  const { path, body } = clientRequest('responsesStream', model);
+  const text = JSON.stringify({ ...body, store }, null, 2);
+  await post(key.key, path, text);
   expect(sent).toHaveLength(1);
   if (mode === 'original') expect(sent[0].bytes.toString()).toBe(text);
   else expect(JSON.parse(sent[0].bytes.toString())).toHaveProperty('store', false);
