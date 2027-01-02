@@ -990,6 +990,41 @@ for (const [dialect, url] of [
       expect(await readChannel(101)).toBeUndefined();
     });
 
+    it.skipIf(dialect === 'sqlite')('新增模型与同一令牌的通配请求并发时，既保留新通道也结算一次', async () => {
+      const { writeRouteOutcome } = await import('./routeOutcome.js');
+      const { captureProxySourceSnapshot } = await import('./proxySourceSnapshot.js');
+      await seedOwner();
+      await seedToken(21, 'model-a');
+      await db.insert(s.tokenRoutes).values({ id: 20, modelPattern: 'model-*' }).run();
+      await seedChannels({ id: 101, routeId: 20, accountId: 1, tokenId: 21, sourceModel: 'model-a' });
+      await rebuild();
+      await db.insert(s.tokenModelAvailability).values({ tokenId: 21, modelName: 'model-b', available: true }).run();
+
+      // 重建刚插入精确通道，外键检查仍持有账号与令牌的读锁。让第二条连接先锁住原通配通道。
+      const locked = Promise.withResolvers<void>();
+      let settlement: ReturnType<typeof writeRouteOutcome> | undefined;
+      afterSql = async (sql) => {
+        if (!sql.startsWith('insert into route_channels')) return;
+        afterSql = statement => {
+          if (statement.includes('from route_channels') && statement.includes('for update')) locked.resolve();
+        };
+        settlement = writeRouteOutcome({
+          kind: 'success', channelId: 101, latencyMs: 19, cost: 0.04,
+          sourceSnapshot: captureProxySourceSnapshot({
+            account: { id: 1 }, site: { id: 1, platform: 'new-api', name: 'local' }, token: { id: 21 },
+          }),
+        });
+        await Promise.race([locked.promise, settlement]);
+      };
+      try {
+        await rebuild();
+      } finally {
+        await settlement;
+      }
+      expect(await readChannel(101)).toMatchObject({ successCount: 1, totalLatencyMs: 19, totalCost: 0.04 });
+      expect((await routeChannels(20)).map(row => row.sourceModel).sort()).toEqual(['model-a', 'model-b']);
+    });
+
     it('rolls back a failed derived replacement independently and reports only the affected source', async () => {
       await seed();
       await db.insert(s.tokenRoutes).values({ id: 60, modelPattern: 'other-a', ...snapshot }).run();
