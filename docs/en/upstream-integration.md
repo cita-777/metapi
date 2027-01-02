@@ -1,69 +1,69 @@
 # 🔌 Upstream Integration Guide {#🔌-上游接入指南}
 
-This document explains in detail how to integrate different types of AI relay stations, officially compatible endpoints, and OAuth connections with Metapi.
+This document explains in detail how to integrate different types of AI relay stations, official compatible endpoints, and OAuth connections with Metapi.
 
 ---
 
 ## Overview {#概述}
 
-Metapi currently supports three types of upstream integrations:
+Metapi currently supports three types of upstream integration:
 
 1. **Relay aggregation platforms** — New API / AnyRouter / Sub2API / CPA, etc.
 2. **Official API endpoints** — Direct connections to OpenAI / Claude (Anthropic) / Gemini (Google)
-3. **Official presets and OAuth connections** — Compatible endpoints such as Coding Plan / DeepSeek / Kimi / MiniMax / ModelScope / Infinity Galaxy, as well as account authorization permitted by providers
+3. **Official presets and OAuth connections** — Compatible endpoints such as Coding Plan / DeepSeek / Kimi / MiniMax / ModelScope / Wuxian Xinghe, as well as account authorization permitted by providers
 
-Of these:
+Among these:
 
-- **Platform type** determines protocol adaptation and management capabilities.
-- **Official presets** populate the site URL and platform type. When creating a connection, some presets retrieve the upstream model list, while others prepopulate recommended models.
+- **Platform type** determines protocol adaptation and management capabilities
+- **Official presets** populate the site address and platform type. When creating a connection, some presets read the upstream model list, while others prefill recommended models
 
 Each integration method is slightly different. This document explains them by type.
 
 ---
 
-## 🎯 Quick Integration Process {#🎯-快速接入流程}
+## 🎯 Quick Integration Workflow {#🎯-快速接入流程}
 
-### General Steps {#通用步骤}
+### General steps {#通用步骤}
 
-1. **Log in to the admin panel** — Visit `http://your-metapi-host:4000` and log in using `AUTH_TOKEN`.
-2. **Open the site list** — In 2.x, select “Sites and connections”; in 1.x, select “Site Management.”
-3. **Add a site** — Click the “Add site” button.
-4. **Enter site information** — Fill in the fields for the site type. For official endpoints, you can also select a preset directly.
-5. **Add a connection** — In 2.x, select “Add connection” within the site. In 1.x, add a panel account under “Connections,” or select “Add Key” on an existing site. For subscription accounts, first check the [provider’s authorization scope](./oauth.md#当前支持的-provider).
-6. **Verify the connection** — Check the discovered models, or verify the manually entered models if you skip model-list validation.
+1. **Log in to the admin console** — Visit `http://your-metapi-host:4000` and log in with `AUTH_TOKEN`
+2. **Open the site list** — In 2.x, select “Sites and connections”; in 1.x, select “Site Management”
+3. **Add a site** — Click the “Add site” button
+4. **Enter site information** — Fill in the relevant fields for the site type. For official endpoints, you can also select a preset directly
+5. **Add a connection** — In 2.x, select “Add connection” within the site. In 1.x, add a panel account under “Connections,” or select “Add Key” on an existing site. For subscription accounts, first check the [provider’s authorization scope](./oauth.md#当前支持的-provider)
+6. **Verify the connection** — Check the discovered models, or verify the models entered manually when skipping model-list verification
 
 ### A quick way to decide which path to take {#一句话判断该走哪条路}
 
 | What you have | Recommended entry point | Recommended method |
 |------|------|------|
-| An aggregator site with an admin panel | Sites and connections (2.x) or Site Management (1.x) | Add the site first, then add an account / Session |
-| Only a compatible endpoint’s Base URL + API Key | Sites and connections (2.x) or Site Management (1.x) | Add the site first, then add an API Key |
-| An official Coding / API-compatible endpoint | Sites and connections (2.x) or Site Management (1.x) | First check the permitted usage scope, then select the [corresponding preset](#当前内置预设) |
-| A Provider account | [OAuth management](./oauth.md) | Authorize only after confirming the usage is permitted |
+| An aggregation site with an admin panel | Sites and connections (2.x) or Site Management (1.x) | Add the site first, then add an account / Session |
+| Only a compatible endpoint with a Base URL + API Key | Sites and connections (2.x) or Site Management (1.x) | Add the site first, then add an API Key |
+| An official Coding / API-compatible endpoint | Sites and connections (2.x) or Site Management (1.x) | Check the permitted usage scope first, then select the [corresponding preset](#当前内置预设) |
+| A Provider account | [OAuth Management](./oauth.md) | Authorize only after confirming that the usage method is permitted |
 
 ---
 
-## 📦 Integrating Relay Aggregation Platforms {#📦-中转聚合平台接入}
+## 📦 Relay Aggregation Platform Integration {#📦-中转聚合平台接入}
 
 ### New API {#new-api}
 
 **Supported platforms:** New API and its derivatives (AnyRouter, VO-API, Super-API, RIX-API, Neo-API, etc.)
 
-When integrating AnyRouter, select **New API**. Existing sites and connections do not need to be added again. When creating a new Payload rule, selecting `new-api` matches all New API sites. Previously saved `anyrouter` rules will continue to match only the original sites.
+When integrating AnyRouter, select **New API**. Existing sites and connections do not need to be added again. When creating a new Payload rule, selecting `new-api` will match all New API sites; saved `anyrouter` rules will still match only the original sites.
 
-If you need to downgrade, restore the pre-upgrade database, `data`, and `runtime` backups together. Replacing only the program version will cause the old version to treat converted sites as regular New API sites, breaking existing `anyrouter` Payload rules, including filtering rules.
+If you need to downgrade, also restore the pre-upgrade database, `data`, and `runtime` backups. Replacing only the program version will cause the older version to treat converted sites as ordinary New API sites, invalidating existing `anyrouter` Payload rules, including filter rules.
 
-#### Site Configuration {#站点配置}
+#### Site configuration {#站点配置}
 
 | Field | Description | Example |
 |------|------|------|
-| **Site name** | A custom name for easy identification | `我的 New API` |
-| **Site URL** | New API deployment address (**without** the `/v1` suffix) | `https://api.example.com` |
+| **Site name** | Custom name for easy identification | `我的 New API` |
+| **Site URL** | New API deployment address (**excluding** the `/v1` suffix) | `https://api.example.com` |
 | **Platform type** | Select `new-api` | - |
-| **Proxy URL** | (Optional) A proxy address dedicated to this site | `http://proxy.example.com:7890` |
+| **Proxy URL** | (Optional) Proxy address dedicated to this site | `http://proxy.example.com:7890` |
 | **Use system proxy** | Whether to use the global `SYSTEM_PROXY_URL` | Off by default |
 
-#### Account Credential Types {#账号凭证类型}
+#### Account credential types {#账号凭证类型}
 
 For long-term site management, we recommend selecting a **site-level access token** and creating a personal access token in the site’s security settings. Newer New API `nap_` tokens do not require a separate user ID. Select permissions according to the features you want to use.
 
@@ -72,13 +72,13 @@ For long-term site management, we recommend selecting a **site-level access toke
 | `profile:read` | Verify the account and read the balance, models, and groups |
 | `api_key:read`, `api_key:reveal` | Read the token list and full Keys |
 | `api_key:write` | Create and delete API Keys on the site |
-| `wallet:write` | Check in when check-ins are enabled on the site |
+| `wallet:write` | Perform check-ins when check-ins are enabled on the site |
 
-Email and password login depends on the site’s settings. If the site requires encrypted login or secondary confirmation, log in to the site first, then use a personal access token. Some compatible panels also accept session Cookies. If you only need model calls, select **API Key** and enter a model-access Key issued by the site.
+Login with an account password depends on the site’s settings. If the site requires encrypted login or a second confirmation, log in to the site first and then use a personal access token. Some compatible panels also accept session Cookies. If you only need to make model calls, select **API Key** and enter a model-call Key issued by the site.
 
-Metapi reads tokens in batches. Once it finds the target, it submits a deletion request to the upstream service using the token’s index. If the target cannot be found after multiple pages, the list is incomplete, or the masked value cannot be verified, Metapi keeps the local record so you can check it and retry. A token can be confirmed as no longer existing only when a single response covers the complete list.
+Metapi reads tokens in batches. Once it finds the target, it submits a deletion request to the upstream service using the token’s number. If it cannot find the target after multiple pages, the list is incomplete, or the masked value cannot be verified, Metapi retains the local record so you can check it and retry. A token can be confirmed as no longer present only when a single response contains the complete list.
 
-When the panel explicitly reports that a token has expired or its quota is exhausted, Metapi pauses use of that token. Tokens that were originally enabled are automatically re-enabled once a later sync confirms they are available again. Tokens manually disabled by the user, tokens that were unavailable on their first sync, and tokens whose status cannot be confirmed are not automatically re-enabled.
+When the panel explicitly reports that a token has expired or exhausted its quota, Metapi pauses use of that token. Tokens that were originally enabled will be enabled automatically once a subsequent sync confirms they are usable again. Tokens manually disabled by the user, tokens that are unusable on their first sync, and tokens whose status cannot be confirmed will not be enabled automatically.
 
 ---
 
@@ -86,35 +86,35 @@ When the panel explicitly reports that a token has expired or its quota is exhau
 
 **Supported platform:** Sub2API subscription-based relay platform
 
-#### Site Configuration {#站点配置-1}
+#### Site configuration {#站点配置-1}
 
 | Field | Description | Example |
 |------|------|------|
-| **Site name** | A custom name | `Sub2API 订阅站` |
+| **Site name** | Custom name | `Sub2API 订阅站` |
 | **Site URL** | Sub2API deployment address | `https://sub2api.example.com` |
 | **Platform type** | Select `sub2api` | - |
 
-#### Account Credentials {#账号凭证}
+#### Account credentials {#账号凭证}
 
-If the site allows email and password login, select email and password when adding a connection, then enter the email address and password for that site. When the upstream service returns `refresh_token`, Metapi can automatically renew the session. If login requires a TOTP one-time code, bind an already logged-in browser session.
+If the site allows login with an email and password, select account-password authentication when adding a connection, then enter the email and password for that site. When the upstream service returns `refresh_token`, Metapi can renew it automatically. If login requires a TOTP one-time code, bind an already logged-in browser session.
 
 When using a Session, first check the session fields for the site in your browser’s developer tools:
 
 ![Sub2API authentication field example](./screenshots/sub2api-auth-f12.png)
 
-Then return to the account-adding screen in Metapi:
+Then return to the account-adding page in Metapi:
 
 ![Sub2API Session configuration](./screenshots/sub2api-session-config.png)
 
-Select Session credential mode, paste `auth_token`, then verify. Optionally fill in `refresh_token` to enable automatic renewal, and `token_expires_at` for an optional timestamp in milliseconds. You do not need to enter a user ID.
+Select Session credential mode, paste `auth_token`, then verify. Optionally fill in `refresh_token` to enable automatic renewal; `token_expires_at` is an optional millisecond timestamp. No user ID is required.
 
-Sub2API does not have a unified native check-in endpoint. Some sites support check-in through presets. Expired or exhausted Keys will not be selected as the default token. If you only need proxy calls, you can use API Key mode directly. If `GET /v1/models` is empty, confirm that the account already has a usable user API Key. Metapi will try to use it to discover models.
+Sub2API does not have a unified native check-in interface. Some sites support check-in through presets. Expired or depleted Keys will not be selected as the default token. If you only need proxy calls, you can use API Key mode directly. If `GET /v1/models` is empty, confirm that a usable user API Key already exists for the account. Metapi will try to use it to discover models.
 
 ---
 
 ### CLIProxyAPI / CPA {#cliproxyapi-cpa}
 
-**Applicable platforms:** Standard API providers such as CLIProxyAPI / CPA
+**Supported platforms:** Standard API providers such as CLIProxyAPI / CPA
 
 #### Site configuration {#站点配置-2}
 
@@ -128,15 +128,15 @@ Sub2API does not have a unified native check-in endpoint. Some sites support che
 
 For sites such as CPA, using an **API Key** directly is recommended:
 
-- Enter the key provided by CPA in the “API Token” field.
-- Do not treat it as a traditional panel site that supports check-ins, balance queries, or account login.
+- Enter the key provided by CPA in the “API Token” field
+- It is not recommended to treat it as a traditional panel site that supports check-ins, balance queries, and account login
 
 #### Special notes {#特殊说明}
 
-- The common default local address is `http://127.0.0.1:8317`.
-- Remote instances may also be detected automatically through URLs in the `cliproxy` / `cpa` style or through response headers.
-- The current focus is on **model discovery** and **proxy calls**.
-- Username and password login, automatic check-ins, and site balance / user information retrieval are not supported.
+- The common default local address is `http://127.0.0.1:8317`
+- Remote instances may also be detected automatically through URLs in the style of `cliproxy` / `cpa` or through response headers
+- Current support focuses on **model discovery** and **proxy calls**
+- Username/password login, automatic check-ins, and site balance / user information retrieval are not supported
 
 ---
 
@@ -144,14 +144,14 @@ For sites such as CPA, using an **API Key** directly is recommended:
 
 ### OpenAI {#openai}
 
-**Use case:** Connect directly to the official OpenAI API or an OpenAI-compatible endpoint
+**Use cases:** Connecting directly to the official OpenAI API or to an OpenAI-compatible endpoint
 
 #### Site configuration {#站点配置-3}
 
 | Field | Description | Example |
 |------|------|------|
 | **Site name** | Custom name | `OpenAI 官方` |
-| **Site URL** | OpenAI API endpoint (**without** the `/v1` suffix) | `https://api.openai.com` |
+| **Site URL** | OpenAI API endpoint (**excluding** the `/v1` suffix) | `https://api.openai.com` |
 | **Platform type** | Select `openai` | - |
 | **Proxy URL** | (Recommended) Configure a proxy to access OpenAI | `http://proxy.example.com:7890` |
 
@@ -159,16 +159,16 @@ For sites such as CPA, using an **API Key** directly is recommended:
 
 **API Key only:**
 
-- Enter `sk-proj-xxxxxxxxxxxxxx` in the “API Token” field.
-- Username and password login is not supported (OpenAI does not provide this endpoint).
+- Enter `sk-proj-xxxxxxxxxxxxxx` in the “API Token” field
+- Username/password login is not supported (OpenAI does not provide this interface)
 
 #### Feature limitations {#功能限制}
 
 | Feature | Support |
 |------|----------|
-| Fetch model list | ✅ Supported (`/v1/models`) |
+| Retrieve model list | ✅ Supported (`/v1/models`) |
 | Proxy calls | ✅ Supported |
-| Balance queries | Metapi does not yet support balance queries |
+| Balance query | Metapi does not yet support balance queries |
 | Automatic check-in | ❌ Not applicable |
 | Account token management | ❌ Not applicable |
 
@@ -176,36 +176,36 @@ For sites such as CPA, using an **API Key** directly is recommended:
 
 ### OpenRouter {#openrouter}
 
-Select the **OpenRouter** preset. The platform identifier is `openrouter`. Entering `openrouter.ai`, `https://openrouter.ai/api`, or a complete address will use `https://openrouter.ai/api/v1`. Sites already added as OpenAI-compatible interfaces retain their existing configuration.
+Select the **OpenRouter** preset. Its platform identifier is `openrouter`. Entering `openrouter.ai`, `https://openrouter.ai/api`, or a complete address will use `https://openrouter.ai/api/v1`. Sites already added as OpenAI-compatible interfaces will retain their existing configuration.
 
 | Credential you have | How to add it | What you can do after saving |
 |---|---|---|
-| Regular API Key | Enter it in “API Key” | Discover available models, forward requests, and view account balance and cumulative spending if permitted |
-| Management key | Enter it in “Management key” | Query balance and cumulative spending, and create or manage existing model keys |
+| Regular API Key | Enter it under “API Key” | Discover available models, forward requests, and view account balance and total spending if permitted |
+| Management key | Enter it under “Management key” | Query balance and total spending, and create or manage existing model Keys |
 
-The management key is for management only. **“Automatically create a model key” is checked by default. Saving will add a model key named `metapi` to your OpenRouter account.** You can enter a USD spending limit greater than zero; leave it blank for no limit. After unchecking the option, you can create a key at any time in “Account tokens”, or paste in your own complete model key.
+A management key is only for management. **“Automatically create a model key” is selected by default. Saving will add a model Key named `metapi` to your OpenRouter account.** You can enter a USD spending limit greater than zero; leave it blank for no limit. If you clear the checkbox, you can create a Key at any time under “Account tokens”, or paste a complete model Key you have saved.
 
-- Automatically created model keys are enabled and set as the default. To restrict the available models, go to “Account tokens” in V2g after creation and configure the model scope. Alternatively, disable automatic creation, specify the scope directly on the V2g token page, and create a key there.
-- When you create a model key, the dashboard assigns an ID to the request. If OpenRouter explicitly rejects the request, you can retry from the same form. The dashboard will reuse that ID.
-- OpenRouter returns the complete key only once, upon successful creation. Metapi saves it before discovering models. If the creation result is unclear, first check the [OpenRouter Keys page](https://openrouter.ai/settings/keys) to avoid creating a duplicate. If model discovery fails, you can refresh the models directly.
-- Regular sync skips OpenRouter. Enable/disable, remove, and bulk actions in the token list affect only local records.
-- The balance is the account’s total credit minus cumulative spending, in USD, and may be negative. Restricted promotional credits are calculated separately and are not included in this balance. If an organization account reports that it lacks balance permissions, use a management key to query the balance. If a query fails, the last balance is retained; proxy status is unaffected.
-- The dashboard sums balances by connection. To avoid counting the same wallet’s balance multiple times, add its multiple Keys under the same management connection.
-- `GET /api/v1/models/user` reads the text chat models available to the current model Key, retaining their complete model names and context lengths. Proxying supports Chat, Messages, and Responses. Fixed input and output prices are shown per million tokens. Variable prices, prices that cannot be converted, and additional per-request charges are not quoted as fixed prices. If unit prices are unavailable, usage logs continue to use the gateway’s general usage estimate; actual charges are determined by OpenRouter.
+- Automatically created model Keys are enabled and set as the default. To restrict the available models, go to “Account tokens” in V2g after creation and set the model scope. Alternatively, turn off automatic creation, specify the scope on the V2g token page, and create a Key there.
+- When creating a model Key, the management side assigns an ID to the operation. If the upstream provider explicitly rejects it, you can retry from the original form, and the management side will reuse that ID.
+- OpenRouter returns the complete Key only once, upon successful creation. Metapi saves it before discovering models. If the creation result is unclear, first check the [OpenRouter Keys page](https://openrouter.ai/settings/keys) to avoid creating a duplicate. If model discovery fails, you can refresh the models directly.
+- Regular sync skips OpenRouter. Enabling, disabling, removing, and bulk operations in the token list affect only local records.
+- The balance is the account’s total credit minus total spending, in USD, and may be negative. Restricted promotional credits are calculated separately and are not included in this balance. If an organization account reports that you lack balance access, try querying with a management key. If a query fails, the last balance is retained; proxy status is unaffected.
+- The dashboard totals balances by connection. It is recommended to place multiple Keys from the same wallet under one management connection; adding them as separate connections will count the balance multiple times.
+- `GET /api/v1/models/user` reads the text conversation models available to the current model Key, preserving full model names and context lengths. Proxying supports Chat, Messages, and Responses. Fixed input and output prices are shown per million tokens. Variable prices, prices that cannot be converted, and additional per-request charges are not shown as fixed rates. If unit pricing is unavailable, usage logs continue to use the gateway’s general usage estimate; actual charges are determined by OpenRouter.
 
 #### Manage existing Keys {#管理已有-key}
 
-In “Account tokens”, open “Manage upstream keys” and select an enabled OpenRouter management connection. The list includes disabled and expired Keys. You can search by name or masked key and review upstream status, USD limit, reset period, amount used, remaining balance, expiration time, and local status. Organization-level management keys show only the default workspace; workspace-level management keys show only their associated workspace. The list is read only when you open it, switch connections, or refresh it manually.
+Under “Account tokens”, open “Manage upstream keys” and select an enabled OpenRouter management connection. The list includes disabled and expired Keys. You can search by name or masked Key and check upstream status, USD limit, reset period, amount used, remaining amount, expiration time, and local status. Organization-level management keys show only the default workspace; workspace-level management keys show only their associated workspace. The list is retrieved only when you open it, switch connections, or refresh it manually.
 
-- **Use locally**. Select an available Key and paste the full saved value. The server validates its type and compares the [Key’s SHA-256 digest](https://openrouter.ai/docs/guides/overview/auth/oauth#deep-link-to-the-users-key). Keys pasted through other entry points are also matched exactly in the list. The full value cannot be recovered from the name or mask alone.
-- **Change the limit**. Leave the field blank to submit nothing; enter `0` to set it to zero dollars, or click “No limit” to remove the limit. Any other amount must be at least $0.000001 and less than $1,000,000. Saving changes only the amount; the existing reset period and other settings remain unchanged.
-- **Disable and enable**. When you disable or delete an upstream Key here, Metapi disables the associated local tokens and stops using them to forward requests. If you make changes separately in OpenRouter or the Key has expired, click “Refresh list” to sync the status. After restoring the upstream Key, you must enable the disabled local tokens separately in the token list.
-- **Delete an upstream Key**. Verify the name before confirming. If the upstream name has changed, reopen the list and verify it before deleting. Deletion cannot be undone, and other programs using the Key will also stop working. The local record will remain and can be removed separately. The management Key used for the current connection is protected.
-- Closing the management window does not cancel submitted operations. If you see “Result not confirmed” or “Upstream operation completed; local status not synced,” click “Refresh list” to verify, and continue only after the list loads successfully. In the latter case, only the local status needs syncing; do not resubmit the upstream change. Reopen the list after switching connection identities or when the list has expired.
+- **Local use**. Select an available Key and paste in the complete saved value. The server validates the type and compares the [Key’s SHA-256 digest](https://openrouter.ai/docs/guides/overview/auth/oauth#deep-link-to-the-users-key). Keys pasted through other entry points are also matched exactly in the list. The complete value cannot be recovered from the name or masked value alone.
+- **Change the limit**. Leave the field blank to make no changes; enter `0` to set the limit to zero dollars. Click “No limit” to remove the limit. Other amounts must be at least $0.000001 and less than $1,000,000. Saving changes only the amount; the existing reset period and other settings remain unchanged.
+- **Disable and enable**. If you disable or delete an upstream Key here, Metapi will disable the associated local tokens and stop using them to forward requests. If you make changes directly in OpenRouter or the Key has expired, click “Refresh list” to sync the status. After restoring the upstream Key, you must still enable any disabled local tokens separately in the token list.
+- **Delete an upstream Key**. Check the name before confirming. If the upstream name has changed, reopen the list and verify it before deleting. Deletion cannot be undone, and other programs using the Key will also stop working. The local record will be retained and can be removed separately. The management Key used for the current connection is protected.
+- Closing the management window does not cancel submitted operations. If you see “Result not confirmed” or “Upstream operation completed; local state not synced,” click “Refresh list” to verify the status. Continue only after the read succeeds. In the latter case, you only need to sync the local state; do not resubmit the upstream change. Reopen the list after switching connection identities or when the list expires.
 
-If you see “Local status not synced” after disabling an upstream Key, **first refresh the list and confirm that the local token is disabled, then restore the Key in OpenRouter**. Refreshing only checks the current upstream status. If you restore the upstream Key before refreshing, the local token that was originally enabled will remain enabled, so you do not need to enable it again.
+If you see “Local state not synced” after disabling an upstream Key, **first refresh the list and confirm that the local token is disabled, then restore the Key in OpenRouter**. Refreshing only checks the current upstream status. If you restore the upstream Key before refreshing, the local token that was originally enabled will remain enabled, so you do not need to enable it again.
 
-For interface fields, see the [OpenRouter OpenAPI](https://openrouter.ai/openapi.json).
+See the [OpenRouter OpenAPI](https://openrouter.ai/openapi.json) for interface fields.
 
 ---
 
@@ -218,7 +218,7 @@ For interface fields, see the [OpenRouter OpenAPI](https://openrouter.ai/openapi
 | Field | Description | Example |
 |------|------|------|
 | **Site name** | Custom name | `OrcaRouter 网关` |
-| **Site URL** | OrcaRouter API endpoint (you can also use the `/v1` address from the presets) | `https://api.orcarouter.ai` |
+| **Site URL** | OrcaRouter API endpoint (you can also use the `/v1` address in the presets) | `https://api.orcarouter.ai` |
 | **Platform type** | Select `orcarouter` | - |
 
 #### Account credentials {#账号凭证-3}
@@ -226,7 +226,7 @@ For interface fields, see the [OpenRouter OpenAPI](https://openrouter.ai/openapi
 **API Key only:**
 
 - Enter `sk-orca-xxxxxxxxxxxxxx` in the “API Token” field.
-- Username and password login is not supported (OrcaRouter does not provide this interface).
+- Username and password login are not supported (OrcaRouter does not provide this interface).
 
 #### Feature limitations {#功能限制-1}
 
@@ -234,7 +234,7 @@ For interface fields, see the [OpenRouter OpenAPI](https://openrouter.ai/openapi
 |------|----------|
 | Fetch model list | ✅ Supported (`/v1/models`) |
 | Proxy requests | ✅ Supported |
-| Balance lookup | Metapi does not yet support balance lookup |
+| Balance inquiry | Metapi does not yet support balance inquiries |
 | Automatic check-in | ❌ Not applicable |
 | Account token management | ❌ Not applicable |
 
@@ -249,7 +249,7 @@ For interface fields, see the [OpenRouter OpenAPI](https://openrouter.ai/openapi
 | Field | Description | Example |
 |------|------|------|
 | **Site name** | Custom name | `Cheaper Inference 网关` |
-| **Site URL** | Cheaper Inference API endpoint (you can also use the `/v1` address from the presets) | `https://api.cheaperinference.com` |
+| **Site URL** | Cheaper Inference API endpoint (you can also use the `/v1` address in the presets) | `https://api.cheaperinference.com` |
 | **Platform type** | Select `cheaperinference` | - |
 
 #### Account credentials {#账号凭证-4}
@@ -257,7 +257,7 @@ For interface fields, see the [OpenRouter OpenAPI](https://openrouter.ai/openapi
 **API Key only:**
 
 - Enter `ci_live_xxxxxxxxxxxxxx` in the “API Token” field.
-- Username and password login is not supported (Cheaper Inference does not provide this interface).
+- Username and password login are not supported (Cheaper Inference does not provide this interface).
 
 #### Feature limitations {#功能限制-2}
 
@@ -265,7 +265,7 @@ For interface fields, see the [OpenRouter OpenAPI](https://openrouter.ai/openapi
 |------|----------|
 | Fetch model list | ✅ Supported (`/v1/models`) |
 | Proxy requests | ✅ Supported |
-| Balance lookup | Metapi does not yet support balance lookup |
+| Balance inquiry | Metapi does not yet support balance inquiries |
 | Automatic check-in | ❌ Not applicable |
 | Account token management | ❌ Not applicable |
 
@@ -280,7 +280,7 @@ For interface fields, see the [OpenRouter OpenAPI](https://openrouter.ai/openapi
 | Field | Description | Example |
 |------|------|------|
 | **Site name** | Custom name | `Nodecode 网关` |
-| **Site URL** | Nodecode API endpoint (you can also use the `/v1` address from the presets) | `https://api.nodecode.ai` |
+| **Site URL** | Nodecode API endpoint (you can also use the `/v1` address in the presets) | `https://api.nodecode.ai` |
 | **Platform type** | Select `nodecode` | - |
 
 #### Account credentials {#账号凭证-5}
@@ -288,7 +288,7 @@ For interface fields, see the [OpenRouter OpenAPI](https://openrouter.ai/openapi
 **API Key only:**
 
 - Enter `sk-nc-xxxxxxxxxxxxxx` in the “API Token” field.
-- Username and password login is not supported (Nodecode does not provide this interface).
+- Username and password login are not supported (Nodecode does not provide this interface).
 
 #### Feature limitations {#功能限制-3}
 
@@ -296,7 +296,7 @@ For interface fields, see the [OpenRouter OpenAPI](https://openrouter.ai/openapi
 |------|----------|
 | Fetch model list | ✅ Supported (`/v1/models`) |
 | Proxy requests | ✅ Supported |
-| Balance lookup | Metapi does not yet support balance lookup |
+| Balance inquiry | Metapi does not yet support balance inquiries |
 | Automatic check-in | ❌ Not applicable |
 | Account token management | ❌ Not applicable |
 
@@ -304,7 +304,7 @@ For interface fields, see the [OpenRouter OpenAPI](https://openrouter.ai/openapi
 
 ### Claude (Anthropic) {#claude-anthropic}
 
-**Use case:** Direct connection to the Anthropic Claude API
+**Use case:** Connect directly to the Anthropic Claude API
 
 #### Site configuration {#站点配置-7}
 
@@ -326,11 +326,11 @@ For interface fields, see the [OpenRouter OpenAPI](https://openrouter.ai/openapi
 |------|----------|
 | Fetch model list | ✅ Supported (`/v1/models`) |
 | Proxy requests | ✅ Supported (automatically converts between OpenAI and Claude formats) |
-| Balance lookup | ❌ Not supported |
+| Balance inquiry | ❌ Not supported |
 | Automatic check-in | ❌ Not applicable |
 | Account token management | ❌ Not applicable |
 
-**Protocol conversion:** Metapi automatically handles bidirectional conversion between OpenAI format and the Claude Messages API format, allowing downstream clients to call Claude models using the OpenAI SDK.
+**Protocol conversion:** Metapi automatically handles bidirectional conversion between the OpenAI format and the Claude Messages API format, allowing downstream clients to call Claude models using the OpenAI SDK.
 
 ---
 
@@ -350,114 +350,121 @@ For interface fields, see the [OpenRouter OpenAPI](https://openrouter.ai/openapi
 
 **API Key only:**
 
-- Enter this in the “API Token” field: `AIzaSyxxxxxxxxxxxxxx`
+- Enter the following in the “API Token” field: `AIzaSyxxxxxxxxxxxxxx`
 
 #### Feature limitations {#功能限制-5}
 
-| Feature | Supported |
+| Feature | Support |
 |------|----------|
 | Fetch model list | ✅ Supported (`/v1beta/models`) |
-| Proxy calls | ✅ Supported (automatically converts between OpenAI ⇄ Gemini formats) |
-| Balance inquiry | ❌ Not supported |
+| Proxy calls | ✅ Supported (automatic conversion between OpenAI ⇄ Gemini formats) |
+| Balance lookup | ❌ Not supported |
 | Automatic check-in | ❌ Not applicable |
 | Account token management | ❌ Not applicable |
 
-**Protocol conversion:** Metapi automatically handles bidirectional conversion between OpenAI format and the Gemini `generateContent` API format.
+**Protocol conversion:** Metapi automatically handles bidirectional conversion between the OpenAI format and the Gemini `generateContent` API format.
 
 ---
 
-## 🧩 Official Compatibility Presets {#🧩-官方兼容预设}
+## 🧩 Official compatible presets {#🧩-官方兼容预设}
 
-In 2.x, select “Add site” → “Popular services” and verify the automatically populated URL and platform type. When adding a connection with an API Key, **Read list** queries the upstream provider for models, while **Pre-fill recommendations** skips list validation; you can edit the models in “Advanced settings”. The models and protocols that actually work depend on the authorization granted by the upstream provider. A model appearing in the catalog does not mean it is included in your current plan.
+In version 2.x, select “Add site” and then “Popular services,” and verify the automatically populated URL and platform type. When adding a connection with an API Key, **Fetch list** queries the upstream provider for models, while **Pre-fill recommendations** skips list validation; you can change the models in “Advanced settings.” The models and protocols actually available depend on the upstream authorization. A model appearing in the catalog does not mean it is included in your current plan.
 
-Coding plans have usage restrictions; adding a preset does not expand your authorization. For self-built applications, use API services permitted by the provider.
+Coding plans have usage restrictions. Adding a preset does not expand your authorization. For self-built applications, use API services permitted by the provider.
 
-- [Alibaba Cloud Coding Plan](https://help.aliyun.com/zh/model-studio/coding-plan) is for interactive use by the subscriber only in supported coding tools. Sharing, automated scripts, and self-built application backends are prohibited. Verify the plan-specific Key and URL; using the general-purpose API by mistake may incur usage-based charges.
-- [Zhipu GLM Coding Plan](https://docs.bigmodel.cn/cn/coding-plan/usage-notes) is for use by the subscriber only in designated tools. Sharing is prohibited. [Keys for the Personal, Team, and Standard API plans are not interchangeable](https://docs.bigmodel.cn/cn/coding-plan/quick-start).
-- The plan quota for the [Volcano Ark Coding Plan Personal Edition](https://docs.volcengine.com/docs/ark/coding-plan-personal-faq?lang=zh) applies only in supported tools. The [terms of use](https://docs.volcengine.com/docs/ark/subscription-package-service-terms-conditions?lang=zh) restrict use to interactive use by the subscriber and prohibit sharing with or forwarding to unauthorized users. When using `ark-code-latest`, you can [select a model in the Ark console](https://docs.volcengine.com/docs/ark/coding-plan-personal-ai-other-tools?lang=zh).
+- [Alibaba Cloud Coding Plan](https://help.aliyun.com/zh/model-studio/coding-plan) is for the subscriber’s personal interactive use in supported coding tools only. Sharing, automated scripts, and self-built application backends are prohibited. Verify the plan-specific Key and URL; using the general-purpose API by mistake may incur pay-as-you-go charges.
+- [Zhipu GLM Coding Plan](https://docs.bigmodel.cn/cn/coding-plan/usage-notes) is for the subscriber’s personal use in designated tools only. Sharing is prohibited. [Keys for the Personal, Team, and Standard API plans are not interchangeable](https://docs.bigmodel.cn/cn/coding-plan/quick-start).
+- The quota for the [Volcengine Ark Coding Plan Personal Edition](https://docs.volcengine.com/docs/ark/coding-plan-personal-faq?lang=zh) applies only in supported tools. The [terms of use](https://docs.volcengine.com/docs/ark/subscription-package-service-terms-conditions?lang=zh) restrict usage to the subscriber’s personal interactive use and prohibit sharing or forwarding access to unauthorized users. When using `ark-code-latest`, you can [select a model in the Ark console](https://docs.volcengine.com/docs/ark/coding-plan-personal-ai-other-tools?lang=zh).
 
-### Built-in presets currently available {#当前内置预设}
+### Currently built-in presets {#当前内置预设}
 
-| Preset | Underlying platform | Default URL | When creating a connection |
+| Preset | Underlying platform | Default address | When creating a connection |
 |------|------|------|------|
-| Alibaba Cloud Coding Plan / OpenAI | `openai` | `https://coding.dashscope.aliyuncs.com/v1` | Pre-fill recommended value |
-| Alibaba Cloud Coding Plan / Claude | `claude` | `https://coding.dashscope.aliyuncs.com/apps/anthropic` | Pre-fill recommended value |
-| Zhipu Coding Plan / OpenAI | `openai` | `https://open.bigmodel.cn/api/coding/paas/v4` | Pre-fill recommended value |
-| Zhipu Coding Plan / Claude | `claude` | `https://open.bigmodel.cn/api/anthropic` | Pre-fill recommended value |
-| DeepSeek / OpenAI | `openai` | `https://api.deepseek.com/v1` | Pre-fill recommended value |
-| DeepSeek / Claude | `claude` | `https://api.deepseek.com/anthropic` | Pre-fill recommended value |
+| Alibaba Cloud Coding Plan / OpenAI | `openai` | `https://coding.dashscope.aliyuncs.com/v1` | Prefill recommended values |
+| Alibaba Cloud Coding Plan / Claude | `claude` | `https://coding.dashscope.aliyuncs.com/apps/anthropic` | Prefill recommended values |
+| Zhipu Coding Plan / OpenAI | `openai` | `https://open.bigmodel.cn/api/coding/paas/v4` | Prefill recommended values |
+| Zhipu Coding Plan / Claude | `claude` | `https://open.bigmodel.cn/api/anthropic` | Prefill recommended values |
+| DeepSeek / OpenAI | `openai` | `https://api.deepseek.com/v1` | Prefill recommended values |
+| DeepSeek / Claude | `claude` | `https://api.deepseek.com/anthropic` | Prefill recommended values |
 | Kimi China / OpenAI | `openai` | `https://api.moonshot.cn/v1` | Load list |
-| Kimi China / Claude | `claude` | `https://api.moonshot.cn/anthropic` | Pre-fill recommended value |
+| Kimi China / Claude | `claude` | `https://api.moonshot.cn/anthropic` | Prefill recommended values |
 | Kimi International / OpenAI | `openai` | `https://api.moonshot.ai/v1` | Load list |
-| Kimi International / Claude | `claude` | `https://api.moonshot.ai/anthropic` | Pre-fill recommended value |
+| Kimi International / Claude | `claude` | `https://api.moonshot.ai/anthropic` | Prefill recommended values |
 | MiniMax / OpenAI | `openai` | `https://api.minimax.cn/v1` | Load list |
 | MiniMax / Claude | `claude` | `https://api.minimax.cn/anthropic` | Load list |
 | ModelScope / OpenAI | `openai` | `https://api-inference.modelscope.cn/v1` | Load list |
-| ModelScope / Claude | `claude` | `https://api-inference.modelscope.cn` | Pre-fill recommended value |
-| Doubao Coding Plan / OpenAI | `openai` | `https://ark.cn-beijing.volces.com/api/coding/v3` | Pre-fill recommended value |
+| ModelScope / Claude | `claude` | `https://api-inference.modelscope.cn` | Prefill recommended values |
+| Doubao Coding Plan / OpenAI | `openai` | `https://ark.cn-beijing.volces.com/api/coding/v3` | Prefill recommended values |
 | OpenRouter | `openrouter` | `https://openrouter.ai/api/v1` | Load list |
 | OrcaRouter / OpenAI | `orcarouter` | `https://api.orcarouter.ai/v1` | Load list |
-| Infinite Galaxy | `openai` | `https://infistar.cc/v1` | Load list |
+| Wuxian Xinghe | `openai` | `https://infistar.cc/v1` | Load list |
 | Cheaper Inference / OpenAI | `cheaperinference` | `https://api.cheaperinference.com/v1` | Load list |
 | Nodecode / OpenAI | `nodecode` | `https://api.nodecode.ai/v1` | Load list |
 
-New MiniMax sites use `api.minimax.cn` by default. Existing `api.minimaxi.com` URLs are still recognized and will not be rewritten. [OrcaRouter](https://docs.orcarouter.ai/integrations/overview) can use `orcarouter/auto` to select a model automatically. The static candidates for [ModelScope](https://github.com/modelscope/hermes-modelscope-api) are for reference only. Before using a Claude-compatible endpoint, confirm that the model supports the protocol.
+The new MiniMax site uses `api.minimax.cn` by default. The existing `api.minimaxi.com` address is still recognized and will not be rewritten. [OrcaRouter](https://docs.orcarouter.ai/integrations/overview) can use `orcarouter/auto` to select a model automatically. The static candidates for [ModelScope](https://github.com/modelscope/hermes-modelscope-api) are for reference only. Before using a Claude-compatible endpoint, confirm that the model supports this protocol.
 
-#### DeepSeek and Kimi balances {#deepseek-与-kimi-余额}
+#### DeepSeek and Kimi Balances {#deepseek-与-kimi-余额}
 
-After adding an API Key on an official HTTPS site, the connection automatically checks the balance. For existing connections, click “Refresh balance” or wait for a scheduled task. Kimi China and Kimi International Keys are not interchangeable; choose a preset based on the region where the Key was activated. Self-hosted compatible sites do not query these providers for balances.
+After you add an API key on an official HTTPS site, the connection automatically checks the balance. For existing connections, click “Refresh balance” or wait for the scheduled task. Kimi China and Kimi International keys are not interchangeable; select a preset for the region where the key was issued. Self-hosted compatible sites do not query these providers for balances.
 
-The available balance for Kimi China and the RMB balance for DeepSeek are converted to USD using the configured exchange rate. You can view the amount in the original currency and the conversion details next to the connection. If DeepSeek returns both RMB and USD balances, the USD portion is added directly to the total. For example, at the default exchange rate, 14 RMB plus 3 USD is displayed as 5 USD.
+The available balance for Kimi China and the RMB balance for DeepSeek are converted to USD using the configured exchange rate. You can view the original currency amount and conversion details next to the connection. If DeepSeek returns balances in both RMB and USD, the USD amount is added directly to the total. For example, at the default exchange rate, RMB 14 and USD 3 are displayed as a total of USD 5.
 
-Both generations of the admin console provide “CNY per USD” under “System settings → Scheduled tasks”. The default is 7; decimals from 1 to 100 are allowed. Changes take effect the next time the balance refresh succeeds.
+Both generations of the admin console provide “CNY per USD” under “System settings → Scheduled tasks”. The default is 7. Decimal values from 1 to 100 are allowed. Changes take effect the next time a balance refresh succeeds.
 
-Total balances and low-balance alerts are both in USD. Totals are calculated per connection, so adding multiple Keys from the same account as separate connections will count them more than once. Neither provider’s API reports cumulative spending. If a query fails, the last successfully retrieved balance is retained, and the connection continues forwarding requests in its original state.
+The total balance and low-balance alerts are both in USD. Totals are calculated per connection, so multiple keys belonging to the same account are counted separately if added as separate connections. Neither provider’s API reports cumulative spending. If a query fails, the last successfully retrieved balance is retained, and the connection continues forwarding requests in its existing state.
 
-The backend checks the balance when adding a connection, even if model validation is skipped. If you see “Connection saved, but balance refresh failed”, check the balance-query permissions or refresh the balance separately later. Discovered models and existing routes are retained; you do not need to add the connection again.
+A balance query runs in the background when you add a connection, even if you skip model validation. If you see “Connection saved, balance refresh failed”, check the balance-query permissions or refresh the balance separately later. Discovered models and existing routes are retained; you do not need to add the connection again.
 
-When adding multiple Keys at once, the interface summarizes the number of connections whose balance refresh failed and lists the names and reasons for up to three connections. After the connections are saved, you can close the add-connection window; the backend will continue querying. View the full results in the program log by connection ID.
+When adding multiple keys at once, the interface summarizes the number of connections whose balance refresh failed and lists the names and reasons for up to three connections. Once the connections have been saved, you can close the add window; the background queries will continue. You can view the complete results in the program log by connection ID.
 
 #### Recommendations {#使用建议}
 
 1. After selecting a preset, keep the URL it fills in automatically whenever possible.
-2. If you are connecting to a regular self-hosted gateway and do not want to retain the preset semantics, manually change it back to the generic `openai` / `claude`.
+2. If you are connecting a regular self-hosted gateway and do not want to retain the preset semantics, manually switch back to the generic `openai` / `claude`.
 3. For official presets, **do not mechanically remove `/v1` or `/anthropic`**; use the preset’s default value.
 
 ---
 
-## 🔐 OAuth connection setup {#🔐-oauth-连接接入}
+## 🔐 OAuth Connection Setup {#🔐-oauth-连接接入}
 
-See [OAuth management](./oauth.md) for each provider’s authorization scopes, credential selection, and operation steps.
+For each provider’s authorization scopes, credential selection, and steps, see [OAuth Management](./oauth.md).
 
 ---
 
-## 🔧 Advanced configuration {#🔧-高级配置}
+## 🔧 Advanced Configuration {#🔧-高级配置}
 
-### Preserve original content when using the same protocol {#同协议时保留原始内容}
+### Preserve Original Content When Using the Same Protocol {#同协议时保留原始内容}
 
-If the upstream can directly handle client extension fields, tools, or thinking signatures, expand “Proxy and headers” in the V2g site editor and enable “Preserve original content for matching protocols”. The toggle is off by default. The 1.x editor does not display this toggle, and saving a site preserves its existing setting.
+If the upstream can directly handle client extension fields, tools, or reasoning signatures, expand “Proxy and headers” in the V2g site editor and enable “Preserve original content for matching protocols”. The toggle is off by default. The 1.x editor does not display this toggle; saving a site preserves its existing setting.
 
-Applies only to same-protocol HTTP calls using a regular API Key. Supports Chat, Responses, Messages, and public Gemini, as well as Responses compact and count requests for Messages and Gemini. Login-based connections and WebSocket are still handled as usual.
+This toggle applies to same-protocol calls using regular API Keys. It supports Chat, Responses, Messages, and public Gemini, as well as Responses compact and count requests for Messages and Gemini. Login-based connections continue to be handled as usual.
 
-**Requests and responses are each evaluated separately to determine whether to preserve the original content.** Even if a request is rewritten or resent in a compatible form, the response can still be returned as-is.
+When a client calls `/v1/responses` over WebSocket, enable “Use WebSocket for upstream Responses” under “Settings → Routing and requests → Advanced settings”. The upstream must also support WebSocket. Metapi connects to the upstream separately for each client, preserving eligible `response.create` messages and upstream events. When history must be rebuilt, the request is regenerated. If the account disables WebSocket, an outbound proxy is configured, or the upstream rejects the upgrade, Metapi can still forward the request over HTTP. Requests that have already been sent and whose outcome is unclear are not automatically resent.
 
-- **Request body** preserves whitespace and extension fields in the decompressed JSON. Model mapping changes only the model name; Gemini prioritizes changing the path. Standard handling is used if the original fields do not meet the site platform’s fixed requirements, trigger a rewrite or service tier rule, or the service tier is normalized (for example, `fast` is changed to `priority`). The same applies when files need to be parsed, a session needs to be resumed, the protocol needs to be converted, or the streaming format needs to be changed.
-- **Request headers** preserve the client-provided `User-Agent`, `Accept`, `Accept-Language`, and client identifiers allowed by the protocol, except for headers that the platform requires to be fixed. Fields specified by the client `Connection` are not forwarded. If the site has “Override matching request headers” enabled, the site’s custom values take precedence. Upstream authentication uses the site credentials.
-  - Chat retains session, turn, and beta fields. Messages preserves Anthropic, Claude, and SDK identifiers.
+**Whether to preserve the original content is determined separately for requests and responses.** Even if a request is rewritten or resent in a compatible form, the response can still be returned unchanged.
+
+When a Sub2API site uses a regular API Key to forward `/v1/responses` unchanged, both HTTP and WebSocket preserve the client’s `store` choice. If omitted, the upstream decides whether to save the response. To prevent the upstream from saving the response, explicitly set `store: false` in the request. Non-streaming requests are also sent unchanged. Codex subscriptions still use `store: false`.
+
+- **Request body:** Preserve the whitespace and extension fields of the decompressed JSON. Model mapping changes only the model name; for Gemini, it preferentially changes the path. Normal processing is used if the original fields do not meet fixed requirements of the site platform, match rewrite or service-tier rules, or if the service tier is normalized (for example, `fast` is changed to `priority`). The same applies when files must be parsed, a session resumed, the protocol converted, or the streaming format changed.
+- **Request headers:** Preserve client-provided `User-Agent`, `Accept`, `Accept-Language`, `Accept-Encoding` when decompression is supported, and client identifiers allowed by the protocol, except for headers that the platform requires to be fixed. Fields specified by the client `Connection` are not forwarded. If the site has “Override matching request headers” enabled, the site’s custom values take precedence. Upstream authentication uses the site credentials.
+  - Chat retains session, turn, beta, and SDK fields. Messages preserves Anthropic, Claude, and SDK identifiers, and also supports clients using `x-api-key` and Bearer.
   - Responses (including compact) preserves OpenAI, ChatGPT, SDK, and Codex identifiers. OpenAI organization and project headers are forwarded only with these requests.
   - Public Gemini preserves `x-goog-api-client` and does not forward the client’s billing project header `x-goog-user-project`.
-- **Response** handling is based on the last successful call. If the protocol, action, and return format all match, the decompressed body is returned as-is, preserving tool arguments and thinking content. The upstream model name visible to the client may differ from the name in the request.
-  - The upstream `Content-Type` must match the return format. JSON (including Gemini streaming arrays) uses `application/json` or `application/*+json` with the `+json` suffix; SSE uses `text/event-stream`. If it is missing or does not match, Metapi falls back to standard handling.
+- **HTTP connections:** When connecting directly to the upstream, Metapi does its best to preserve the order of the client’s request headers. HTTPS requests can negotiate HTTP/2 with the upstream if they do not include an explicit `Connection` header. If an outbound proxy is configured, the request still goes through that proxy. Unchanged requests do not automatically follow upstream redirects; configure the final endpoint URL. The two connections are established independently, so the egress IP, TLS handshake, and framing may differ.
+- **Response:** The last successful call determines the response. If the protocol, action, and response format all match, the decompressed body is returned unchanged, preserving tool arguments and reasoning content. The upstream model name seen by the client may differ from the name in the request.
+  - The upstream `Content-Type` must match the response format. JSON (including Gemini streaming arrays) uses `application/json` or `application/*+json` with the `+json` suffix; SSE uses `text/event-stream`. If it is missing or does not match, Metapi falls back to normal processing.
 
-If the upstream rejects the original content, Metapi can resend the processed request according to compatibility rules. In usage log details, each body-processing method is shown in send order; retry reasons are deduplicated and displayed together.
+With original-content forwarding enabled for regular API Keys on New API and Sub2API, public Gemini `v1beta` requests can be sent directly to the upstream. For generation requests, if the endpoint is missing, Metapi tries a compatible endpoint only if conversion is allowed, no usage has been returned, and the required output format is compatible. Count requests use the upstream’s `countTokens`; some gateway versions report that it is unsupported.
 
-Once an as-is forwarded streaming response starts returning, it will not be resent through another channel or supplemented with a missing ending marker. If the upstream errors or disconnects early, the client may receive only partial content. If a single event is too large, its content is still forwarded, but the log may show an unknown end reason.
+If the upstream rejects the unchanged request, Metapi can resend a processed request according to compatibility rules. Usage log details show how each request body was processed, in send order; retry reasons are deduplicated and displayed as a summary.
 
-As-is forwarding does not fill in usage parameters. For Chat streaming usage, have the client explicitly send `"stream_options":{"include_usage":true}`. If the upstream does not report usage and it cannot be retrieved afterward, usage and costs will be left blank in the log.
+Once an unchanged streaming response begins, it is not resent through another channel, and missing end markers are not added. If the upstream errors midstream or disconnects early, the client may receive only partial content. If a single event is too large, its content is still forwarded, but the log may show an unknown end reason.
 
-### Site-Level Proxy {#站点级代理}
+Unchanged forwarding does not fill in usage parameters. If Chat streaming usage is needed, have the client explicitly send `"stream_options":{"include_usage":true}`. If the upstream does not report usage and it cannot be retrieved afterward, usage and costs in the log are left blank.
 
-Each site can be configured with its own proxy, which takes precedence over the global `SYSTEM_PROXY_URL`:
+### Site-level proxy {#站点级代理}
+
+Each site can have its own proxy configuration, which takes precedence over the global `SYSTEM_PROXY_URL`:
 
 ```
 站点专用代理 > 全局系统代理 > 直连
@@ -465,48 +472,48 @@ Each site can be configured with its own proxy, which takes precedence over the 
 
 **Configuration:**
 
-1. Enter a value in the “Proxy URL” field on the site edit page.
+1. Enter a value in the “Proxy URL” field on the site editing page.
 2. Format: `http://proxy-host:port` or `socks5://proxy-host:port`
-3. Supports HTTP / HTTPS / SOCKS5 proxies.
+3. HTTP / HTTPS / SOCKS5 proxies are supported.
 
-### Site Weight {#站点权重}
+### Site weight {#站点权重}
 
 **Global weight (`global_weight`):** Affects the routing probability of all channels under the site.
 
 - Default value: `1.0`
 - Range: `0.1` ~ `10.0`
 - Examples:
-  - Set to `2.0` — doubles the probability of selecting a channel on this site
-  - Set to `0.5` — halves the probability of selecting a channel on this site
+  - Set to `2.0` — doubles the probability that a channel under this site is selected.
+  - Set to `0.5` — halves the probability that a channel under this site is selected.
 
-**Configuration location:** Site edit page → Advanced settings → Global weight
+**Configuration location:** Site editing page → Advanced settings → Global weight
 
-### External Check-In URL {#外部签到-url}
+### External check-in URL {#外部签到-url}
 
-**Use cases:** Some sites use a non-standard path for their check-in endpoint, or require an external service to trigger check-in.
+**Use case:** Some sites have non-standard check-in endpoint paths or require an external service to trigger check-in.
 
 **Configuration:**
 
-1. Enter a value in the “External Check-In URL” field on the site edit page.
-2. Metapi sends a POST request to that URL to perform the check-in.
-3. Account credentials are automatically included in the request headers.
+1. Enter a value in the “External check-in URL” field on the site editing page.
+2. Metapi sends a POST request to this URL to perform check-in.
+3. The request headers automatically include the account credentials.
 
-### API Request URL Pool {#api-请求地址池}
+### API request URL pool {#api-请求地址池}
 
-Many sites no longer use “one URL for both the admin panel and `/v1/*` API requests.”
+Many sites no longer use “one URL for both the admin panel and `/v1/*` API requests”.
 
 Metapi now supports separating these two layers:
 
-- **Main site URL**: Used for login, check-in, admin APIs, and system access token management
-- **API request URL pool**: Used to forward model requests such as `/v1/*`, `/chat/completions`, and `/responses`
+- **Main Site URL**: Used for login, check-ins, backend APIs, and system access token management
+- **API Request Address Pool**: Used to actually forward model requests such as `/v1/*`, `/chat/completions`, and `/responses`
 
-Use an API request URL pool when:
+Suitable scenarios for entering an API request address pool:
 
-1. The console URL and API gateway URL are different.
-2. A site has multiple API hosts that need health-based switching.
-3. You want to keep the panel URL unchanged and direct model traffic to a dedicated gateway.
+1. The console address and API gateway address are different
+2. The same site has multiple API hosts and needs health-based failover
+3. You want to keep the panel address unchanged and route model traffic only to a dedicated gateway
 
-In short:
+In simple terms:
 
 ```text
 主站点 URL = 控制面
@@ -517,11 +524,11 @@ API 请求地址池 = 数据面
 
 ## 🔍 Automatic Site Detection {#🔍-站点自动检测}
 
-Metapi can automatically identify site types. The current detection priority is as follows:
+Metapi supports automatic site type detection. The current detection priority is as follows:
 
 ### 1. Official Preset Detection {#_1-官方预设检测}
 
-The following addresses are prioritized as official presets and return `initializationPresetId`:
+The following addresses are recognized as official presets first, and return `initializationPresetId`:
 
 | URL / Feature | Detection Result |
 |------|------|
@@ -546,11 +553,11 @@ The following addresses are prioritized as official presets and return `initiali
 | `api.nodecode.ai` or `api.nodecode.ai/v1` | `nodecode-openai` |
 
 > [!NOTE]
-> The official presets for DeepSeek and Kimi require HTTPS. Zhipu's `open.bigmodel.cn/api/anthropic` is also used for the standard API, so the API URL alone does not identify it as a coding plan. After manually selecting the `claude` platform, this URL can match the `zhipu-coding-plan-claude` preset.
+> Official DeepSeek and Kimi presets require HTTPS. Zhipu's `open.bigmodel.cn/api/anthropic` is also used for the standard API; the address alone cannot identify it as a coding plan. After manually selecting the `claude` platform, this address can match the `zhipu-coding-plan-claude` preset.
 
 ### 2. URL Feature Detection {#_2-url-特征检测}
 
-Automatically identify the platform based on keywords in the URL:
+Automatically identify based on keywords in the URL:
 
 | URL Feature | Identified As |
 |----------|--------|
@@ -564,17 +571,17 @@ Automatically identify the platform based on keywords in the URL:
 
 ### 3. Page Title Detection {#_3-页面标题检测}
 
-Visit the site's home page and parse the `<title>` tag to identify the platform type.
+Visit the site homepage and parse the `<title>` tag to identify the platform type.
 
 ### 4. API Probing {#_4-api-探测}
 
-Try each platform's characteristic endpoint in sequence:
+Try each platform's feature-specific endpoint in order:
 
 - New API: `/api/status` returns `system_name`
 - OpenAI: `/v1/models` returns a model list
 - CPA: `/v0/management/openai-compatibility` returns compatibility information or characteristic response headers
 
-**Manual selection:** If automatic detection fails, you can manually select a platform type or choose an official preset directly when adding a site.
+**Manual selection:** If automatic detection fails, you can manually select the platform type or directly choose an official preset when adding a site.
 
 ---
 
@@ -582,34 +589,34 @@ Try each platform's characteristic endpoint in sequence:
 
 Metapi automatically tracks the health status of each account:
 
-| Status | Description | Trigger Condition |
-|------|----------|----------|
-| `healthy` | Healthy | Recent requests succeeded and the balance is sufficient |
-| `degraded` | Degraded | Some models are unavailable, or the balance is insufficient |
-| `unhealthy` | Unhealthy | Consecutive failures or expired credentials |
-| `disabled` | Disabled | Manually disabled or the site is disabled |
+| Status | Description | Trigger conditions |
+|------|------|----------|
+| `healthy` | Healthy | Recent requests succeeded; sufficient balance |
+| `degraded` | Degraded | Some models are unavailable, or balance is insufficient |
+| `unhealthy` | Unhealthy | Repeated failures, or credentials have expired |
+| `disabled` | Disabled | Manually disabled or disabled by the site |
 
-A failed balance query on the first attempt for a session connection is also recorded in the health status. If the site explicitly rejects the session credentials, the connection is marked as expired. Please log in again or bind valid credentials. Balance query permissions for official DeepSeek and Kimi API keys are independent of model forwarding; a failed balance query will not cause the connection to expire.
+A failed balance query during the initial session connection is also recorded as a health status. If the site explicitly rejects the session credentials, the connection is marked as expired. Please sign in again or bind valid credentials. Balance query permissions for official DeepSeek and Kimi API keys are independent of model forwarding, so a failed balance query will not cause the connection to expire.
 
-**Automatic recovery:** Accounts in the `unhealthy` state are retried periodically and automatically recover to `healthy` upon success.
+**Automatic recovery:** Accounts in the `unhealthy` status are retried periodically and automatically return to `healthy` after a successful retry.
 
 ---
 
 ## 📰 Site announcements {#📰-站点公告}
 
-Metapi periodically fetches announcements from connected sites and, when it discovers one for the first time, adds it to in-app notifications and the “Site announcements” page.
+Metapi periodically fetches announcements from connected sites and adds them to in-app notifications and the “Site announcements” page when first discovered.
 
 Currently supported announcement sources:
 
-- `new-api`: Reads site-wide announcements from `/api/notice`
-- `sub2api`: Reads the announcement list from `/api/v1/announcements`
+- `new-api`: Retrieves site-wide announcements from `/api/notice`
+- `sub2api`: Retrieves the announcement list from `/api/v1/announcements`
 
 Behavior:
 
-1. Announcements discovered for the first time trigger one Metapi notification.
-2. When previously saved announcements are synced again, only the local records are updated.
-3. For announcement APIs such as `sub2api` that require an authenticated session, Metapi prioritizes session tokens from enabled accounts on the site.
-4. The clear operation on the “Site announcements” page only affects the Metapi local database.
+1. An announcement triggers a Metapi notification the first time it is discovered.
+2. When a previously saved announcement is synced again, only the local record is updated.
+3. For announcement APIs such as `sub2api` that require an authenticated session, the session token of an enabled account under the site is used first.
+4. Clearing the “Site announcements” page only affects the local Metapi database.
 
 ---
 
@@ -619,26 +626,26 @@ Behavior:
 
 **Possible causes:**
 
-1. The site URL is incorrect.
-   - For generic platforms, the root URL is commonly used; an unnecessary `/v1` may have been added by mistake.
-   - For official presets, the opposite applies: **do not** manually remove the `/v1` / `/anthropic` / `/api/coding/...` automatically added by the preset.
-2. The network is unreachable (check proxy settings or the firewall).
-3. The credentials are invalid (revalidate the account password, Session, or API Key).
-4. The main site URL differs from the actual API request URL, but no API request URL pool has been configured.
+1. Incorrect site URL
+   - For generic platforms, the root address is commonly used; an unwanted `/v1` may have been appended by mistake.
+   - The opposite applies to official presets: **do not** manually remove the `/v1` / `/anthropic` / `/api/coding/...` automatically included by the preset.
+2. Network connectivity issue (check proxy settings or firewall)
+3. Invalid credentials (re-verify the account password, Session, or API Key)
+4. The main site URL differs from the actual API request URL, but no API request URL pool has been configured yet
 
 **Solutions:**
 
 - Click “Test connection” on the site details page.
-- Check the error information in “Event logs”.
-- Check the request details in “Proxy logs”.
+- Check the error details in “Event logs”.
+- Review request details in “Proxy logs”.
 
-### Issue: New API account prompts “New-API-User header required” {#问题-new-api-账号提示「需要-new-api-user-头」}
+### Issue: New API account reports “New-API-User header required” {#问题-new-api-账号提示「需要-new-api-user-头」}
 
 **Cause:** This site is a New API derivative and requires a User ID.
 
 **Solutions:**
 
-1. Metapi detects the User ID automatically, so manual configuration is usually unnecessary.
+1. Metapi automatically detects the User ID; manual configuration is usually unnecessary.
 2. If automatic detection fails, enter it manually under “Additional configuration” on the account edit page:
 
    ```json
@@ -649,39 +656,39 @@ Behavior:
 
 ### Issue: Why doesn’t CPA have account login, check-in, or balance refresh? {#问题-cpa-为什么没有账号登录、签到、余额刷新}
 
-**Cause:** `cliproxyapi` / CPA is handled in Metapi as a standard API provider, with a focus on model discovery and proxy calls. It is not handled as a traditional panel site.
+**Cause:** `cliproxyapi` / CPA is handled in Metapi as a standard API provider, with a focus on model discovery and proxy calls rather than traditional panel-site features.
 
 **Solutions:**
 
 - Use API Key mode directly.
-- Don’t troubleshoot it using the “username and password login + automatic check-in” approach.
+- Don’t troubleshoot it as “username and password login + automatic check-in”.
 
 ### Issue: When should I stop using account management and switch to OAuth management? {#问题-什么时候不该再用账号管理-而应该去-oauth-管理}
 
-Choose the appropriate entry point based on [credential types and use cases](./oauth.md#和普通站点-api-key-的区别).
+Choose the appropriate entry point based on [Credential types and use cases](./oauth.md#和普通站点-api-key-的区别).
 
 ### Issue: Check-in failed {#问题-签到失败}
 
 **Possible causes:**
 
-1. The credentials have expired (the Access Token has reached its expiration time).
+1. Credentials have expired (the Access Token has reached its expiration date).
 2. The site’s check-in API has changed.
-3. You have already checked in (some sites limit check-ins to once per day).
+3. You have already checked in (some sites allow only one check-in per day).
 
 **Solutions:**
 
 - Check the failure reason in “Check-in logs”.
-- Try logging in again to obtain new credentials.
-- Configure an “External check-in URL” to use an alternative check-in method.
+- Try signing in again to obtain new credentials.
+- Configure “External check-in URL” to use a backup check-in method.
 
-### Issue: The displayed balance is inaccurate {#问题-余额显示不准确}
+### Issue: Balance is displayed inaccurately {#问题-余额显示不准确}
 
-**Cause:** Balance units differ between platforms.
+**Cause:** Balance units vary between platforms.
 
 **Details:**
 
-- New API uses the site-declared `quota_per_unit` to calculate balances and quota rewards. If it is missing or invalid, each unit is calculated as 500,000 quota.
-- OpenAI / Claude / Gemini / CPA: Official or compatible APIs usually don’t provide a balance lookup API, so the balance is displayed as `N/A`.
+- New API uses the `quota_per_unit` declared by the site to convert balances and quota rewards. If it is missing or invalid, the conversion uses 500,000 quota units per unit.
+- OpenAI / Claude / Gemini / CPA: Official or compatible APIs generally do not provide a balance query endpoint, so the balance is displayed as `N/A`.
 
 ---
 
@@ -689,16 +696,16 @@ Choose the appropriate entry point based on [credential types and use cases](./o
 
 | Scenario | Recommended credential type | Reason |
 |------|-------------|------|
-| Personal site, full functionality required | Username and password / Access Token | Supports automatic check-in and account token management |
-| Shared account, read-only access | Access Token | Avoids password exposure |
+| Personal site requiring full functionality | Username and password / Access Token | Supports automatic check-ins and account token management |
+| Shared account with read-only access | Access Token | Avoids exposing the password |
 | Model calls only | API Token | Principle of least privilege |
-| Provider-native account | [OAuth](./oauth.md) | The provider authorizes and refreshes the connection |
+| Native provider account | [OAuth](./oauth.md) | Provider authorizes and refreshes the connection |
 
 ---
 
 ## 🔗 Related documentation {#🔗-相关文档}
 
 - [Configuration](./configuration.md) — Environment variables and routing parameters
-- [OAuth management](./oauth.md) — Account authorization and relinking
+- [OAuth management](./oauth.md) — Account authorization and rebinding
 - [Client integration](./client-integration.md) — Downstream application configuration
-- [FAQ](./faq.md) — Troubleshooting and optimization tips
+- [FAQ](./faq.md) — Troubleshooting and optimization recommendations
