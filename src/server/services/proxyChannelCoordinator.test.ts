@@ -237,10 +237,10 @@ describe('proxyChannelCoordinator', () => {
     expect(lease.status).toBe('acquired');
     if (lease.status !== 'acquired') return;
 
-    expect(proxyChannelCoordinator.getActiveChannelIds()).toEqual([23]);
+    expect([...proxyChannelCoordinator.getActiveChannelSources().keys()]).toEqual([23]);
 
     lease.lease.release();
-    expect(proxyChannelCoordinator.getActiveChannelIds()).toEqual([]);
+    expect([...proxyChannelCoordinator.getActiveChannelSources().keys()]).toEqual([]);
   });
 
   it('reports active and waiting load for a guarded session channel', async () => {

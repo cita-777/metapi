@@ -1,4 +1,6 @@
-﻿import { usesManagementKey } from '../../shared/siteConnectionModes.js';
+﻿import {
+  loadRouteCredentials, resolveChannelTokenValue, resolveRouteUnitMemberTokenValue, type RouteUnitMember,
+} from './routeChannelCredentials.js';
 import assert from 'node:assert/strict';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { clampNumber } from '../shared/numbers.js';
@@ -46,13 +48,11 @@ import {
   type RouteRoutingStrategy,
 } from './routeRoutingStrategy.js';
 import { type DownstreamRoutingPolicy, EMPTY_DOWNSTREAM_ROUTING_POLICY } from './downstreamPolicyTypes.js';
-import { getAccountFallbackToken, indexAccountFallbackTokens, isUsableAccountToken } from './accountTokenService.js';
+import { getAccountFallbackToken, isUsableAccountToken } from './accountTokenService.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { parseCodexQuotaResetHint } from './oauth/quota.js';
 import {
   getOauthRouteUnitStrategyLabel,
-  listOauthRouteUnitMembersByUnitIds,
-  loadOauthRouteUnitSummariesByIds,
   type OAuthRouteUnitSummary,
 } from './oauth/routeUnitService.js';
 import {
@@ -77,12 +77,7 @@ interface RouteMatch {
     site: typeof schema.sites.$inferSelect;
     token: typeof schema.accountTokens.$inferSelect | null;
     routeUnit: OAuthRouteUnitSummary | null;
-    routeUnitMembers: Array<{
-      member: typeof schema.oauthRouteUnitMembers.$inferSelect;
-      account: typeof schema.accounts.$inferSelect;
-      site: typeof schema.sites.$inferSelect;
-      fallbackTokenId: number | null;
-    }>;
+    routeUnitMembers: RouteUnitMember[];
   }>;
 }
 
@@ -382,6 +377,21 @@ type RouteRow = typeof schema.tokenRoutes.$inferSelect & {
 };
 type EnabledRoute = RouteRow & { emptyExact: boolean };
 type ChannelRow = typeof schema.routeChannels.$inferSelect;
+export type ProbeSnapshot = {
+  source: ProxySourceSnapshot;
+  channel: ChannelRow;
+  member?: RouteUnitMember['member'];
+};
+
+type FailureState = Pick<ChannelRow, 'lastFailAt' | 'cooldownUntil' | 'failCount' | 'consecutiveFailCount' | 'cooldownLevel'>;
+
+function sameFailure(left: FailureState, right: FailureState) {
+  return left.cooldownUntil === right.cooldownUntil && left.lastFailAt === right.lastFailAt
+    && left.failCount === right.failCount && left.consecutiveFailCount === right.consecutiveFailCount
+    && left.cooldownLevel === right.cooldownLevel;
+}
+
+const clearCooldown = { cooldownUntil: null, lastFailAt: null, consecutiveFailCount: 0, cooldownLevel: 0 };
 
 type RouteCacheSnapshot = {
   loadedAt: number;
@@ -445,31 +455,6 @@ async function loadEnabledRoutes(nowMs = Date.now()): Promise<EnabledRoute[]> {
   }));
   if (generation === routeCacheGeneration) routeCacheSnapshot = { loadedAt: nowMs, routes };
   return routes;
-}
-
-/** 普通选路和草稿共用同一批令牌，池成员可能不是外层通道的账号。 */
-async function loadRouteCredentials(unitIds: number[], accounts: RouteChannelCandidate['account'][]) {
-  const [units, rowsByUnit] = await Promise.all([
-    loadOauthRouteUnitSummariesByIds(unitIds),
-    listOauthRouteUnitMembersByUnitIds(unitIds),
-  ]);
-  const apiTokens = new Map(accounts.map(({ id, apiToken }) => [id, apiToken]));
-  for (const rows of rowsByUnit.values()) {
-    for (const { account } of rows) {
-      if (account.apiToken) apiTokens.set(account.id, account.apiToken);
-    }
-  }
-  const tokenRows: Array<typeof schema.accountTokens.$inferSelect> = apiTokens.size
-    ? await db.select().from(schema.accountTokens).where(inArray(schema.accountTokens.accountId, [...apiTokens.keys()])).all()
-    : [];
-  const fallbackByAccountId = indexAccountFallbackTokens(tokenRows, (id) => apiTokens.get(id));
-  const members = new Map<number, RouteChannelCandidate['routeUnitMembers']>();
-  for (const [id, rows] of rowsByUnit) {
-    members.set(id, rows.map(({ member, account, site }) => ({
-      member, account, site, fallbackTokenId: fallbackByAccountId.get(account.id)?.id ?? null,
-    })));
-  }
-  return { units, members, tokenRows, fallbackByAccountId };
 }
 
 /** 只为选路副本补齐来源模型，模型列表仍读取通道的显式配置。 */
@@ -1817,9 +1802,9 @@ export class TokenRouter {
             options.downstreamPolicy ?? DEFAULT_DOWNSTREAM_POLICY, new Date(now).toISOString(), now);
           if (!member) return;
           ({ site, account } = member);
-          tokenValue = this.resolveRouteUnitMemberTokenValue(member) ?? undefined;
+          tokenValue = resolveRouteUnitMemberTokenValue(member) ?? undefined;
         } else {
-          tokenValue = this.resolveChannelTokenValue(candidate, modelName) ?? undefined;
+          tokenValue = resolveChannelTokenValue(candidate, modelName) ?? undefined;
         }
         if (!tokenValue) return;
       }
@@ -1978,85 +1963,47 @@ export class TokenRouter {
     latencyMs: number,
     modelName?: string | null,
     actualAccountId?: number,
+    expected?: ProbeSnapshot,
   ) {
-    await ensureSiteRuntimeHealthStateLoaded();
-    const row = await db.select()
-      .from(schema.routeChannels)
-      .innerJoin(schema.accounts, eq(schema.routeChannels.accountId, schema.accounts.id))
-      .where(eq(schema.routeChannels.id, channelId))
-      .get();
-    if (!row) return;
+    await this.withOutcomeIdentity(channelId, actualAccountId, expected?.source, async (database, accountId) => {
+      const { routeChannels, accounts, oauthRouteUnitMembers } = schema;
+      const row = await database.select({ channel: routeChannels, siteId: accounts.siteId })
+        .from(routeChannels).innerJoin(accounts, eq(routeChannels.accountId, accounts.id))
+        .where(eq(routeChannels.id, channelId)).get();
+      if (!row) return;
 
-    const ch = row.route_channels;
-    const account = row.accounts;
-    if (typeof ch.oauthRouteUnitId === 'number' && ch.oauthRouteUnitId > 0) {
-      const targetAccountId = Number.isFinite(actualAccountId) && (actualAccountId ?? 0) > 0
-        ? Math.trunc(actualAccountId!)
-        : account.id;
-      const nowIso = new Date().toISOString();
-      const memberRow = await db.select({
-        member: schema.oauthRouteUnitMembers,
-        account: schema.accounts,
-      }).from(schema.oauthRouteUnitMembers)
-        .innerJoin(schema.accounts, eq(schema.oauthRouteUnitMembers.accountId, schema.accounts.id))
-        .where(and(
-          eq(schema.oauthRouteUnitMembers.unitId, ch.oauthRouteUnitId),
-          eq(schema.oauthRouteUnitMembers.accountId, targetAccountId),
-        ))
-        .get();
+      // 探测可能比下一次失败更晚返回，只解除派发时观察到的那次冷却。
+      const { channel } = row;
+      if (expected && (channel.oauthRouteUnitId !== expected.channel.oauthRouteUnitId
+        || channel.tokenId !== expected.channel.tokenId || channel.sourceModel !== expected.channel.sourceModel
+        || channel.routeId !== expected.channel.routeId || !sameFailure(channel, expected.channel))) return;
 
-      if (memberRow) {
-        const changes = {
-          cooldownUntil: null,
-          lastFailAt: null,
-          consecutiveFailCount: 0,
-          cooldownLevel: 0,
-          updatedAt: nowIso,
-        };
-        await db.update(schema.oauthRouteUnitMembers).set(changes)
-          .where(eq(schema.oauthRouteUnitMembers.id, memberRow.member.id)).run();
-        patchCachedPoolMember(memberRow.member.unitId, memberRow.member.accountId, changes);
-        recordSiteRuntimeSuccess(memberRow.account.siteId, latencyMs, modelName);
-      } else {
-        recordSiteRuntimeSuccess(account.siteId, latencyMs, modelName);
+      let healthSiteId = row.siteId;
+      let patchMember: (() => void) | undefined;
+      if (channel.oauthRouteUnitId) {
+        const current = await database.select({ member: oauthRouteUnitMembers, siteId: accounts.siteId })
+          .from(oauthRouteUnitMembers).innerJoin(accounts, eq(oauthRouteUnitMembers.accountId, accounts.id))
+          .where(and(
+            eq(oauthRouteUnitMembers.unitId, channel.oauthRouteUnitId),
+            eq(oauthRouteUnitMembers.accountId, accountId ?? channel.accountId),
+          )).get();
+        if (!current) return;
+        const { member } = current;
+        if (expected && (!expected.member || member.id !== expected.member.id || !sameFailure(member, expected.member))) return;
+        const changes = { ...clearCooldown, updatedAt: new Date().toISOString() };
+        await database.update(oauthRouteUnitMembers).set(changes).where(eq(oauthRouteUnitMembers.id, member.id)).run();
+        patchMember = () => patchCachedPoolMember(member.unitId, member.accountId, changes);
+        healthSiteId = current.siteId;
       }
 
-      await db.update(schema.routeChannels).set({
-        cooldownUntil: null,
-        lastFailAt: null,
-        consecutiveFailCount: 0,
-        cooldownLevel: 0,
-      }).where(eq(schema.routeChannels.id, channelId)).run();
-      patchCachedChannel(channelId, (channel) => {
-        channel.cooldownUntil = null;
-        channel.lastFailAt = null;
-        channel.consecutiveFailCount = 0;
-        channel.cooldownLevel = 0;
-      });
-      return;
-    }
-
-    const needsChannelReset = !!ch.cooldownUntil
-      || !!ch.lastFailAt
-      || (ch.consecutiveFailCount ?? 0) > 0
-      || (ch.cooldownLevel ?? 0) > 0;
-
-    if (needsChannelReset) {
-      await db.update(schema.routeChannels).set({
-        cooldownUntil: null,
-        lastFailAt: null,
-        consecutiveFailCount: 0,
-        cooldownLevel: 0,
-      }).where(eq(schema.routeChannels.id, channelId)).run();
-      patchCachedChannel(channelId, (channel) => {
-        channel.cooldownUntil = null;
-        channel.lastFailAt = null;
-        channel.consecutiveFailCount = 0;
-        channel.cooldownLevel = 0;
-      });
-    }
-
-    recordSiteRuntimeSuccess(account.siteId, latencyMs, modelName);
+      const reset = channel.cooldownUntil || channel.lastFailAt || channel.consecutiveFailCount || channel.cooldownLevel;
+      if (reset) await database.update(routeChannels).set(clearCooldown).where(eq(routeChannels.id, channelId)).run();
+      return () => {
+        patchMember?.();
+        if (reset) patchCachedChannel(channelId, cached => Object.assign(cached, clearCooldown));
+        recordSiteRuntimeSuccess(healthSiteId, latencyMs, modelName);
+      };
+    });
   }
 
   /**
@@ -2498,17 +2445,6 @@ export class TokenRouter {
     return (await loadRouteMatches([route], enabled, reloadChannels)).get(route.id)!;
   }
 
-  private resolveRouteUnitMemberTokenValue(candidate: {
-    site: typeof schema.sites.$inferSelect;
-    account: typeof schema.accounts.$inferSelect;
-  }): string | null {
-    if (usesManagementKey(candidate.site.platform)) return null;
-    const oauthAccessToken = candidate.account.accessToken.trim();
-    if (oauthAccessToken) return oauthAccessToken;
-    const apiToken = candidate.account.apiToken?.trim();
-    return apiToken || null;
-  }
-
   private buildRouteUnitMemberDispatchCandidate(
     outerCandidate: RouteChannelCandidate,
     memberCandidate: RouteChannelCandidate['routeUnitMembers'][number],
@@ -2544,7 +2480,7 @@ export class TokenRouter {
       reasonParts.push(`站点状态=${memberCandidate.site.status || 'disabled'}`);
     }
 
-    const tokenValue = this.resolveRouteUnitMemberTokenValue(memberCandidate);
+    const tokenValue = resolveRouteUnitMemberTokenValue(memberCandidate);
     const downstreamExclusionReason = this.resolveDownstreamExclusionReason(memberCandidate, tokenValue, options.downstreamPolicy);
     if (downstreamExclusionReason) {
       reasonParts.push(downstreamExclusionReason);
@@ -2656,38 +2592,6 @@ export class TokenRouter {
     patchCachedPoolMember(routeUnitId, accountId, changes);
   }
 
-  private resolveChannelTokenValue(candidate: {
-    channel: typeof schema.routeChannels.$inferSelect;
-    account: typeof schema.accounts.$inferSelect;
-    site?: typeof schema.sites.$inferSelect | null;
-    token: typeof schema.accountTokens.$inferSelect | null;
-  }, actualModel?: string): string | null {
-    if (usesManagementKey(candidate.site?.platform)) {
-      const selected = candidate.channel.tokenId ? candidate.token?.token : candidate.account.apiToken;
-      if (!selected?.trim() || selected.trim() === candidate.account.accessToken.trim() || getOauthInfoFromAccount(candidate.account)) return null;
-    }
-    if (candidate.token && !isAccountTokenCurrentIdentity(candidate.token, candidate.account)) return null;
-    if (candidate.token && !isUsableAccountToken(candidate.token)) return null;
-    if (candidate.token && actualModel !== undefined && !isAccountTokenModelAllowed(candidate.token.modelAllowlist, actualModel)) return null;
-    if (candidate.channel.tokenId) {
-      if (!candidate.token) return null;
-      if (!isUsableAccountToken(candidate.token)) return null;
-      const token = candidate.token.token.trim();
-      return token ? token : null;
-    }
-
-    if (getOauthInfoFromAccount(candidate.account)) {
-      const accessToken = candidate.account.accessToken.trim();
-      if (accessToken) return accessToken;
-      return null;
-    }
-
-    const fallback = candidate.account.apiToken?.trim();
-    if (fallback) return fallback;
-
-    return null;
-  }
-
   private resolveDownstreamExclusionReason(
     candidate: RouteChannelCandidate | RouteChannelCandidate['routeUnitMembers'][number],
     tokenValue: string | null,
@@ -2755,7 +2659,7 @@ export class TokenRouter {
       reasonParts.push(`站点状态=${candidate.site.status || 'disabled'}`);
     }
 
-    const tokenValue = this.resolveChannelTokenValue(candidate, options.actualModel ?? options.requestedModel);
+    const tokenValue = resolveChannelTokenValue(candidate, options.actualModel ?? options.requestedModel);
     const downstreamExclusionReason = this.resolveDownstreamExclusionReason(candidate, tokenValue, options.downstreamPolicy);
     if (downstreamExclusionReason) {
       reasonParts.push(downstreamExclusionReason);
@@ -2866,7 +2770,7 @@ export class TokenRouter {
         excludeChannelIds,
       );
       if (!member || !selected.routeUnit) return null;
-      resolvedRouteUnitMemberTokenValue = this.resolveRouteUnitMemberTokenValue(member);
+      resolvedRouteUnitMemberTokenValue = resolveRouteUnitMemberTokenValue(member);
       dispatchCandidate = this.buildRouteUnitMemberDispatchCandidate(selected, member);
     }
 
@@ -2885,7 +2789,7 @@ export class TokenRouter {
       const currentToken: typeof schema.accountTokens.$inferSelect | undefined = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, dispatchCandidate.token.id)).get();
       if (!currentToken || currentToken.revision !== dispatchCandidate.token.revision || !isUsableAccountToken(currentToken) || !isAccountTokenCurrentIdentity(currentToken, currentAccount) || !isAccountTokenModelAllowed(currentToken.modelAllowlist, actualModel)) return null;
     }
-    const tokenValue = resolvedRouteUnitMemberTokenValue ?? this.resolveChannelTokenValue(dispatchCandidate, actualModel);
+    const tokenValue = resolvedRouteUnitMemberTokenValue ?? resolveChannelTokenValue(dispatchCandidate, actualModel);
     if (!tokenValue) return null;
     if (lifecycle && identity) {
       identity.accounts.set(dispatchCandidate.account.id, dispatchCandidate.account.identityRevision);
