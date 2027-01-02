@@ -2473,7 +2473,6 @@ export class TokenRouter {
       if (!pinned) return null;
       if (pinnedAccountId !== undefined) {
         if (isOauthRouteUnitCandidate(pinned)) {
-          if (!pinned.routeUnit?.enabled) return null;
           pinned = {
             ...pinned,
             routeUnitMembers: pinned.routeUnitMembers.filter(({ account }) => account.id === pinnedAccountId),
@@ -2771,7 +2770,9 @@ export class TokenRouter {
     if (!candidate.channel.enabled) reasonParts.push('通道禁用');
 
     if (isOauthRouteUnitCandidate(candidate)) {
-      if (this.getEligibleRouteUnitMembers(candidate, options).length === 0) {
+      if (!candidate.routeUnit?.enabled) {
+        reasonParts.push('路由池已停用或不存在');
+      } else if (this.getEligibleRouteUnitMembers(candidate, options).length === 0) {
         reasonParts.push(excludeChannelIds.includes(candidate.channel.id)
           ? '路由池没有剩余可用成员'
           : `路由池成员不可用（${candidate.routeUnit?.name || getOauthRouteUnitStrategyLabel(candidate.routeUnit?.strategy || 'round_robin')}）`);

@@ -64,6 +64,7 @@ export const serverTranslations: Record<string, string> = {
   '原 API 请求地址已不可用': 'The original API endpoint is no longer available',
   '下游密钥不允许此模型': 'The downstream key does not allow this model',
   '路由池没有剩余可用成员': 'No available members remain in the routing pool',
+  '路由池已停用或不存在': 'The route pool is disabled or missing',
   '{0} 协议支持情况未知，仅同协议，已排除': 'Excluded because support for {0} is unknown',
   '{0} 协议不支持当前请求，仅同协议，已排除': 'Excluded because this channel cannot handle the request with {0}',
   '{0} 协议支持情况未知，优先同协议，已后移': 'Lower priority because support for {0} is unknown',
