@@ -54,7 +54,7 @@
 - 请求字段有小驼峰和下划线两种写法。同时出现时取小驼峰的值，显式的 `false`、`0`、`null` 也算有值。别名只在协议定义的层级处理，不递归改写用户的 schema、`args` 和 `response`。
 - 原生转发保留输入的写法。工具和生成配置没有命中 [inbound.ts](../../../src/server/transformers/gemini/generate-content/inbound.ts) 里的**基础名单**时整项保留，否则会丢掉上游扩展。扩充另一份名单不能缩小这个范围，新增字段前核对官方定义。
 - 思考预算只有明确为零才表示关闭。兼容转换把 `-1` 当作未指定，原生转发原样保留。
-- `countTokens` 有内层 `generateContentRequest` 时以内层为准，但鉴权和选路看外层模型，内外冲突时用映射后的实际模型覆盖内层。计数结果不计入生成用量。
+- `countTokens` 用路径或顶层模型鉴权和选路。Gemini CLI 的计数请求没有顶层模型时，用 `request.model` 中的模型资源名。内层 `generateContentRequest` 只决定要计数的内容，转发时用映射后的实际模型覆盖内层。计数结果不计入生成用量。
 - 部分账户通道把非流式请求改成流式，再合成 JSON。合成时只合并相邻且属性相同的文本，不能跨过带签名的工具调用。没有 `index` 的候选按本帧位置归属，位置被占时取最小的空位。
 - 候选的平均对数概率以上游最近一次报告为准，不跨帧相加或推算。
 - [antigravityExecutor.ts](../../../src/server/proxy-core/executors/antigravityExecutor.ts) 对生成请求的特殊改写只用于 Antigravity，不能扩散到普通 API Key 上游和 `countTokens`。

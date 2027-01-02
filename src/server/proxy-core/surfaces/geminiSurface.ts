@@ -31,6 +31,7 @@ import { normalizeUpstreamFinalResponse } from '../../transformers/shared/normal
 import { googleInternalPath } from '../providers/googleInternalPath.js';
 import { resolveAntigravityProviderAction } from '../providers/antigravityRuntime.js';
 import {
+  geminiCliRequestedModel,
   unwrapGeminiCliRequest,
   wrapGeminiCliRequest,
 } from '../../transformers/gemini/generate-content/cliBridge.js';
@@ -276,35 +277,20 @@ export async function geminiProxyRoute(app: FastifyInstance) {
   const handleGenerateContent = async (
     request: FastifyRequest,
     reply: FastifyReply,
-    options?: {
-      downstreamProtocol?: 'gemini' | 'gemini-cli';
-      action?: 'generateContent' | 'streamGenerateContent' | 'countTokens';
-    },
+    cliAction?: 'generateContent' | 'streamGenerateContent' | 'countTokens',
   ) => {
     const requestStartedAtMs = Date.now();
-    const downstreamProtocol = options?.downstreamProtocol || 'gemini';
-    const isGeminiCliDownstream = downstreamProtocol === 'gemini-cli';
-    const cliRequestedModel = isGeminiCliDownstream
-      ? (typeof (request.body as Record<string, unknown> | null | undefined)?.model === 'string'
-        ? String((request.body as Record<string, unknown>).model).trim()
-        : '')
-      : '';
-    const parsedPath = isGeminiCliDownstream
-      ? {
-        apiVersion: 'v1beta',
-        modelActionPath: `models/${cliRequestedModel}:${options?.action || 'generateContent'}`,
-        isStreamAction: options?.action === 'streamGenerateContent',
-        requestedModel: cliRequestedModel,
-      }
-      : geminiGenerateContentTransformer.parseProxyRequestPath({
-        rawUrl: request.raw.url || '',
-        params: request.params as { geminiApiVersion?: string } | undefined,
-      });
-    const { apiVersion, modelActionPath, isStreamAction, requestedModel } = parsedPath;
-    const isCountTokensAction = isGeminiCliDownstream
-      ? options?.action === 'countTokens'
-      : modelActionPath.endsWith(':countTokens');
     const rawUrl = request.raw.url || '';
+    const isGeminiCliDownstream = cliAction !== undefined;
+    const downstreamProtocol = isGeminiCliDownstream ? 'gemini-cli' : 'gemini';
+    const path = isGeminiCliDownstream ? null : geminiGenerateContentTransformer.parseProxyRequestPath({
+      rawUrl,
+      params: request.params as { geminiApiVersion?: string } | undefined,
+    });
+    const apiVersion = path?.apiVersion ?? 'v1beta';
+    const isCountTokensAction = path ? path.modelActionPath.endsWith(':countTokens') : cliAction === 'countTokens';
+    const isStreamAction = path ? path.isStreamAction : cliAction === 'streamGenerateContent';
+    const requestedModel = path ? path.requestedModel : geminiCliRequestedModel(request.body, isCountTokensAction);
     const wantsSseEnvelope = (
       isStreamAction
       && (isGeminiCliDownstream || /(?:^|[?&])alt=sse(?:&|$)/i.test(rawUrl))
@@ -497,10 +483,10 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             },
           });
 
-          const actualModelAction = modelActionPath.replace(
-            /^models\/[^:]+/,
-            isCountTokensAction && actualModel.startsWith('models/') ? actualModel : `models/${actualModel}`,
-          );
+          const resource = isCountTokensAction && actualModel.startsWith('models/') ? actualModel : `models/${actualModel}`;
+          const actualModelAction = path
+            ? path.modelActionPath.replace(/^models\/[^:]+/, () => resource)
+            : `${resource}:${cliAction}`;
           const internalGeminiAction = resolveAntigravityProviderAction(
             isCountTokensAction ? 'countTokens' : undefined,
             isStreamAction,
@@ -1038,24 +1024,11 @@ export async function geminiProxyRoute(app: FastifyInstance) {
   };
 
   const generateContent = async (request: FastifyRequest, reply: FastifyReply) => handleGenerateContent(request, reply);
-  const geminiCliGenerateContent = async (request: FastifyRequest, reply: FastifyReply) => handleGenerateContent(request, reply, {
-    downstreamProtocol: 'gemini-cli',
-    action: 'generateContent',
-  });
-  const geminiCliStreamGenerateContent = async (request: FastifyRequest, reply: FastifyReply) => handleGenerateContent(request, reply, {
-    downstreamProtocol: 'gemini-cli',
-    action: 'streamGenerateContent',
-  });
-  const geminiCliCountTokens = async (request: FastifyRequest, reply: FastifyReply) => handleGenerateContent(request, reply, {
-    downstreamProtocol: 'gemini-cli',
-    action: 'countTokens',
-  });
-
   app.get('/v1beta/models', listModels);
   app.get('/gemini/:geminiApiVersion/models', listModels);
   app.post('/v1beta/models/*', generateContent);
   app.post('/gemini/:geminiApiVersion/models/*', generateContent);
-  app.post('/v1internal::generateContent', geminiCliGenerateContent);
-  app.post('/v1internal::streamGenerateContent', geminiCliStreamGenerateContent);
-  app.post('/v1internal::countTokens', geminiCliCountTokens);
+  app.post('/v1internal::generateContent', (request, reply) => handleGenerateContent(request, reply, 'generateContent'));
+  app.post('/v1internal::streamGenerateContent', (request, reply) => handleGenerateContent(request, reply, 'streamGenerateContent'));
+  app.post('/v1internal::countTokens', (request, reply) => handleGenerateContent(request, reply, 'countTokens'));
 }
