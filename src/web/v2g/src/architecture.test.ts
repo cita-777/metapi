@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -11,7 +11,6 @@ const entry = workbench + 'main.tsx';
 const demo = workbench + 'demo/';
 const api = 'src/web/api.ts';
 const transport = 'src/web/apiTransport.ts';
-const read = (name: string) => readFileSync(resolve(root, name), 'utf8');
 // 防止 esbuild 在浏览器模式下默认代入 development，漏掉生产分支的依赖。
 const keepNodeEnv = { 'process.env.NODE_ENV': 'process.env.NODE_ENV' };
 
@@ -63,26 +62,32 @@ it('工作台与聚合不加载服务端或数据库，聚合独立于界面，�
 
 it('聚合不访问浏览器，页面通过会话传输请求，不在浏览器存业务数据，兼容局域网 HTTP', () => {
   const scripts = [...reachable].filter(file => /\.[cm]?[jt]sx?$/.test(file));
-  const candidates = new Set(scripts.filter(file => {
-    if (file === transport) return false;
-    const code = read(file);
-    return /\b(fetch|XMLHttpRequest|WebSocket|EventSource)\b/.test(code)
-      || (file.startsWith(workbench) && /\b(setItem|clipboard|subtle|randomUUID)\b/.test(code))
-      || (aggregation.has(file) && /\b(window|document|self|navigator|localStorage|sessionStorage)\b/.test(code));
-  }));
   // 保留可达模块间的别名。独立打包的 JS 文件也不应互相覆盖全局声明。
   const program = ts.createProgram(scripts.map(file => resolve(root, file)), {
     noResolve: true, types: [], allowJs: true, target: ts.ScriptTarget.ESNext, lib: ['lib.es5.d.ts', 'lib.dom.d.ts'],
     moduleDetection: ts.ModuleDetectionKind.Force, moduleResolution: ts.ModuleResolutionKind.Bundler,
     jsx: ts.JsxEmit.Preserve, paths: { '@/*': [resolve(root, workbench, '*')] },
   });
+  const candidates = new Set(scripts.filter(file => {
+    if (file === transport) return false;
+    const code = program.getSourceFile(resolve(root, file))!.text;
+    return /\b(fetch|XMLHttpRequest|WebSocket|EventSource)\b/.test(code)
+      || (file.startsWith(workbench) && /\b(setItem|clipboard|subtle|randomUUID)\b/.test(code))
+      || (aggregation.has(file) && /\b(window|document|self|navigator|localStorage|sessionStorage)\b/.test(code));
+  }));
   const checker = program.getTypeChecker();
   const browser = (node: ts.Node | undefined) => node && program.isSourceFileDefaultLibrary(node.getSourceFile());
   for (const file of scripts) {
     // 浏览器函数可能由一个模块导出，在另一个模块用别名调用。
     if (file === transport || !(candidates.has(file) || modules[file].imports.some(edge => candidates.has(edge.path)))) continue;
     const page = file.startsWith(workbench);
-    const shared = aggregation.has(file);
+    const restricted = new Set([
+      ...(aggregation.has(file) ? ['window', 'document', 'self', 'fetch', 'navigator', 'localStorage', 'sessionStorage'] : []),
+      ...(page ? ['clipboard', 'subtle', 'randomUUID'] : []),
+    ]);
+    function checkReference(name: string, symbol?: ts.Symbol) {
+      if (restricted.has(name) && symbol?.declarations?.some(browser)) assert.fail(file + ' 直接使用了 ' + name);
+    }
     function visit(node: ts.Node) {
       if (ts.isTypeNode(node)) return;
       if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
@@ -97,12 +102,18 @@ it('聚合不访问浏览器，页面通过会话传输请求，不在浏览器�
           if (page && name === 'randomUUID') assert.fail(file + ' 直接使用了 randomUUID');
         }
       }
-      if (ts.isIdentifier(node) || ts.isStringLiteral(node)) {
-        const name = node.text;
-        if ((shared && ['window', 'document', 'self', 'fetch', 'navigator', 'localStorage', 'sessionStorage'].includes(name))
-          || (page && ['clipboard', 'subtle', 'randomUUID'].includes(name))) {
-          if (checker.getSymbolAtLocation(node)?.declarations?.some(browser)) assert.fail(file + ' 直接使用了 ' + name);
+      if (ts.isShorthandPropertyAssignment(node)) {
+        checkReference(node.name.text, checker.getShorthandAssignmentValueSymbol(node));
+      } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
+        const key = node.propertyName ?? node.name;
+        if (ts.isIdentifier(key) || ts.isStringLiteralLike(key)) {
+          checkReference(key.text, checker.getTypeAtLocation(node.parent).getProperty(key.text));
         }
+      } else if (ts.isElementAccessExpression(node)) {
+        const key = checker.getTypeAtLocation(node.argumentExpression);
+        if (key.isStringLiteral()) checkReference(key.value, checker.getTypeAtLocation(node.expression).getProperty(key.value));
+      } else if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && restricted.has(node.text)) {
+        checkReference(node.text, checker.getSymbolAtLocation(node));
       }
       ts.forEachChild(node, visit);
     }
