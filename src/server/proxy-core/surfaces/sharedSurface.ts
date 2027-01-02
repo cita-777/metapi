@@ -30,6 +30,7 @@ import { reportProxyAllFailed, reportTokenExpired } from '../../services/alertSe
 import { isTokenExpiredError } from '../../services/alertRules.js';
 import { shouldRetryProxyRequest } from '../../services/proxyRetryPolicy.js';
 import { resolveProxyLogBilling } from '../../services/proxyBilling.js';
+import type { ProxyBillingDetails } from '../../services/modelPricingService.js';
 import type { DownstreamClientContext } from '../downstreamClientContext.js';
 import { dispatchRuntimeRequest } from '../executors/runtimeExecutor.js';
 import type { BuiltEndpointRequest, EndpointFlowFailure } from '../orchestration/endpointFlow.js';
@@ -498,7 +499,7 @@ export async function recordSurfaceSuccess(input: UsageResponseContext & {
   };
   let estimatedCost = 0;
   let billingResolved = false;
-  let billingDetails: unknown = null;
+  let billingDetails: ProxyBillingDetails | null = null;
 
   try {
     resolvedUsage = await resolveSurfaceUsage(input);
@@ -542,9 +543,8 @@ export async function recordSurfaceSuccess(input: UsageResponseContext & {
     errorMessage: input.outcome?.errorMessage ?? null,
     unconfirmedStream: input.unconfirmedStream,
     retryCount: input.retryCount,
-    ...proxyLogUsage(resolvedUsage),
+    ...proxyLogUsage(resolvedUsage, input.parsedUsage, billingDetails),
     estimatedCost: billingResolved ? estimatedCost : undefined,
-    billingDetails,
     upstreamPath: input.upstreamPath,
     attemptTimedOut: input.attemptTimedOut,
   });
