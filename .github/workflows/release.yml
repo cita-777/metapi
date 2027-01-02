@@ -461,42 +461,12 @@ jobs:
           ls -la release-assets
           ls -la server-assets
 
-      - name: Prepare draft release with all verified assets
-        shell: bash
+      - name: Publish verified assets or confirm the existing release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
           PRERELEASE: ${{ needs.verify.outputs.prerelease }}
-        run: |
-          set -euo pipefail
-          # 已公开资产保持不变；重试只继续未完成的发布推广步骤。
-          if gh release view "$RELEASE_TAG" --json isDraft,assets > release-state.json 2>/dev/null; then
-            if node -e "if (JSON.parse(require('node:fs').readFileSync('release-state.json')).isDraft) process.exit(1)"; then
-              node scripts/release/verify-public-assets.mjs release-state.json
-              echo "Release is already public; retaining its immutable assets."
-              exit 0
-            fi
-          else
-            notes=(--generate-notes)
-            # release:prepare 合成的说明放在最前面，GitHub 生成的 PR 列表作为附录接在后面。
-            if [[ -f "docs/releases/$RELEASE_TAG.md" ]]; then
-              notes=(--notes-file "docs/releases/$RELEASE_TAG.md" --generate-notes)
-            fi
-            gh release create "$RELEASE_TAG" --verify-tag --draft --prerelease="$PRERELEASE" --latest=false "${notes[@]}"
-          fi
-          gh release upload "$RELEASE_TAG" release-assets/* server-assets/*.tar.gz \
-            server-assets/checksums.txt server-assets/checksums.txt.sigstore.json --clobber
-
-      - name: Publish the complete release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
-        run: |
-          set -euo pipefail
-          # Latest 由 publish-docker 在镜像标签就绪后更新。
-          gh release edit "$RELEASE_TAG" --draft=false --prerelease="$PRERELEASE" --latest=false
+        run: node scripts/release/publish-release.mjs
 
   publish-docker-arch:
     name: Publish Docker Image (${{ matrix.arch }})

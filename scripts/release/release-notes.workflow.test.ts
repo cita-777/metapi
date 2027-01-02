@@ -1,13 +1,13 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { load } from 'js-yaml';
 import { afterEach, describe, expect, it } from 'vitest';
 import { validateFragment } from './changelog-fragments.mjs';
 
 type Step = { name?: string; uses?: string; run?: string; with?: Record<string, unknown>; env?: Record<string, string> };
-type Workflow = { on: unknown; permissions?: unknown; jobs: Record<string, { if?: string; steps: Step[] }> };
+type Workflow = { on: unknown; concurrency?: unknown; permissions?: unknown; jobs: Record<string, { if?: string; steps: Step[] }> };
 
 const repoRoot = process.cwd();
 const hasBash = process.platform !== 'win32' || spawnSync('bash', ['--version'], { stdio: 'ignore' }).status === 0;
@@ -101,38 +101,96 @@ describe('changelog workflow', () => {
 
 describe('release notes on the GitHub release', () => {
   const workflow = readYaml<Workflow>('.github/workflows/release.yml');
-  const step = workflow.jobs['publish-release'].steps.find((entry) => entry.name === 'Prepare draft release with all verified assets')!;
+  const publishSteps = workflow.jobs['publish-release'].steps.filter(entry => entry.run && entry.env?.GH_TOKEN);
+  const tag = 'v2.0.0';
+  const files = ['app.zip', ...['amd64', 'arm64'].map(arch => `metapi-server-${tag}-linux-${arch}.tar.gz`),
+    'checksums.txt', 'checksums.txt.sigstore.json'];
+  const assets = files.map(name => ({ name, size: 50, state: 'uploaded' }));
+  const published = { tag_name: tag, draft: false, assets };
+  const draft = { tag_name: tag, draft: true };
 
-  function createArguments(notes: string | null) {
-    const root = temporary('metapi-release-notes-');
-    write(root, 'bin/gh', [
-      '#!/bin/sh',
-      'for arg in "$@"; do printf "[%s]" "$arg"; done >> "$GH_LOG"',
-      'echo >> "$GH_LOG"',
-      'if [ "$1 $2" = "release view" ]; then exit 1; fi',
-      '',
-    ].join('\n'));
-    chmodSync(join(root, 'bin/gh'), 0o755);
-    if (notes !== null) write(root, 'docs/releases/v1.5.0.md', notes);
-    const result = spawnSync('bash', ['-c', step.run!], {
-      cwd: root,
-      encoding: 'utf8',
-      env: environment({ PATH: `${join(root, 'bin')}:${process.env.PATH}`, GH_LOG: join(root, 'gh.log'), RELEASE_TAG: 'v1.5.0', PRERELEASE: 'false' }),
+  function publish(releases: unknown, { notes = false, fail = '' } = {}) {
+    const root = temporary('metapi-release-');
+    for (const name of ['publish-release', 'highest-stable-tag']) {
+      const path = `scripts/release/${name}.mjs`;
+      write(root, path, readFileSync(path, 'utf8'));
+    }
+    for (const name of files) write(root, `${name === 'app.zip' ? 'release-assets' : 'server-assets'}/${name}`, 'data');
+    if (notes) write(root, `docs/releases/${tag}.md`, '## 修复\n\n- 修复 A\n');
+    // 运行工作流里的命令。两端都在临时目录替换，不能读取开发者的凭据或写入真实 Release。
+    write(root, 'fixture.mjs', `
+      import childProcess from 'node:child_process';
+      import { appendFileSync } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      globalThis.fetch = async () => Response.json(${JSON.stringify(releases)}, { status: ${fail === 'list' ? 503 : 200} });
+      // Windows 的 execFileSync 无法直接启动没有扩展名的 shell 脚本。所有平台都在启动外部命令前记录参数。
+      childProcess.execFileSync = (command, args) => {
+        if (command !== 'gh') throw new Error('Unexpected command: ' + command);
+        appendFileSync('calls', args.join(' ') + '\\n');
+        if (args[1] === process.env.FAIL) throw new Error('Simulated failure');
+      };
+      syncBuiltinESMExports();
+    `);
+    write(root, 'calls', '');
+    // 每一步是独立的 shell。前一步成功退出也要检查后续步骤是否仍然编辑了正式版本。
+    const commands = publishSteps.map(step => `(\n${step.run}\n)`).join('\n');
+    const result = spawnSync('bash', ['-e', '-c', commands], {
+      cwd: root, encoding: 'utf8',
+      env: {
+        HOME: root, PATH: [dirname(process.execPath), process.env.PATH].join(delimiter),
+        GH_TOKEN: 'synthetic', GITHUB_REPOSITORY: 'owner/app', NODE_OPTIONS: '--import=./fixture.mjs',
+        RELEASE_TAG: tag, PRERELEASE: 'false', FAIL: fail,
+      },
     });
-    expect(result.stderr).toBe('');
-    expect(result.status).toBe(0);
-    return readFileSync(join(root, 'gh.log'), 'utf8').trim().split('\n').find((line) => line.startsWith('[release][create]'));
+    const calls = readFileSync(join(root, 'calls'), 'utf8').trim().split('\n').filter(Boolean);
+    return { status: result.status, calls, stderr: result.stderr };
   }
 
-  itWithBash('puts the composed notes first and keeps the generated pull request list as an appendix', () => {
-    expect(step.env).toMatchObject({ RELEASE_TAG: '${{ github.ref_name }}' });
-    expect(createArguments('## 修复\n\n- 修复 A\n')).toBe(
-      '[release][create][v1.5.0][--verify-tag][--draft][--prerelease=false][--latest=false][--notes-file][docs/releases/v1.5.0.md][--generate-notes]',
-    );
+  it('queues tags and publishes only from tag runs', () => {
+    expect(workflow.concurrency).toMatchObject({ queue: 'max', 'cancel-in-progress': false });
+    expect(workflow.jobs['publish-release'].if).toBe("startsWith(github.ref, 'refs/tags/')");
+    expect(publishSteps).toContainEqual(expect.objectContaining({ env: expect.objectContaining({
+      RELEASE_TAG: '${{ github.ref_name }}', PRERELEASE: '${{ needs.verify.outputs.prerelease }}',
+    }) }));
   });
 
-  itWithBash('keeps the generated notes alone when release:prepare was not run', () => {
-    expect(createArguments(null)).toBe('[release][create][v1.5.0][--verify-tag][--draft][--prerelease=false][--latest=false][--generate-notes]');
+  itWithBash.each([true, false])('creates a draft, uploads, then publishes with composed notes=%s', (notes) => {
+    const { status, calls, stderr } = publish([], { notes });
+    expect(status, stderr).toBe(0);
+    const [create, upload, edit] = calls;
+    expect(calls).toHaveLength(3);
+    expect(create).toMatch(/^release create v2\.0\.0 /);
+    for (const flag of ['--verify-tag', '--draft', '--generate-notes', '--latest=false']) expect(create).toContain(flag);
+    if (notes) expect(create).toContain('--notes-file docs/releases/v2.0.0.md');
+    else expect(create).not.toContain('--notes-file');
+    expect(upload).toContain(`release upload ${tag} `);
+    for (const name of files) expect(upload).toContain(name);
+    expect(upload).not.toContain('--clobber');
+    expect(edit).toContain(`release edit ${tag} `);
+    for (const flag of ['--draft=false', '--prerelease=false', '--latest=false']) expect(edit).toContain(flag);
+  });
+
+  itWithBash('resumes a draft and never publishes a failed upload', () => {
+    const { status, calls, stderr } = publish([draft]);
+    expect(status, stderr).toBe(0);
+    expect(calls).toEqual([expect.stringMatching(/^release upload .*--clobber/), expect.stringMatching(/^release edit /)]);
+    expect(publish([draft], { fail: 'upload' })).toMatchObject({ status: 1, calls: [calls[0]] });
+  });
+
+  itWithBash('leaves a public release and Latest intact when retrying image promotion', () => {
+    expect(publish([published])).toMatchObject({ status: 0, calls: [] });
+  });
+
+  itWithBash('stops before any write on failed or ambiguous reads and incomplete public assets', () => {
+    expect(publish([], { fail: 'list' })).toMatchObject({ status: 1, calls: [] });
+    for (const releases of [
+      null, [{}], [draft, published], [{ ...draft, draft: 'false' }],
+      [{ ...published, assets: assets.slice(1) }], [{ ...published, assets: [...assets, assets[0]] }],
+      [{ ...published, assets: [{ ...assets[0], size: 0 }, ...assets.slice(1)] }],
+      [{ ...published, assets: [{ ...assets[0], state: 'starter' }, ...assets.slice(1)] }],
+    ]) {
+      expect(publish(releases)).toMatchObject({ status: 1, calls: [] });
+    }
   });
 
   it('files dependency updates separately and leaves no-changelog pull requests out of the appendix', () => {
