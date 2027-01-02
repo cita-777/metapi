@@ -217,26 +217,47 @@ it('空流在发出响应前明确失败', async () => {
   await checkOutcome(created, 'upstream_error', { metered: false, sseDownstream: false });
 });
 
-it.each([false, true])('首个完整事件前读取失败只换一次通道，两个尝试各记一次 (已有用量=%s)', async (metered) => {
+it.each(['candidates', 'truncated'] as const)('Gemini 错误中已经生成候选或正文截断时不换通道 (%s)', async (mode) => {
+  const created = await fixture((res) => {
+    const body = JSON.stringify([{ candidates: partial.candidates }]);
+    res.writeHead(404, {
+      'content-type': 'application/json', connection: 'close',
+      'content-length': Buffer.byteLength(body) + Number(mode === 'truncated'),
+    }).end(body);
+  }, 'gemini', true);
+  const response = await request(created, 'public', false);
+  const httpStatus = mode === 'truncated' ? 502 : 404;
+  expect(response.status).toBe(httpStatus);
+  await response.text();
+  await checkOutcome(created, 'upstream_error', { stream: false, metered: false, sseUpstream: false, httpStatus });
+});
+
+it.each([false, true])('首个完整事件前读取失败，仅在未报告用量时换通道 (已有用量=%s)', async (metered) => {
   const first = metered ? frame({ usageMetadata }).trimEnd() : 'data: {';
   const created = await fixture((res, index) => {
     if (!index) res.writeHead(200, { ...sse, 'content-length': String(Buffer.byteLength(first) + 60), connection: 'close' }).end(first);
     else res.writeHead(200, sse).end(frame(complete));
   }, 'gemini', true);
   const response = await request(created);
+  if (metered) {
+    expect(response.status).toBe(502);
+    expect(await response.json()).toHaveProperty('error.type', 'upstream_error');
+    await checkOutcome(created, 'upstream_error', { sseDownstream: false });
+    return;
+  }
   expect(await response.text()).toBe(frame(complete));
   await vi.waitFor(async () => expect(await created.logs()).toHaveLength(2));
   expect(sends).toBe(2);
   const entries = await created.logs();
   expect(entries).toMatchObject([
-    { channelId: created.channelIds[0], status: 'failed', retryCount: 0, ...(metered ? usage : { estimatedCost: null }) },
+    { channelId: created.channelIds[0], status: 'failed', retryCount: 0, totalTokens: null, estimatedCost: null },
     { channelId: created.channelIds[1], status: 'success', retryCount: 1, ...usage },
   ]);
   expect(entries.map((entry) => parseProxyLogMetadata(entry.errorMessage!).protocol)).toMatchObject([
     { dispatchCount: 1, upstreamTransport: 'sse', downstreamTransport: 'http', streamEndReason: null },
     { dispatchCount: 1, upstreamTransport: 'sse', downstreamTransport: 'sse', streamEndReason: 'completed' },
   ]);
-  await expectKeyCost(created, metered ? 0.000016 : 0.000008);
+  await expectKeyCost(created, 0.000008);
 });
 
 it.each(['upstream_error', 'client_abort', 'timeout'] as const)('客户端确认首段后触发 %s，及时释放上游并保留一次费用', async (reason) => {
