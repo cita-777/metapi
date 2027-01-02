@@ -1,3 +1,4 @@
+import { clientPost } from '../../test-fixtures/clientPost.js';
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import type { FastifyInstance } from 'fastify';
@@ -50,17 +51,9 @@ describe('/v1/completions', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/completions',
-      headers: {
-        authorization: 'Bearer sk-downstream',
-      },
-      payload: {
-        model: 'gpt-4o-mini',
-        prompt: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('completions', 'gpt-4o-mini', {
+      headers: { authorization: 'Bearer sk-downstream' },
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
@@ -112,17 +105,9 @@ describe('/v1/completions', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/completions',
-      headers: {
-        authorization: 'Bearer sk-downstream',
-      },
-      payload: {
-        model: 'gpt-4o-mini',
-        prompt: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('completions', 'gpt-4o-mini', {
+      headers: { authorization: 'Bearer sk-downstream' },
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(insertProxyLog).toHaveBeenCalledWith(expect.objectContaining({

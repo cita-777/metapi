@@ -1,3 +1,4 @@
+import { clientForm, clientPost } from '../../test-fixtures/clientPost.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { fetchMock, postedJson } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -66,21 +67,7 @@ vi.mock('../../db/index.js', () => ({
   },
 }));
 
-function buildMultipartBody(boundary: string) {
-  return Buffer.from(
-    `--${boundary}\r\n`
-      + `Content-Disposition: form-data; name="model"\r\n\r\n`
-      + `gpt-image-1\r\n`
-      + `--${boundary}\r\n`
-      + `Content-Disposition: form-data; name="prompt"\r\n\r\n`
-      + `edit this\r\n`
-      + `--${boundary}\r\n`
-      + `Content-Disposition: form-data; name="image"; filename="cat.png"\r\n`
-      + `Content-Type: image/png\r\n\r\n`
-      + `pngdata\r\n`
-      + `--${boundary}--\r\n`,
-  );
-}
+const headers = { authorization: 'Bearer sk-demo' };
 
 describe('/v1/images/edits route', () => {
   let app: FastifyInstance;
@@ -129,18 +116,12 @@ describe('/v1/images/edits route', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const boundary = 'metapi-boundary';
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/images/edits',
-      headers: {
-        authorization: 'Bearer sk-demo',
-        'content-type': `multipart/form-data; boundary=${boundary}`,
-      },
-      payload: buildMultipartBody(boundary),
-    });
+    const response = await app.inject(await clientForm('imageUpload', 'gpt-image-1', { headers }));
 
     expect(response.statusCode).toBe(200);
+    const upload = fetchMock.mock.calls[0][1].body.get('image');
+    expect(upload).toMatchObject({ type: 'image/png', name: 'pixel.png' });
+    expect(upload.size).toBeGreaterThan(0);
     expect(fetchMock).toHaveBeenCalledWith('https://upstream.example.com/v1/images/edits', expect.objectContaining({ method: 'POST' }));
   });
 
@@ -153,18 +134,9 @@ describe('/v1/images/edits route', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/images/generations',
-      headers: {
-        authorization: 'Bearer sk-demo',
-      },
-      payload: {
-        model: '  gpt-image-1  ',
-        prompt: '  draw a cat  ',
-        size: '1024x1024',
-      },
-    });
+    const response = await app.inject(clientPost('images', '  gpt-image-1  ', {
+      headers, payload: { prompt: '  draw a cat  ', size: '1024x1024' },
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({
@@ -179,14 +151,7 @@ describe('/v1/images/edits route', () => {
   });
 
   it('rejects image generation requests without a prompt before selecting a channel', async () => {
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/images/generations',
-      headers: {
-        authorization: 'Bearer sk-demo',
-      },
-      payload: { model: 'gpt-image-1' },
-    });
+    const response = await app.inject(clientPost('images', 'gpt-image-1', { headers, payload: { prompt: undefined } }));
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({
@@ -200,17 +165,7 @@ describe('/v1/images/edits route', () => {
   });
 
   it('rejects an explicitly empty image model before selecting a channel', async () => {
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/images/generations',
-      headers: {
-        authorization: 'Bearer sk-demo',
-      },
-      payload: {
-        model: '   ',
-        prompt: 'draw a cat',
-      },
-    });
+    const response = await app.inject(clientPost('images', '   ', { headers }));
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({
@@ -236,11 +191,7 @@ describe('/v1/images/edits route', () => {
   }
 
   function requestImage(kind: string) {
-    return app.inject({
-      method: 'POST', url: `/v1/images/${kind}`,
-      headers: { authorization: 'Bearer sk-demo' },
-      payload: { model: 'gpt-image-1', prompt: 'draw a cat', image: 'fixture' },
-    });
+    return app.inject(clientPost(kind === 'edits' ? 'imageEdit' : 'images', 'gpt-image-1', { headers }));
   }
 
   it.each(['generations', 'edits'])('%s 上游明确限流仍可换通道，并且只结算成功的一次', async (kind) => {
@@ -302,16 +253,7 @@ describe('/v1/images/edits route', () => {
     }));
     estimateProxyCostMock.mockRejectedValueOnce(new Error('cost failed'));
 
-    const boundary = 'metapi-boundary-accounting';
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/images/edits',
-      headers: {
-        authorization: 'Bearer sk-demo',
-        'content-type': `multipart/form-data; boundary=${boundary}`,
-      },
-      payload: buildMultipartBody(boundary),
-    });
+    const response = await app.inject(await clientForm('imageUpload', 'gpt-image-1', { headers }));
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({
@@ -341,13 +283,7 @@ describe('/v1/images/edits route', () => {
   });
 
   it('returns explicit not-supported error for /v1/images/variations', async () => {
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/images/variations',
-      payload: {
-        model: 'gpt-image-1',
-      },
-    });
+    const response = await app.inject(await clientForm('variation', 'dall-e-2'));
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({

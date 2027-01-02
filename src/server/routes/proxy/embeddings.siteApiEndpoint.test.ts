@@ -1,3 +1,4 @@
+import { clientPost } from '../../test-fixtures/clientPost.js';
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import type { FastifyInstance } from 'fastify';
@@ -48,17 +49,9 @@ describe('/v1/embeddings usage source logging', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/embeddings',
-      headers: {
-        authorization: 'Bearer sk-downstream',
-      },
-      payload: {
-        model: 'text-embedding-3-large',
-        input: 'hello',
-      },
-    });
+    const response = await app.inject(clientPost('embeddings', 'text-embedding-3-large', {
+      headers: { authorization: 'Bearer sk-downstream' },
+    }));
 
     expect(response.statusCode).toBe(200);
     expect(insertProxyLog).toHaveBeenCalledWith(expect.objectContaining({

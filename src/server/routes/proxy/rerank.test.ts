@@ -1,3 +1,4 @@
+import { clientPost } from '../../test-fixtures/clientPost.js';
 import '../../test-fixtures/isolatedDb.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -87,7 +88,7 @@ describe('/v1/rerank route', () => {
   });
 
   it('rejects requests without model', async () => {
-    const response = await app.inject({ method: 'POST', url: '/v1/rerank', payload: { query: 'hello', documents: ['world'] } });
+    const response = await app.inject(clientPost('rerank', 'bge-reranker-v2-m3', { payload: { model: undefined } }));
     expect(response.statusCode).toBe(400);
   });
 
@@ -97,16 +98,13 @@ describe('/v1/rerank route', () => {
       headers: { 'content-type': 'application/json' },
     }));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/rerank',
-      payload: { model: 'bge-reranker-v2-m3', query: 'hello', documents: ['world'] },
-    });
+    const request = clientPost('rerank', 'bge-reranker-v2-m3');
+    const response = await app.inject(request);
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock.mock.calls[0]?.[0]).toBe('https://ark.cn-beijing.volces.com/api/coding/v3/rerank');
     const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(String(init.body))).toMatchObject({ model: 'bge-reranker-v2-m3', query: 'hello' });
+    expect(JSON.parse(String(init.body))).toMatchObject(request.payload);
     expect(insertProxyLogMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'success' }));
   });
 });
