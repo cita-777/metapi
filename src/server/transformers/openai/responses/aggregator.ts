@@ -221,11 +221,9 @@ function resolveCompatibleOutputIndex(
   if (known === undefined && existing) {
     // 稀疏正文可能把前一项挤到当前下标。即使增量没有 ID，也必须核对槽位的原始下标。
     const owner = state.outputSourceIndexBySlot?.get(slot);
-    const conflict = expectedType !== 'message' && (
-      (source !== undefined && owner !== undefined && owner !== source)
+    const conflict = (source !== undefined && owner !== undefined && owner !== source)
       || (itemId && existing[explicitItemId] && existing[explicitItemId] !== itemId)
-      || (callId && existing[explicitCallId] && existing[explicitCallId] !== callId)
-    );
+      || (callId && existing[explicitCallId] && existing[explicitCallId] !== callId);
     if (asTrimmedString(existing.type).toLowerCase() !== expectedType || conflict) slot = state.outputItems.length;
   }
   if (expectedType !== 'message' && source !== undefined && !state.outputSourceIndexBySlot?.has(slot)) {
@@ -687,6 +685,7 @@ export function collectResponsesSnapshot(
   state.createdAt ??= context.created;
   const compact = terminal.object === 'response.compaction';
   if (!compact && !Array.isArray(terminal.output) && !Object.hasOwn(terminal, 'output_text')) {
+    mergeUsageExtras(state, terminal.usage);
     const result = materializeResponse(state, context, usage, terminal, status);
     if (usage.upstreamUsagePresent === false && terminal.usage !== null) delete result.usage;
     return structuredClone(result);

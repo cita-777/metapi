@@ -621,6 +621,19 @@ describe('serializeConvertedResponsesEvents', () => {
     ] } });
   });
 
+  it('终帧中不同 ID 的消息不能继承已有消息的其他段落', () => {
+    const item = { type: 'message', id: 'msg_b', content: [{ type: 'output_text', text: 'B0' }] };
+    const events = aggregateNative([
+      ...['A0', 'A1'].map((delta, content_index) => ({
+        type: 'response.output_text.delta', output_index: 0, item_id: 'msg_a', content_index, delta,
+      })),
+      { type: 'response.completed', response: { output: [item] } },
+    ]);
+    expect(completedResponse(events)).toMatchObject({ output: [
+      { id: 'msg_a', content: [{ text: 'A0' }, { text: 'A1' }] }, item,
+    ] });
+  });
+
   it('稀疏终帧只包含不同正文的新消息时，不覆盖同位置未绑定 ID 的消息', () => {
     const item = { type: 'message', id: 'b', content: [{ type: 'output_text', text: 'B' }] };
     const events = aggregateNative([

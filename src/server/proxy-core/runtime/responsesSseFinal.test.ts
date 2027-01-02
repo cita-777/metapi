@@ -5,6 +5,30 @@ import { Response } from 'undici';
 import { collectResponsesFinalPayloadFromSse } from './responsesSseFinal.js';
 
 describe('collectResponsesFinalPayloadFromSse', () => {
+  it('终帧只列出另一条消息时，不按数组位置补入旧消息的段落', async () => {
+    const item = { type: 'message', id: 'msg_b', content: [{ type: 'output_text', text: 'B0' }] };
+    const upstream = new Response([
+      ...['A0', 'A1'].map((delta, content_index) => ({
+        type: 'response.output_text.delta', output_index: 0, item_id: 'msg_a', content_index, delta,
+      })),
+      { type: 'response.completed', response: { status: 'completed', output: [item] } },
+    ].map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join(''));
+    const { payload } = await collectResponsesFinalPayloadFromSse(upstream, 'test');
+    expect(payload.output).toEqual([item]);
+    expect(payload.output_text).toBe('B0');
+  });
+
+  it('终帧缺少输出项时，响应和计费都取最后报告的缓存读数', async () => {
+    const usage = (cached_tokens: number) => ({ input_tokens: 10, input_tokens_details: { cached_tokens } });
+    const upstream = new Response([
+      { type: 'response.output_text.delta', delta: '答', usage: usage(3) },
+      { type: 'response.completed', response: { status: 'completed', usage: usage(5) } },
+    ].map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join(''));
+    const { payload, parsedUsage } = await collectResponsesFinalPayloadFromSse(upstream, 'test');
+    expect(payload).toMatchObject({ output_text: '答', usage: usage(5) });
+    expect(parsedUsage.cacheReadTokens).toBe(5);
+  });
+
   it.each(['completed', 'incomplete'])('聚合整包时补齐 %s 终帧里缺失的工具输入和推理摘要', async (status) => {
     const tool = { type: 'custom_tool_call', id: 'ct_one', call_id: 'call_one', name: 'patch', input: '' };
     const reasoning = { type: 'reasoning', id: 'rs_one', summary: [{ type: 'summary_text', text: '' }] };
