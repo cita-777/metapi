@@ -80,6 +80,23 @@ describe('box staging e2e runner', () => {
     }
   });
 
+  it('回放视频样本时由 fetch 生成表单边界，保留 SDK 字段', async () => {
+    let sent: Request | undefined;
+    const [result] = await executeCases([{ id: 'video', sample: 'videos', model: 'local', expect: { status: 200 } }], {
+      base: 'http://127.0.0.1',
+      fetchImpl: async (url: string, init: RequestInit) => {
+        sent = new Request(url, init);
+        return Response.json({});
+      },
+    });
+    expect(result.ok).toBe(true);
+    expect(sent?.headers.get('content-type')).toMatch(/^multipart\/form-data; boundary=/);
+    const form = await sent?.formData();
+    expect(form?.get('model')).toBe('local');
+    expect(form?.get('prompt')).toBeTruthy();
+    expect(sent?.url).toBe('http://127.0.0.1/v1/videos');
+  });
+
   it('keeps headers, bodies and environment values out of results even on transport errors', async () => {
     const env = { AUTH_TOKEN: 'fixture-admin', PROXY_TOKEN: 'fixture-proxy', OTHER: 'private-env' };
     const results = await executeCases([

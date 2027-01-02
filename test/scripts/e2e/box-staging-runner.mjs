@@ -152,15 +152,18 @@ export async function executeCases(cases, { base, env = process.env, fetchImpl =
         if (billingClientId && step.auth === 'proxy') {
           headers['x-openai-client-user-agent'] = billingClientId;
         }
-        let body;
-        if (request.body !== undefined) {
-          headers['content-type'] = 'application/json';
-          body = JSON.stringify(request.body);
+        const checkLogs = step.expect?.billingLog || step.expect?.latestProxyLog;
+        let body = request.body;
+        if (body instanceof FormData) {
+          if (billingClientId && checkLogs) body.set('clientAppId', billingClientId);
+        } else {
+          if (billingClientId && checkLogs) body = { ...body, clientAppId: billingClientId };
+          if (body !== undefined) {
+            headers['content-type'] = 'application/json';
+            body = JSON.stringify(body);
+          }
         }
         const url = assertLoopbackUrl(`${base}${request.path}`, 'e2e case must use a loopback URL');
-        if (billingClientId && (step.expect?.billingLog || step.expect?.latestProxyLog)) {
-          body = JSON.stringify({ ...request.body, clientAppId: billingClientId });
-        }
         const deadline = Date.now() + billingWaitMs;
         let failure;
         do {
@@ -168,7 +171,7 @@ export async function executeCases(cases, { base, env = process.env, fetchImpl =
           const text = typeof response.text === 'function' ? await response.text() : String(response.body ?? '');
           failure = checkResponse({ status: response.status, headers: response.headers, text }, step.expect, billingClientId);
           let rowsMissing = false;
-          if ((step.expect?.billingLog || step.expect?.latestProxyLog) && response.status === 200 && request.path === '/api/trpc/usage.page') {
+          if (checkLogs && response.status === 200 && request.path === '/api/trpc/usage.page') {
             try { const payload = JSON.parse(text)?.result?.data; rowsMissing = Array.isArray(payload?.items) && !payload.items.some((row) => row.clientAppId === billingClientId); } catch { /* 格式错误直接失败。 */ }
           }
           if (!rowsMissing || Date.now() >= deadline) break;
