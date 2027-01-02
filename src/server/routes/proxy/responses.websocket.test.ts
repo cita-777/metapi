@@ -1,4 +1,5 @@
 import { responseFrame, responsePreview, responseTurn } from '../../../../test/fixtures/clients/index.mjs';
+import { chatCompletionBody, chatStreamChunks } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
 import { logValues, resolveUsage } from '../../test-fixtures/proxyAccountingMock.js';
 import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
@@ -694,6 +695,38 @@ describe('responses websocket transport', () => {
       const body = fallback ? postedJson(fetchMock.mock.calls.length - 1).body : upstreamRequests.at(-1);
       expect(body?.previous_response_id).toBe(expected);
     }
+  });
+
+  it.each(['json', 'sse'])('HTTP 回退到 Chat %s 后，显式续接转换得到的 ID 使用完整历史', async (format) => {
+    const { actualModel } = selectNativeChannel(rejectedUpgradeSiteUrl);
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith('/responses')) return Response.json({ error: { message: 'endpoint not found' } }, { status: 404 });
+      return format === 'sse' ? createSseResponse([chatStreamChunks(actualModel)]) : Response.json(chatCompletionBody(actualModel));
+    });
+    const sessionId = 'converted-chat';
+    const sessionKey = buildCodexSessionResponseStoreKey({ sessionId, siteId: 44, accountId: 33, channelId: 11 });
+    setCodexSessionResponseId(sessionKey, 'resp_stale');
+    const socket = createClientSocket(baseUrl, { session_id: sessionId });
+    await waitForSocketOpen(socket);
+    const first = await sendResponseTurn(socket, actualModel, 'one');
+    expect(first.type).toBe('response.completed');
+    const id = first.response?.id;
+    assert(typeof id === 'string' && id);
+    const second = await sendResponseTurn(socket, actualModel, 'two', id);
+    expect(second.type).toBe('response.completed');
+    const last = postedJson(fetchMock.mock.calls.length - 1);
+    expect(last.url).toContain('/chat/completions');
+    expect(last.body).not.toHaveProperty('previous_response_id');
+    expect(last.body.messages).toMatchObject([{ role: 'user' }, { role: 'assistant' }, { role: 'user' }]);
+    await terminateClientSocket(socket);
+    await handleConnection.mock.results[0].value;
+    selectNativeChannel();
+    const reconnected = createClientSocket(baseUrl, { session_id: sessionId });
+    await waitForSocketOpen(reconnected);
+    const terminal = waitForSocketMessageMatching(reconnected, isTurnTerminal);
+    reconnected.send(JSON.stringify(responseFrame('websocketToolResult', actualModel)));
+    expect((await terminal).type).toBe('response.completed');
+    expect(upstreamRequests.at(-1)).not.toHaveProperty('previous_response_id');
   });
 
   it('握手后的密钥归属变化时不派发，也不消费新密钥的次数', async () => {

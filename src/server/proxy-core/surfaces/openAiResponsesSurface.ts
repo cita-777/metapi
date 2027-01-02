@@ -1,4 +1,5 @@
 import { startConversationRouting } from './conversationRouting.js';
+import { classifyProxyEndpoint } from '../../../shared/proxyLogMeta.js';
 import { executeConversationEndpoints } from './conversationEndpoints.js';
 import { readConversationResponse } from './conversationResponse.js';
 import { decideOriginalResponse, originalJsonFailure, sendOriginalJson } from '../originalResponse.js';
@@ -400,7 +401,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
         },
       });
       let sentPreviousId = '';
-      const onUnconfirmed = isStream && codexSessionStoreKey && !websocketTransportRequest && selected.site.preserveOriginalContent
+      const clearPriorResponse = isStream && codexSessionStoreKey && (websocketTurn || selected.site.preserveOriginalContent)
         ? prepareCodexSessionResponseCleanup(codexSessionStoreKey) : undefined;
       let restoredHistory = websocketTurn?.rebuilt ?? false;
       let restoredResponsesBody: Record<string, unknown> | undefined;
@@ -687,7 +688,11 @@ export async function handleOpenAiResponsesSurfaceRequest(
         });
 
         const { upstream, upstreamPath: successfulUpstreamPath, expectedChoices } = endpointResult;
+        const fromResponses = classifyProxyEndpoint(successfulUpstreamPath)?.protocol === 'responses';
+        if (websocketTurn) websocketTurn.upstreamResponseId = null;
         const trackResponseId = (payload: unknown) => {
+          if (!fromResponses) return;
+          if (websocketTurn) websocketTurn.upstreamResponseId ??= extractResponsesTerminalResponseId(payload);
           // HTTP 200 也可能在终帧拒绝续接。流转换前记下错误，不能把失败帧的 ID 写回缓存。
           if (isNonNullObject(payload)
             && (payload.error || payload.type === 'error' || payload.type === 'response.failed' || payload.type === 'response.incomplete')
@@ -705,7 +710,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
             request, reply, upstream, decision, selected, stickySessionKey, requestedModel, modelName, startTime,
             upstreamPath: successfulUpstreamPath, firstByteLatencyMs, retryCount, forcedChannelId, failureToolkit, debugTrace,
             onPayload: codexSessionStoreKey ? trackResponseId : undefined,
-            onUnconfirmed,
+            onUnconfirmed: clearPriorResponse,
           });
           if (!retry) return;
           lastRetryFailure = retry;
@@ -732,6 +737,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
           streamDebugBody: unknown,
           upstreamUsagePresent: boolean,
         ) => {
+          // 转换成功后重连也不能沿用更早的响应。并发请求新写入的 ID 保留。
+          if (websocketTurn?.upstreamResponseId === null) clearPriorResponse?.();
           try {
             await recordSurfaceSuccess({
               selected,
@@ -813,7 +820,6 @@ export async function handleOpenAiResponsesSurfaceRequest(
             getUsage: () => upstreamUsagePresent ? parsedUsage : { ...parsedUsage, upstreamUsagePresent },
             onParsedPayload: (payload) => {
               if (payload && typeof payload === 'object') {
-                if (websocketTurn) websocketTurn.upstreamResponseId ??= extractResponsesTerminalResponseId(payload);
                 trackResponseId(payload);
                 if (!sawUpstreamPayload && websocketTransportRequest && isNonNullObject(payload)) {
                   initialTerminal = payload.type === 'response.completed' || payload.type === 'response.incomplete';

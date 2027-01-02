@@ -170,7 +170,8 @@ export function finishWebsocketTurn(
   return {
     model, instructions, current,
     lastSuccess: result.completed ? current : previous?.lastSuccess ?? null,
-    sessionKey: result.completed ? turn.sessionKey : null,
+    // HTTP 转换产生的 ID 只能定位本地历史。原生 WebSocket 不经 HTTP，upstreamResponseId 保持 undefined。
+    sessionKey: result.completed && turn.upstreamResponseId !== null ? turn.sessionKey : null,
     awaitingReplay: turn.keepAwaitingReplay,
   };
 }
